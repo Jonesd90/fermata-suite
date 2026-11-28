@@ -1065,6 +1065,7 @@ void AppContext::setTuningSettings (const tuning::Settings& s)
         auto* o = new juce::DynamicObject();
         o->setProperty ("mode", s.mode == tuning::Mode::absolute ? 1 : 0);
         o->setProperty ("a", s.aHz);
+        o->setProperty ("scale", tuning::validScale (s.scale));          // 3.79.0
         juce::Array<juce::var> from; for (auto& u : s.from) from.add (u.toString());
         o->setProperty ("from", from);
         const auto f = project.projectFolder().getChildFile ("Analysis").getChildFile ("Tuning.settings");
@@ -1088,6 +1089,12 @@ void AppContext::showTuningMenu (juce::Component* target, bool editWindow)
     m.addItem (3, "Absolute: from A = " + juce::String (tuningSet.aHz, tuningSet.aHz == std::floor (tuningSet.aHz) ? 0 : 1) + " Hz", true, tuningSet.mode == tuning::Mode::absolute);
     m.addItem (4, "Set A for Absolute...");
     m.addSeparator();
+    {   // 3.79.0 (asked for on 28 November 2026): how far the lane reaches above and below its middle line
+        juce::PopupMenu sc;
+        for (int c : { 25, 50, 75, 100 })
+            sc.addItem (10 + c / 25, juce::String (juce::CharPointer_UTF8 ("\xc2\xb1")) + juce::String (c) + " cents" + (c == 25 ? "  (the default)" : ""), true, tuning::validScale (tuningSet.scale) == c);
+        m.addSubMenu ("Scale: " + juce::String (juce::CharPointer_UTF8 ("\xc2\xb1")) + juce::String (tuning::validScale (tuningSet.scale)) + " cents", sc);
+    }
     juce::PopupMenu from;
     from.addItem (100, "The loudest channels at each moment (the default)", true, tuningSet.from.empty());
     from.addSeparator();
@@ -1105,6 +1112,7 @@ void AppContext::showTuningMenu (juce::Component* target, bool editWindow)
         if (r == 2) { s.mode = tuning::Mode::relative; setTuningSettings (s); return; }
         if (r == 3) { s.mode = tuning::Mode::absolute; setTuningSettings (s); return; }
         if (r == 5) { tuningStore.measureAgain(); project.sendChangeMessage(); return; }
+        if (r >= 11 && r <= 14) { s.scale = (r - 10) * 25; setTuningSettings (s); return; }     // 3.79.0: the lane's scale
         if (r == 100) { s.from.clear(); setTuningSettings (s); return; }
         if (r >= 200 && r - 200 < (int) project.tracks.size())
         {
@@ -1401,6 +1409,7 @@ void AppContext::afterProjectReplaced()
             const auto v = juce::JSON::parse (f.loadFileAsString());
             ts.mode = (int) v.getProperty ("mode", 0) == 1 ? tuning::Mode::absolute : tuning::Mode::relative;
             ts.aHz = juce::jlimit (300.0, 600.0, (double) v.getProperty ("a", 440.0));
+            ts.scale = tuning::validScale ((int) v.getProperty ("scale", 25));      // 3.79.0 (older files: 25)
             if (auto* arr = v.getProperty ("from", juce::var()).getArray()) for (auto& x : *arr) { juce::Uuid u (x.toString()); if (! u.isNull()) ts.from.push_back (u); }
         }
         tuningSet = ts;

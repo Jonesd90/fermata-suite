@@ -261,7 +261,20 @@ public:
     lanefold::Folds* folds = nullptr;
     bool isFolded (const char* lane) const { return folds != nullptr && folds->isFolded (lane); }
     int markH = markerui::kStripH, rulerH = 34 + markerui::kStripH;
-    int wantLaneH() const { return kBannerH + (app.tuningShow ? (isFolded ("tuning") ? lanefold::kFoldedH : tuning::kLaneH) : 0); }
+    int wantLaneH() const { return kBannerH + (app.tuningShow ? (isFolded ("tuning") ? lanefold::kFoldedH : (folds != nullptr ? folds->height ("tuning", tuning::kLaneH) : tuning::kLaneH)) : 0); }
+    // ---- 3.79.0: the tuning lane's height, by dragging the line under it (LaneFold.h: onJoin)
+    bool onTuneJoin (const juce::MouseEvent& e) const       // (e: in the band's own coordinates)
+    {
+        return folds != nullptr && tuneH() > 0 && ! isFolded ("tuning") && lanefold::onJoin (e.y, rulerH + laneH)
+               && std::abs (e.x - (viewport.getViewPositionX() + kNameW)) > 4;                  // (not the names column's own width handle)
+    }
+    bool laneDrag = false; int laneDragH0 = 0, laneDragY0 = 0;
+    void laneDragTo (int screenY, bool done)
+    {
+        const int room = viewport.getMaximumVisibleHeight() - 80 - rulerH - kBannerH;           // (the tracks keep 80 pixels at least)
+        folds->setHeight ("tuning", juce::jlimit (46, juce::jmax (46, room), laneDragH0 + (screenY - laneDragY0)), done);
+        refreshBand();
+    }
     void refreshBand (bool relayout = true)
     {
         markH = isFolded ("markers") ? 0 : markerui::kStripH; rulerH = 34 + markH;
@@ -549,12 +562,28 @@ public:
     void mouseDown (const juce::MouseEvent& e0) override
     {
         if (const int sh = stickyShift (e0); foldClick (shifted (e0, sh), sh)) { foldGesture = true; grabKeyboardFocus(); return; }       // 3.72.0
-        foldGesture = false;
+        foldGesture = false; laneDrag = false;
+        if (onTuneJoin (shifted (e0, stickyShift (e0))) && ! e0.mods.isPopupMenu())           // 3.79.0: the line under the tuning lane - its height
+        {
+            if (e0.getNumberOfClicks() >= 2) { folds->clearHeight ("tuning"); refreshBand(); return; }      // (a double-click: back to its usual height)
+            laneDrag = true; laneDragH0 = tuneH(); laneDragY0 = e0.getScreenY();
+            return;
+        }
         noteClickedRow (e0); hdrShift = stickyShift (e0); mouseDownImpl (shifted (e0, hdrShift));
     }
-    void mouseDrag (const juce::MouseEvent& e0) override { if (foldGesture) return; mouseDragImpl (shifted (e0, hdrShift)); }
-    void mouseUp (const juce::MouseEvent& e0) override { if (foldGesture) { foldGesture = false; return; } const int by = hdrShift; hdrShift = 0; mouseUpImpl (shifted (e0, by)); }
-    void mouseMove (const juce::MouseEvent& e0) override { mouseMoveImpl (shifted (e0, stickyShift (e0))); }
+    void mouseDrag (const juce::MouseEvent& e0) override { if (laneDrag) { laneDragTo (e0.getScreenY(), false); return; } if (foldGesture) return; mouseDragImpl (shifted (e0, hdrShift)); }
+    void mouseUp (const juce::MouseEvent& e0) override
+    {
+        if (laneDrag) { laneDragTo (e0.getScreenY(), true); laneDrag = false; return; }
+        if (foldGesture) { foldGesture = false; return; }
+        const int by = hdrShift; hdrShift = 0; mouseUpImpl (shifted (e0, by));
+    }
+    void mouseMove (const juce::MouseEvent& e0) override
+    {
+        const auto e = shifted (e0, stickyShift (e0));
+        if (onTuneJoin (e)) { setMouseCursor (juce::MouseCursor::UpDownResizeCursor); return; }      // 3.79.0
+        mouseMoveImpl (e);
+    }
 
     void paintAll (juce::Graphics& g)
     {
@@ -795,7 +824,7 @@ public:
             if (isFolded ("tuning")) lanefold::paintFoldedBand (g, laneR);           // (3.72.0: folded - one thin line)
             else
             {
-                tuning::paintLaneBack (g, laneR);
+                tuning::paintLaneBack (g, laneR, app.tuningSet.scale);
                 const auto plot = laneR.reduced (0, 2);
                 const int visibleLeft = viewport.getViewPositionX() + kNameW;
                 const auto set = app.tuningSet;
@@ -819,7 +848,7 @@ public:
                         continue;
                     }
                     const auto& L = *line;
-                    tuning::paintLine (g, plot, L, 0.0, 1.0e9, [&] (double t) { return (float) xOf (grp.startSeconds + t); }, [&] (float c) { return tuning::shown (L, c, set); });
+                    tuning::paintLine (g, plot, L, 0.0, 1.0e9, [&] (double t) { return (float) xOf (grp.startSeconds + t); }, [&] (float c) { return tuning::shown (L, c, set); }, set.scale);
                     const float first = tuning::shown (L, L.pts.front().cents, set), last = tuning::shown (L, L.pts.back().cents, set);
                     const juce::String tag = set.mode == tuning::Mode::relative ? juce::String (live ? "now " : "end ") + tuning::centsText (last)
                                                                                 : tuning::centsText (first) + arrow + tuning::centsText (last);

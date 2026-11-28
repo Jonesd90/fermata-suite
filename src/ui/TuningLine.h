@@ -24,7 +24,7 @@
 
     SHOWN: Absolute: cents from A = the Hz set (440 by default; the first reading is put within 50 c of it, the rest follow it). Relative: cents
     from the take's starting pitch (the middle of its first three readings) - in an edit window, from the edit's starting pitch, so a join from
-    a flat take to a sharp one shows. Green on pitch, red going sharp, blue going flat; +-25 c across the lane. fermata only.
+    a flat take to a sharp one shows. Green on pitch, red going sharp, blue going flat; +-25 c across the lane (3.79.0: +-25, 50, 75 or 100 c, the tuning menu's Scale). fermata only.
 
     For the Fable pass (asked for: "we will do a pass with Fable later to stabilise it all"): the Live thread beside a recording (it only reads
     the feeds' rings, as LiveWaveColours does), the Store thread (one take at a time, held while a take records), and the empty-job bug the
@@ -62,9 +62,12 @@ struct Settings
     Mode mode = Mode::relative;
     double aHz = 440.0;
     std::vector<juce::Uuid> from;      // the tracks it is measured from (empty: the loudest channels of each moment)
+    int scale = 25;                    // 3.79.0: cents from the middle of the lane to its edge - 25, 50, 75 or 100 (the tuning menu's Scale)
 };
+/** 3.79.0: the scales the tuning menu offers; anything else read from a file becomes the default. */
+inline int validScale (int c) { return c == 50 || c == 75 || c == 100 ? c : 25; }
 
-constexpr double kWindow = 4.0, kStep = 2.0, kScale = 25.0;     // seconds; seconds; cents from the middle of the lane to its edge
+constexpr double kWindow = 4.0, kStep = 2.0;                     // seconds; seconds (the lane's scale is Settings::scale since 3.79.0)
 constexpr int kLaneH = 60;                                     // (46 at first: a 12 c drift was 10 px - now about 14)
 
 /** Adds a reading, kept within 50 c of the one before (the readings are folded into -50 .. +50 c of the A = 440 semitones). */
@@ -734,36 +737,40 @@ private:
 };
 
 // ======================================================================================================== drawing
-/** The lane's background: a band with a line at 0 and faint ones at +-10 and +-20 c. */
-inline void paintLaneBack (juce::Graphics& g, juce::Rectangle<int> lane)
+/** The lane's background: a band with a line at 0 and faint ones every 10 c (scale 25 or 50) or every 25 c (75 or 100) - 'scale' is the cents
+    from the middle to the edge (Settings::scale). */
+inline void paintLaneBack (juce::Graphics& g, juce::Rectangle<int> lane, int scale)
 {
     g.setColour (juce::Colours::black.withAlpha (0.20f)); g.fillRect (lane);
-    const float mid = (float) lane.getCentreY(), per = ((float) lane.getHeight() * 0.5f - 3.0f) / (float) kScale;
+    const float mid = (float) lane.getCentreY(), per = ((float) lane.getHeight() * 0.5f - 3.0f) / (float) validScale (scale);
     g.setColour (juce::Colours::white.withAlpha (0.16f)); g.drawHorizontalLine ((int) mid, (float) lane.getX(), (float) lane.getRight());
     g.setColour (juce::Colours::white.withAlpha (0.06f));
-    for (float c : { -20.0f, -10.0f, 10.0f, 20.0f }) g.drawHorizontalLine ((int) (mid - c * per), (float) lane.getX(), (float) lane.getRight());
+    const int step = validScale (scale) <= 50 ? 10 : 25;
+    for (int c = step; c < validScale (scale); c += step)
+        for (float sgn : { -1.0f, 1.0f }) g.drawHorizontalLine ((int) (mid - sgn * (float) c * per), (float) lane.getX(), (float) lane.getRight());
     g.setColour (juce::Colours::black.withAlpha (0.45f)); g.fillRect (lane.getX(), lane.getBottom() - 1, lane.getWidth(), 1);
 }
-inline float yOf (juce::Rectangle<int> lane, float cents)
+inline float yOf (juce::Rectangle<int> lane, float cents, int scale)
 {
-    const float mid = (float) lane.getCentreY(), per = ((float) lane.getHeight() * 0.5f - 3.0f) / (float) kScale;
-    return mid - juce::jlimit (-(float) kScale, (float) kScale, cents) * per;
+    const float sc = (float) validScale (scale);
+    const float mid = (float) lane.getCentreY(), per = ((float) lane.getHeight() * 0.5f - 3.0f) / sc;
+    return mid - juce::jlimit (-sc, sc, cents) * per;
 }
 /** One line in the lane: 'xOf' places a reading's time (seconds into the take) on the screen; 'value' is what is shown for a reading's cents;
-    readings with 'from' <= t < 'to' only. A gap of more than 4.5 s between readings breaks the line. */
+    readings with 'from' <= t < 'to' only. A gap of more than 4.5 s between readings breaks the line. 'scale': Settings::scale. */
 inline void paintLine (juce::Graphics& g, juce::Rectangle<int> lane, const Line& l, double from, double to,
-                       const std::function<float (double)>& xOf, const std::function<float (float)>& value)
+                       const std::function<float (double)>& xOf, const std::function<float (float)>& value, int scale)
 {
     const Point* prev = nullptr;
     for (auto& p : l.pts)
     {
         if ((double) p.t < from || (double) p.t >= to) { prev = nullptr; continue; }
-        const float x = xOf ((double) p.t), v = value (p.cents), y = yOf (lane, v);
+        const float x = xOf ((double) p.t), v = value (p.cents), y = yOf (lane, v, scale);
         if (prev != nullptr && p.t - prev->t <= 4.5f)
         {
             const float x0 = xOf ((double) prev->t), v0 = value (prev->cents);
             g.setColour (colourFor (0.5f * (v + v0)));
-            g.drawLine (x0, yOf (lane, v0), x, y, 1.8f);
+            g.drawLine (x0, yOf (lane, v0, scale), x, y, 1.8f);
         }
         g.setColour (colourFor (v)); g.fillEllipse (x - 2.0f, y - 2.0f, 4.0f, 4.0f);
         prev = &p;
@@ -781,7 +788,7 @@ inline void paintNameBox (juce::Graphics& g, juce::Rectangle<int> box, const Set
     const juce::String m = s.mode == Mode::relative ? (editWindow ? "Relative to the edit's start" : "Relative to each take's start") : modeText (s);
     g.drawText (m, box.getX() + 8, box.getY() + 17, box.getWidth() - 12, 13, juce::Justification::centredLeft, true);
     g.setColour (theme::text.withAlpha (0.55f));
-    g.drawText (juce::String (juce::CharPointer_UTF8 ("\xc2\xb1")) + juce::String ((int) kScale) + " c   (right-click: settings)", box.getX() + 8, box.getY() + 30, box.getWidth() - 12, 13, juce::Justification::centredLeft, true);
+    g.drawText (juce::String (juce::CharPointer_UTF8 ("\xc2\xb1")) + juce::String (validScale (s.scale)) + " c   (right-click: settings)", box.getX() + 8, box.getY() + 30, box.getWidth() - 12, 13, juce::Justification::centredLeft, true);
 }
 /** A small label on a dark strip (a take's start and end values). */
 inline void paintTag (juce::Graphics& g, int x, int y, const juce::String& text, juce::Colour ink)

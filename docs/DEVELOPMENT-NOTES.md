@@ -2620,6 +2620,29 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 3.79.0 - the tuning line's scale; lanes' heights by dragging the line under them (28 November 2026)
+
+**Scale** (`TuningLine.h`): `Settings::scale` (25 / 50 / 75 / 100, `validScale`) replaces the constant `kScale`; `paintLaneBack`, `yOf` and
+`paintLine` take it; the name box prints it. Saved as `"scale"` in the project's `Analysis/Tuning.settings` (`AppContext::setTuningSettings`,
+`afterProjectReplaced`; older files: 25). Menu: `showTuningMenu`, a Scale submenu (ids 11 - 14). The colours stay by cents (green to red /
+blue over 3 - 15 c), whatever the scale. Readings are still kept within 50 c of the one before (`appendPoint`), so in Relative a line can
+wander past +-50; at the edge it is held at the edge, as before.
+
+**Lane heights** (`LaneFold.h`): `Folds::height / setHeight / clearHeight / clearHeights`, kept as `laneHeights_<window id>` =
+"tuning=84,video=120" in the user settings, beside the folds; `onJoin (y, laneBottom)` is the grab zone (4 px above the line, 2 below).
+- Edit window (`EditTimeline`): `laneJoinAt` (guide, tuning, video - not folded, not on the names column's width handle), `laneDragId` /
+  `laneDragTo` (by screen y, so a scrolled band does not matter), limits 40 / 46 / 56 px up to what leaves the tracks 80 px. The public
+  `mouseDown / Drag / Up / Move` take it before everything but the fold click. `tuneH()` and `videoH()` read the height; `guideH()` uses
+  `guideOwnH` (the keys' own, 3.43.0) or the kept height; `videoClipRect` and the pictures (`picH` = the clip's height less the sound's 16
+  and 2) follow. The small pictures are stored at their old size, so a much taller lane shows them softer.
+- Take window (`TakeTimeline`): the tuning lane only (`onTuneJoin`, `laneDragTo`, `wantLaneH`).
+- A double-click on the line, or the LANES menu's "Lanes back to their usual heights" (`onHeightsCleared` zeroes the guide's own).
+- NOT adjustable, on purpose and said to the user: `markH`, `fbH`, the banners (`kLaneH` 38 / `kBannerH` 50, with offsets written into the
+  drawing and the hit tests in a dozen places) and the versions strip's lanes (18 px flags).
+**The fit check:** new scenes `takewindow-tall` and `editwindow-tall` (lanes at 120 / 130 / 100 px, +-100 c). Clean but for the edit
+window's hint line, known since 3.76.0.
+**Not run:** the drag (no mouse on the rig); the six checks (last: 3.78.0).
+
 ## 3.78.1 - the device restart loop at a change of rate (28 November 2026)
 
 The user's log of 28 November, 21:42 - 21:46: a 96 kHz project opened with the device at 48 kHz; the engine moved the device to 96 kHz

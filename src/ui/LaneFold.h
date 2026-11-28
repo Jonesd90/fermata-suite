@@ -1,6 +1,7 @@
 #pragma once
 #include "AppContext.h"
 #include "Uikit.h"
+#include <map>
 #include <set>
 
 namespace td::lanefold
@@ -21,6 +22,14 @@ namespace td::lanefold
     second line (they were often alone on a third). */
 constexpr int kFoldedH = 16;                    // a folded lane: one thin line
 
+/** 3.79.0 (asked for on 28 November 2026: "make all the lanes at the top, including the tuning lane and the video lane etc, height adjustable by
+    grabbing the join under that lane and dragging up and down. The arrow key commands still only effect the track heights"): A LANE'S HEIGHT is
+    set by dragging the line under it - the tuning lane (take and edit windows), the video lane and the guide (edit window). A double-click on
+    that line puts the lane back to its usual height, and so does the LANES key's menu, for all of them. Kept for each window with its folds
+    (Folds::height), in the program's settings. The strips of flags along the top (markers, comments) and the banners keep their height: what
+    is in them is of one size. */
+inline bool onJoin (int y, int laneBottom) { return y >= laneBottom - 4 && y <= laneBottom + 2; }
+
 /** A lane of a window: its id (what the settings keep) and its name (in the menu and on its folded line). */
 struct Lane { juce::String id, name; };
 
@@ -28,11 +37,29 @@ struct Lane { juce::String id, name; };
 class Folds
 {
 public:
-    Folds (AppContext& a, const juce::Uuid& windowId) : app (a), key ("laneFolds_" + windowId.toString())
+    Folds (AppContext& a, const juce::Uuid& windowId) : app (a), key ("laneFolds_" + windowId.toString()), heightsKey ("laneHeights_" + windowId.toString())
     {
         if (auto* st = app.props.getUserSettings())
+        {
             for (auto& s : juce::StringArray::fromTokens (st->getValue (key), ",", "")) if (s.trim().isNotEmpty()) folded.insert (s.trim());
+            for (auto& s : juce::StringArray::fromTokens (st->getValue (heightsKey), ",", ""))             // 3.79.0: "tuning=84,video=120"
+            {
+                const auto id = s.upToFirstOccurrenceOf ("=", false, false).trim();
+                const int h = s.fromFirstOccurrenceOf ("=", false, false).getIntValue();
+                if (id.isNotEmpty() && h >= 20 && h <= 4000) heights[id] = h;
+            }
+        }
     }
+    // ---- 3.79.0: a lane's own height (see onJoin above)
+    /** The height the lane was dragged to in this window, or 'usual'. */
+    int height (const juce::String& lane, int usual) const { const auto it = heights.find (lane); return it != heights.end() ? it->second : usual; }
+    /** 'keep': written to the settings (at the end of a drag - not at every pixel of it). The window lays itself out; onChange is not called. */
+    void setHeight (const juce::String& lane, int h, bool keep) { heights[lane] = h; if (keep) saveHeights(); }
+    /** The lane back to its usual height (true: it had one of its own). */
+    bool clearHeight (const juce::String& lane) { if (heights.erase (lane) == 0) return false; saveHeights(); return true; }
+    bool anyHeights() const { return ! heights.empty(); }
+    void clearHeights() { if (heights.empty()) return; heights.clear(); saveHeights(); if (onHeightsCleared) onHeightsCleared(); if (onChange) onChange(); }
+    std::function<void()> onHeightsCleared;     // (the window forgets what it keeps of its own: the guide's)
     bool isFolded (const juce::String& lane) const { return folded.count (lane) > 0; }
     void set (const juce::String& lane, bool fold)
     {
@@ -62,9 +89,19 @@ private:
         }
         if (onChange) onChange();
     }
+    void saveHeights()
+    {
+        if (auto* st = app.props.getUserSettings())
+        {
+            juce::StringArray s; for (auto& [id, h] : heights) s.add (id + "=" + juce::String (h));
+            if (s.isEmpty()) st->removeValue (heightsKey); else st->setValue (heightsKey, s.joinIntoString (","));
+            app.props.saveIfNeeded();
+        }
+    }
     AppContext& app;
-    juce::String key;
+    juce::String key, heightsKey;
     std::set<juce::String> folded;
+    std::map<juce::String, int> heights;
 };
 
 //==============================================================================================================================
@@ -116,7 +153,8 @@ inline void paintKey (juce::Graphics& g, juce::Rectangle<int> b, int foldedCount
 inline juce::String keyTip()
 {
     return "The lanes above the tracks: fold them all, open them all, or fold / open each one (each lane's own triangle, at the top right of its name, "
-           "does the same). A folded lane is one thin line, so the tracks have more room. Lit, with how many: some lanes are folded.";
+           "does the same). A folded lane is one thin line, so the tracks have more room. Lit, with how many: some lanes are folded. "
+           "A lane's height: drag the line under it (a double-click on that line puts it back).";
 }
 
 /** The LANES key's menu. 'owner' owns 'folds' (the menu does nothing if it has gone by the time something is chosen). */
@@ -131,6 +169,8 @@ inline void showMenu (juce::Component& owner, Folds& folds, const std::vector<La
     for (size_t i = 0; i < lanes.size(); ++i)
         m.addItem (10 + (int) i, lanes[i].name, true, ! folds.isFolded (lanes[i].id));
     if (lanes.empty()) m.addItem (-1, "(no lanes in this window just now)", false);
+    m.addSeparator();
+    m.addItem (3, "Lanes back to their usual heights  (drag the line under a lane to change its height)", folds.anyHeights());       // 3.79.0
     juce::Component::SafePointer<juce::Component> safe (&owner);
     auto* f = &folds;
     m.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (screenArea), [safe, f, lanes] (int r)
@@ -138,6 +178,7 @@ inline void showMenu (juce::Component& owner, Folds& folds, const std::vector<La
         if (safe == nullptr || r <= 0) return;
         if (r == 1) f->setAll (lanes, true);
         else if (r == 2) f->setAll (lanes, false);
+        else if (r == 3) f->clearHeights();
         else if (juce::isPositiveAndBelow (r - 10, (int) lanes.size())) f->toggle (lanes[(size_t) (r - 10)].id);
     });
 }

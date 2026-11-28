@@ -54,13 +54,15 @@ public:
         {
             add ("takewindow", [this, take] { if (app.showTakeWindow) app.showTakeWindow (take); });
             add ("takewindow-folded", [this, take] { foldAll (take); if (app.showTakeWindow) app.showTakeWindow (take); foldAll (take, false); });     // 3.72.0: its lanes folded
-            add ("align-take", [this, take] { if (app.showAlign) app.showAlign (false, take); });
+            add ("takewindow-tall", [this, take] { tallLanes (take); if (app.showTakeWindow) app.showTakeWindow (take); tallLanes (take, false); });   // 3.79.0: the tuning lane dragged taller, scale 100 c
+            add ("align-take", [this, take] { app.tuningSet.scale = 25; if (app.showAlign) app.showAlign (false, take); });     // (the scale back: the scene before left it at 100)
         }
         if (! edit.isNull())
         {
             add ("editwindow", [this, edit] { if (app.showEdit) app.showEdit (edit); });
             add ("editwindow-folded", [this, edit] { foldAll (edit); if (app.showEdit) app.showEdit (edit); foldAll (edit, false); });              // 3.72.0: its lanes folded
-            add ("versions", [this, edit, M] { mark (edit); if (app.showVersions) app.showVersions (edit, M); });
+            add ("editwindow-tall", [this, edit] { tallLanes (edit); if (app.showEdit) app.showEdit (edit); tallLanes (edit, false); });              // 3.79.0: its lanes dragged taller
+            add ("versions", [this, edit, M] { app.tuningSet.scale = 25; mark (edit); if (app.showVersions) app.showVersions (edit, M); });
             add ("retouch", [this, edit, M] { mark (edit); fixtools::repairEdit (app, edit, M); });
             add ("noisemode", [this, edit, M] { mark (edit); fixtools::noiseModeEdit (app, edit, M); });
             add ("pitch", [this, edit, M] { mark (edit); fixtools::pitchEdit (app, edit, M); });
@@ -108,6 +110,17 @@ private:
             if (fold) st->setValue ("laneFolds_" + windowId.toString(), "markers,feedback,guide,tuning,video,pieces,changes,comments:1,comments:2,comments:3");
             else st->removeValue ("laneFolds_" + windowId.toString());
         }
+    }
+    /** 3.79.0: the lanes of the window with this id at heights of their own (LaneFold.h: Folds::height), the tuning line shown at +-100 c, for
+        when it opens next (tall false: the usual heights). */
+    void tallLanes (const juce::Uuid& windowId, bool tall = true)
+    {
+        if (auto* st = app.props.getUserSettings())
+        {
+            if (tall) st->setValue ("laneHeights_" + windowId.toString(), "tuning=120,video=130,guide=100");
+            else st->removeValue ("laneHeights_" + windowId.toString());
+        }
+        if (tall) { app.tuningSet.scale = 100; app.tuningShow = true; }     // (the scale stays for the picture: the next scene puts it back)
     }
     static SpecEditComponent* findIn (juce::Component& c)
     {

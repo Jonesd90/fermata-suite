@@ -6,6 +6,27 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 3.79.0
+Built 28 November 2026 (the conversation for both programs), with Claude Fable. Asked for that evening: "On the tuning guide in the edit
+and take window. The maximum scale is currently +/- 25c. I think we need to have +/- 100c. Default it to 25 above and below but have a
+place where the user can choose to enlarge it with options of +/- 25, 50, 75 and 100c"; and "can we make all the lanes at the top,
+including the tuning lane and the video lane etc, height adjustable by grabbing the join under that lane and dragging up and down. The
+arrow key commands still only effect the track heights. Lanes are done only with clicking and dragging". fermata only: nothing shared
+changed.
+- **The tuning line's scale: ±25, ±50, ±75 or ±100 cents.** In the tuning menu (right-click the Tuning key, or the lane's name box):
+  **Scale**. ±25 is the default; the choice is kept with the project, as the line's other settings are, and is the same in the take and
+  edit windows. The lane's name box says which is in use. The faint lines across the lane are every 10 cents at ±25 and ±50, and every
+  25 cents at ±75 and ±100.
+- **A lane's height: drag the line under it.** The mouse turns into an up-and-down arrow over the bottom edge of the **tuning lane** (take
+  and edit windows), the **video lane** and the **guide** (edit window); drag up or down. The video lane's pictures grow and shrink with
+  it. A **double-click** on that line puts the lane back to its usual height, and the LANES key's menu has **Lanes back to their usual
+  heights** for all of them. The heights are kept for each window, like the folded lanes. The tracks always keep at least 80 pixels.
+  The arrow keys are as they were: the tracks' heights only (and the guide's while it is selected, as since 3.43.0).
+- Not made adjustable: the thin strips of flags along the top (markers, the listeners' comments, a version's comments and changes) and the
+  takes' and pieces' banners - what is in them is of one size, so a taller strip would only be emptier. Say if you want those too.
+- Not run here: the dragging itself (no mouse on the machine this was written on). The lanes were looked at in both windows at heights
+  of their own and at ±100 cents. The six checks were not run (last on 3.78.0).
+
 ## 3.78.1
 Built 28 November 2026 (the conversation for both programs), with Claude Opus. Reported that evening on 3.78.0: "I just opened the new
 build and I just have spinning blue circle. It's not responding" - then "The first time I had to get fermata to sample rate change the

@@ -205,6 +205,34 @@ public:
     std::function<void (juce::Rectangle<int>)> onLanesKey;         // the LANES key clicked: the window shows its menu (by this area, on the screen)
     juce::Rectangle<int> lanesKeyBox (int sx) const { return lanefold::keyBox (sx, rulerTop + 7); }      // (in the names column, beside the ruler)
     bool foldGesture = false;                                       // the mouse went down on a triangle, a folded lane or the LANES key
+    // ---- 3.79.0: a lane's height, by dragging the line under it (LaneFold.h: onJoin) - the guide, the tuning lane, the video lane
+    int laneHeight (const char* lane, int usual) const { return folds != nullptr ? folds->height (lane, usual) : usual; }
+    struct LaneJoin { const char* id = nullptr; int h = 0, minH = 0; };
+    /** The lane whose bottom line is under the mouse (e: in the band's own coordinates). */
+    LaneJoin laneJoinAt (const juce::MouseEvent& e) const
+    {
+        if (folds == nullptr || edit() == nullptr || e.y < guideTop || e.y > bandH() + 2) return {};
+        if (std::abs (e.x - (viewport.getViewPositionX() + kNameW)) <= 4) return {};        // (the names column's own width handle)
+        struct L { const char* id; int top, h, minH; };
+        for (const L l : { L { "guide", guideTop, guideH(), 40 }, L { "tuning", tuneTop(), tuneH(), 46 }, L { "video", videoTop(), videoH(), 56 } })
+            if (l.h > 0 && ! isFolded (l.id) && lanefold::onJoin (e.y, l.top + l.h)) return { l.id, l.h, l.minH };
+        return {};
+    }
+    const char* laneDragId = nullptr; int laneDragH0 = 0, laneDragY0 = 0, laneDragMin = 0;
+    void setLaneHeight (const char* id, int h, bool keep)
+    {
+        if (folds == nullptr) return;
+        if (juce::String (id) == "guide") guideOwnH = h;
+        folds->setHeight (id, h, keep);
+        updateSize(); repaint();
+    }
+    void laneDragTo (int screenY, bool done)
+    {
+        if (laneDragId == nullptr) return;
+        const int now = juce::String (laneDragId) == "guide" ? guideH() : juce::String (laneDragId) == "tuning" ? tuneH() : videoH();
+        const int room = viewport.getMaximumVisibleHeight() - 80 - (bandH() - now);           // (the tracks keep 80 pixels at least)
+        setLaneHeight (laneDragId, juce::jlimit (laneDragMin, juce::jmax (laneDragMin, room), laneDragH0 + (screenY - laneDragY0)), done);
+    }
     /** 3.72.0: a click on a lane's triangle, on a folded lane or on the LANES key does that (true: it was one of them). e: in the band's own
         coordinates (shifted down by 'shift' when the band is held at the top of a scrolled window). */
     bool foldClick (const juce::MouseEvent& e, int shift)
@@ -242,7 +270,14 @@ public:
     bool guideSolo = false;                     // its S (starts off in every window, so an edit never opens playing the guide)
     bool guideDrag = false, guideMoved = false;
     juce::int64 guideDragBase = 0;
-    int guideH() const { auto* e = edit(); return e != nullptr && e->guide.active() && e->showGuide ? (isFolded ("guide") ? lanefold::kFoldedH : guideOwnH > 0 ? guideOwnH : juce::jlimit (40, 90, rowH)) : 0; }
+    int guideH() const
+    {
+        auto* e = edit();
+        if (e == nullptr || ! e->guide.active() || ! e->showGuide) return 0;
+        if (isFolded ("guide")) return lanefold::kFoldedH;
+        const int own = guideOwnH > 0 ? guideOwnH : laneHeight ("guide", 0);                   // (3.79.0: the height it was dragged to, kept with the window)
+        return own > 0 ? own : juce::jlimit (40, 90, rowH);
+    }
     // ---- 3.43.0: the guide's own height and waveform size. Click its name box (GUIDE, its S, the take's name) to select it: while it is selected the
     //      keys that size the tracks (Up / Down) and their waveforms (. / ,) size the guide alone - from then on it keeps its own (this window, as the
     //      tracks' heights). A click anywhere else ends it (any window: a global mouse listener while it is selected).
@@ -285,7 +320,7 @@ public:
     /** The top band's height: markers, comments, insert flag, ruler and the pieces' banners, then the guide's lane when there is one. The tracks start under it. */
     int bandH() const { return rulerH + kLaneH + guideH() + tuneH() + videoH(); }
     // ---- 3.63.0: the tuning line, in a lane of its own under the guide (TuningLine.h): each piece shows its take's line over the part it plays
-    int tuneH() const { return app.tuningShow ? (isFolded ("tuning") ? lanefold::kFoldedH : tuning::kLaneH) : 0; }
+    int tuneH() const { return app.tuningShow ? (isFolded ("tuning") ? lanefold::kFoldedH : laneHeight ("tuning", tuning::kLaneH)) : 0; }
     int tuneTop() const { return guideTop + guideH(); }
     int shownTuneH = -1, shownTuningGen = -1, shownLiveGen = -1; tuning::Mode shownTuningMode = tuning::Mode::relative; double shownTuningA = 440.0;
     struct TuneSeg { const TakeGroup* take = nullptr; std::shared_ptr<const tuning::Line> line; double from = 0, to = 0, offset = 0; int x0 = 0, x1 = 0; const EditRegion* piece = nullptr; };
@@ -376,7 +411,7 @@ public:
         if (clip.getBottom() < y0 || clip.getY() >= y0 + h) return;
         const auto laneR = juce::Rectangle<int> (0, y0, getWidth(), h);
         if (isFolded ("tuning")) { lanefold::paintFoldedBand (g, laneR); return; }        // (3.72.0: folded - one thin line)
-        tuning::paintLaneBack (g, laneR);
+        tuning::paintLaneBack (g, laneR, app.tuningSet.scale);
         const auto plot = laneR.reduced (0, 2);
         const auto segs = tuningSegs (e, &clip);                          // (3.67.0: only what this repaint shows)
         const int visibleLeft = viewport.getViewPositionX() + kNameW;
@@ -389,7 +424,7 @@ public:
             if (s.line == nullptr || s.line->pts.empty()) continue;
             const auto value = tuningValue (segs, s);
             const double off = s.offset;
-            tuning::paintLine (g, plot, *s.line, s.from, s.to, [this, off] (double t) { return (float) xOf (t + off); }, value);
+            tuning::paintLine (g, plot, *s.line, s.from, s.to, [this, off] (double t) { return (float) xOf (t + off); }, value, app.tuningSet.scale);
             const tuning::Point* first = nullptr; const tuning::Point* last = nullptr;
             for (auto& p : s.line->pts) if ((double) p.t >= s.from && (double) p.t < s.to) { if (first == nullptr) first = &p; last = &p; }
             const int tx = juce::jmax (s.x0, visibleLeft) + 3;
@@ -450,7 +485,7 @@ public:
     }
     // ---- 3.68.0: the video lane, under the tuning line (Video.h): the edit's video clips with small pictures along them and the camera's sound
     //      under the pictures. A clip is locked to where it was lined up; unlocked, it is dragged sideways. A click puts the playhead there.
-    int videoH() const { auto* e = edit(); return e != nullptr && e->showVideo && ! e->videos.empty() ? (isFolded ("video") ? lanefold::kFoldedH : video::kLaneH) : 0; }
+    int videoH() const { auto* e = edit(); return e != nullptr && e->showVideo && ! e->videos.empty() ? (isFolded ("video") ? lanefold::kFoldedH : laneHeight ("video", video::kLaneH)) : 0; }
     int videoTop() const { return tuneTop() + tuneH(); }
     int shownVideoH = -1, shownStillsGen = -1, missingTicks = 0;
     std::map<juce::Uuid, bool> videoMissing;                   // (each clip's file there or not: looked at every 2 s, not at every repaint)
@@ -463,7 +498,7 @@ public:
     juce::Rectangle<int> videoClipRect (const EditVideo& v) const
     {
         const int xs = xOf (juce::jmax (0.0, v.start)), xe = juce::jmax (xs + 2, xOf (v.end()));
-        return { xs, videoTop() + 2, xe - xs, video::kLaneH - 6 };
+        return { xs, videoTop() + 2, xe - xs, (isFolded ("video") ? video::kLaneH : videoH()) - 6 };       // (3.79.0: the lane's own height)
     }
     juce::Rectangle<int> videoLockRect (const EditVideo& v) const
     {
@@ -512,12 +547,13 @@ public:
             // the small pictures, side by side from the clip's own start (a picture covers its slot's middle moment)
             const auto strip = missing ? nullptr : st.get (v.file, v.length);
             const double aspect = strip != nullptr ? strip->aspect : (v.width > 0 && v.height > 0 ? (double) v.width / v.height : 16.0 / 9.0);
-            const int pw = juce::jmax (12, (int) std::lround (video::kPicH * aspect));
+            const int picH = juce::jmax (8, rr.getHeight() - video::kWaveH - 2);          // (3.79.0: the pictures take what the lane's height leaves - 48 at the usual 72)
+            const int pw = juce::jmax (12, (int) std::lround (picH * aspect));
             const int xc0 = xOf (v.start), picY = rr.getY() + 1;
             if (strip != nullptr && ! strip->pics.empty())
             {
                 juce::Graphics::ScopedSaveState ss (g);
-                g.reduceClipRegion (rr.withHeight (video::kPicH + 2));
+                g.reduceClipRegion (rr.withHeight (picH + 2));
                 const int iFrom = juce::jmax (0, (juce::jmax (clip.getX(), rr.getX()) - xc0) / pw), iTo = (juce::jmin (clip.getRight(), rr.getRight()) - xc0) / pw;
                 for (int i = iFrom; i <= iTo; ++i)
                 {
@@ -526,7 +562,7 @@ public:
                     const int k = juce::jlimit (0, (int) strip->pics.size() - 1, (int) std::lround (t / strip->step));
                     if (t > (double) strip->pics.size() * strip->step + strip->step) break;      // (not read that far yet)
                     const auto& pic = strip->pics[(size_t) k];
-                    const auto slot = juce::Rectangle<int> (xc0 + i * pw, picY, pw - 1, video::kPicH);
+                    const auto slot = juce::Rectangle<int> (xc0 + i * pw, picY, pw - 1, picH);
                     if (pic.isValid()) g.drawImage (pic, slot.toFloat(), juce::RectanglePlacement::centred | juce::RectanglePlacement::fillDestination);
                     else { g.setColour (juce::Colour (0xff2a3038)); g.fillRect (slot); }
                 }
@@ -1747,11 +1783,36 @@ public:
     {
         if (const int sh = stickyShift (e0); foldClick (shifted (e0, sh), sh)) { foldGesture = true; grabKeyboardFocus(); return; }       // 3.72.0 (in a frozen version too)
         foldGesture = false;
+        if (const auto j = laneJoinAt (shifted (e0, stickyShift (e0))); j.id != nullptr && ! e0.mods.isPopupMenu())      // 3.79.0: the line under a lane - its height
+        {
+            if (e0.getNumberOfClicks() >= 2)                                  // (a double-click: back to its usual height)
+            {
+                laneDragId = nullptr;
+                if (juce::String (j.id) == "guide") guideOwnH = 0;
+                folds->clearHeight (j.id); updateSize(); repaint();
+                return;
+            }
+            laneDragId = j.id; laneDragH0 = j.h; laneDragMin = j.minH; laneDragY0 = e0.getScreenY();
+            return;
+        }
+        laneDragId = nullptr;
         if (viewing > 0) { viewClick (e0); return; } noteClickedRow (e0); hdrShift = stickyShift (e0); mouseDownImpl (shifted (e0, hdrShift));
     }
-    void mouseDrag (const juce::MouseEvent& e0) override { if (viewing > 0 || foldGesture) return; mouseDragImpl (shifted (e0, hdrShift)); }
-    void mouseUp (const juce::MouseEvent& e0) override { if (foldGesture) { foldGesture = false; return; } if (viewing > 0) return; const int by = hdrShift; hdrShift = 0; mouseUpImpl (shifted (e0, by)); }
-    void mouseMove (const juce::MouseEvent& e0) override { if (viewing > 0) { setMouseCursor (juce::MouseCursor::NormalCursor); return; } const auto e = shifted (e0, stickyShift (e0)); updateHoverRow (e.y); mouseMoveImpl (e); }
+    void mouseDrag (const juce::MouseEvent& e0) override { if (laneDragId != nullptr) { laneDragTo (e0.getScreenY(), false); return; } if (viewing > 0 || foldGesture) return; mouseDragImpl (shifted (e0, hdrShift)); }
+    void mouseUp (const juce::MouseEvent& e0) override
+    {
+        if (laneDragId != nullptr) { laneDragTo (e0.getScreenY(), true); laneDragId = nullptr; return; }
+        if (foldGesture) { foldGesture = false; return; }
+        if (viewing > 0) return;
+        const int by = hdrShift; hdrShift = 0; mouseUpImpl (shifted (e0, by));
+    }
+    void mouseMove (const juce::MouseEvent& e0) override
+    {
+        const auto e = shifted (e0, stickyShift (e0));
+        if (laneJoinAt (e).id != nullptr) { setMouseCursor (juce::MouseCursor::UpDownResizeCursor); return; }      // 3.79.0
+        if (viewing > 0) { setMouseCursor (juce::MouseCursor::NormalCursor); return; }
+        updateHoverRow (e.y); mouseMoveImpl (e);
+    }
     void mouseExit (const juce::MouseEvent&) override { setHoverRow (-1); }
 
     // ---- 3.32.0: the automation lane under the mouse is lit (the row and its name), so on a wide screen it is clear which lane a click will draw in
@@ -4583,6 +4644,7 @@ EditWindowComponent::EditWindowComponent (AppContext& a, const juce::Uuid& id) :
     timeline->refreshBand();
     timeline->lanesFolded = [this] { return laneFolds.countFolded (foldableLanes()); };
     timeline->onLanesKey = [this] (juce::Rectangle<int> at) { lanefold::showMenu (*this, laneFolds, foldableLanes(), at); };
+    laneFolds.onHeightsCleared = [this] { timeline->guideOwnH = 0; };          // (3.79.0: "Lanes back to their usual heights" - the guide's too)
     laneFolds.onChange = [this]
     {
         timeline->refreshBand(); timeline->updateSize();
