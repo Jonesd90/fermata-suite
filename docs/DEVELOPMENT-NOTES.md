@@ -2620,6 +2620,20 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 3.78.1 - the device restart loop at a change of rate (28 November 2026)
+
+The user's log of 28 November, 21:42 - 21:46: a 96 kHz project opened with the device at 48 kHz; the engine moved the device to 96 kHz
+and then "Audio device setup changed" / "Enabling all 288 inputs and 288 outputs of the driver" / "device starting ... 96000 Hz ... in 144,
+out 144" came round 1,307 times until fermata was ended from the Task Manager. `AppContext::syncWithDevice` sets the setup to every
+channel the device NAMES (`getInputChannelNames`); after the change of rate JUCE's ASIO device still names the 288 of 48 kHz while the
+driver opens 144, so the setup never matches, and each `setAudioDeviceSetup` restarts the device, whose change message calls
+`syncWithDevice` again. A start with the device already at 96 kHz names 144 and is fine (the 3.77.1 session at 15:24).
+The fix: `channelsAskedFor` (device | rate | named ins | named outs) - the request is made once per key; when the same key comes back still
+short, the active channels are taken (`getActiveInputChannels / Outputs`, highest bit + 1), the name lists cut to them, one log line
+("The driver names 288 inputs ... but opened 144 and 144 at 96000 Hz: those are used"), and `project.syncWithDevice` with those. The key is
+forgotten as soon as a setup matches, so a later real change asks again.
+**Not run:** no ASIO driver here; the loop could not be reproduced on the rig. fermata links.
+
 ## 3.78.0 - the Mastering window's transport keys; the video report and five old diagnostic leftovers taken out (28 November 2026; fermata:Live 0.10.22)
 
 **Confirmed by the user on 3.77.1:** the plug-in's settings now reach every ticked track ("working as expected") - 3.77.0's

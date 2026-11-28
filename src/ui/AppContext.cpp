@@ -502,14 +502,36 @@ void AppContext::syncWithDevice()
 {
     auto* dev = devices.getCurrentAudioDevice();
     if (dev == nullptr) return;
-    const auto ins = dev->getInputChannelNames(), outs = dev->getOutputChannelNames();
+    auto ins = dev->getInputChannelNames(), outs = dev->getOutputChannelNames();
 
     // the DAW always uses every channel the driver offers, so input N here is channel N of the driver
     auto setup = devices.getAudioDeviceSetup();
     juce::BigInteger allIn, allOut;
     allIn.setRange (0, ins.size(), true); allOut.setRange (0, outs.size(), true);
-    if (setup.useDefaultInputChannels || setup.useDefaultOutputChannels || setup.inputChannels != allIn || setup.outputChannels != allOut)
+    const bool short_ = setup.useDefaultInputChannels || setup.useDefaultOutputChannels || setup.inputChannels != allIn || setup.outputChannels != allOut;
+    // 3.78.1: ask for them ONCE for this device at this rate. Reported on 28 November 2026 (fermata froze opening a 96 kHz project with the device
+    // at 48 kHz): the Merging driver names 288 channels at 48 kHz and opens only 144 at 96 kHz, but after the change of rate it still NAMED 288 -
+    // so "all of them" was asked for, the device opened again with 144, that change called here again, and so on, 1300 times in four minutes
+    // with the main window never free. When the same request has been made and the driver gave fewer, those are what is used.
+    const auto askKey = dev->getName() + "|" + juce::String (setup.sampleRate, 0) + "|" + juce::String (ins.size()) + "|" + juce::String (outs.size());
+    if (! short_) channelsAskedFor.clear();
+    else if (askKey == channelsAskedFor)
     {
+        const int nIn = dev->getActiveInputChannels().getHighestBit() + 1, nOut = dev->getActiveOutputChannels().getHighestBit() + 1;
+        if (channelsGivenNoted != askKey)
+        {
+            channelsGivenNoted = askKey;
+            juce::Logger::writeToLog ("The driver names " + juce::String (ins.size()) + " inputs and " + juce::String (outs.size()) + " outputs but opened "
+                                      + juce::String (nIn) + " and " + juce::String (nOut) + " at " + juce::String (setup.sampleRate, 0) + " Hz: those are used");
+        }
+        if (nIn > 0 && nIn < ins.size()) ins.removeRange (nIn, ins.size() - nIn);
+        if (nOut > 0 && nOut < outs.size()) outs.removeRange (nOut, outs.size() - nOut);
+        project.syncWithDevice (ins, outs);
+        return;
+    }
+    if (short_)
+    {
+        channelsAskedFor = askKey;
         setup.useDefaultInputChannels = false; setup.useDefaultOutputChannels = false;
         setup.inputChannels = allIn; setup.outputChannels = allOut;
         juce::Logger::writeToLog ("Enabling all " + juce::String (ins.size()) + " inputs and " + juce::String (outs.size()) + " outputs of the driver");

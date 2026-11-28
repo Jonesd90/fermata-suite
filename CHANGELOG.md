@@ -6,6 +6,18 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 3.78.1
+Built 28 November 2026 (the conversation for both programs), with Claude Opus. Reported that evening on 3.78.0: "I just opened the new
+build and I just have spinning blue circle. It's not responding" - then "The first time I had to get fermata to sample rate change the
+audio interface". fermata only: nothing shared changed.
+- **Fixed: fermata froze when it changed the audio interface's sample rate to the project's.** The Merging driver offers 288 channels at
+  48 kHz and opens only 144 at 96 kHz, but after the change of rate it still listed 288. fermata switches on every channel the driver
+  lists, so it asked for 288, the driver opened 144, fermata took that as a change and asked again - 1,300 times in four minutes, with
+  the window never free (the log of 28 November). It asks once now; when the driver gives fewer channels at that rate, those are used,
+  and the log says so in one line. The fault was there since 3.1.5; it only shows when fermata itself moves the device to a rate with
+  fewer channels (opening a 96 kHz project with the Anubis at 48 kHz). Opened with the Anubis already at 96 kHz, nothing went wrong.
+- Not run here: no Merging driver on the machine this was written on. fermata was built; the six checks were not run (last on 3.78.0).
+
 ## 3.78.0
 Built 28 November 2026 (the conversation for both programs), with Claude Fable. Asked for that day, with 3.77.1's plug-in copying
 confirmed ("it seems to be working as expected now"): "a set of transport controls in that mastering window"; and "Adding the video now

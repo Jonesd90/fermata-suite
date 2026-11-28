@@ -641,6 +641,7 @@ private:
     std::shared_ptr<bool> saverAlive = std::make_shared<bool> (true);
     int saveGeneration = 0;                          // another project since a save was handed over: what it did is not this project's
     juce::uint32 lastAutosaveMs = 0, lastSaveErrorMs = 0;
+    juce::String channelsAskedFor, channelsGivenNoted;    // 3.78.1: "all channels" asked for once per device, rate and channel count (see syncWithDevice)
     juce::String channelsErrorShownFor;              // the device whose "not all channels could be enabled" message has been shown (once per device: see syncWithDevice)
     bool wholeSaveNext = false;                      // a window file could not be written: the next save is a full one, there and then
     void afterProjectReplaced();
