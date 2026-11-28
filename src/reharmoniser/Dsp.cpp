@@ -361,6 +361,62 @@ CVec lowpassGaussian (const CVec& z, double sr, double bw)
     return out;
 }
 
+CVec lowpassGaussianAt (const CVec& z, double sr, double bw, size_t step)
+{
+    if (step <= 1) return lowpassGaussian (z, sr, bw);
+    const size_t L = z.size();
+    const size_t M = nextFastLen ((L + (size_t) (0.3 * sr) + step - 1) / step), nfft = M * step;      // (a length that 'step' divides, so the folding is exact)
+    CVec f (nfft, cplx (0.0, 0.0));
+    std::copy (z.begin(), z.end(), f.begin());
+    fftComplex (f, false);
+    const double sig = bw / 2.355 / 2.0;
+    // the Gaussian is nothing (under 1e-15) beyond 8.5 sigma: only those bins are kept, each added to its place in the folded spectrum
+    const size_t K = std::min (nfft / 2, (size_t) std::ceil (8.5 * sig * (double) nfft / sr) + 1);
+    CVec y (M, cplx (0.0, 0.0));
+    auto take = [&] (size_t k)
+    {
+        const double freq = (double) std::min (k, nfft - k) * sr / (double) nfft;
+        y[k % M] += f[k] * std::exp (-0.5 * (freq / sig) * (freq / sig));
+    };
+    for (size_t k = 0; k <= K; ++k) take (k);
+    for (size_t k = std::max (K + 1, nfft - K); k < nfft; ++k) take (k);
+    fftComplex (y, true);                                   // (1 / M inside; the full-length transform would have had 1 / nfft)
+    const size_t nOut = (L + step - 1) / step;
+    CVec out (nOut);
+    const double scale = 2.0 / (double) step;
+    for (size_t k = 0; k < nOut; ++k) out[k] = y[k] * scale;
+    return out;
+}
+
+void decimateSharp (const float* x, size_t n, int down, std::vector<float>& out)
+{
+    if (down <= 1) { out.assign (x, x + n); return; }
+    const long half = 48L * down, taps = 2 * half + 1;
+    const double fc = 0.955 / (2.0 * (double) down), beta = 9.0, i0b = besselI0 (beta);          // (cycles per sample: 0.955 of the new rate's half)
+    Vec h ((size_t) taps);
+    double sum = 0.0;
+    for (long i = 0; i < taps; ++i)
+    {
+        const double m = (double) (i - half), r = m / (double) half;
+        const double win = besselI0 (beta * std::sqrt (std::max (0.0, 1.0 - r * r))) / i0b;
+        h[(size_t) i] = 2.0 * fc * sincPi (2.0 * fc * m) * win;
+        sum += h[(size_t) i];
+    }
+    for (auto& v : h) v /= sum;
+    const size_t nOut = (n + (size_t) down - 1) / (size_t) down;
+    out.resize (nOut);
+    const long nn = (long) n;
+    for (size_t k = 0; k < nOut; ++k)
+    {
+        const long c = (long) k * down;                                   // out[k] = sum_i h[i] x[c + i - half] (nothing beyond the ends)
+        const long iLo = std::max<long> (0, half - c), iHi = std::min<long> (taps - 1, nn - 1 - c + half);
+        double acc = 0.0;
+        const double* hp = h.data(); const float* xp = x + (c - half);
+        for (long i = iLo; i <= iHi; ++i) acc += hp[i] * (double) xp[i];
+        out[k] = (float) acc;
+    }
+}
+
 CVec lowpassFlat (const CVec& z, double sr, double flatHz, double rollHz)
 {
     const size_t L = z.size();

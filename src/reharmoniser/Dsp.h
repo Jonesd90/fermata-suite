@@ -73,6 +73,16 @@ std::vector<int> findPeaks (const Vec& x, double prominence = -1.0, double heigh
 
 /** The zero-phase Gaussian low-pass of the prototype (_lowpass): z is filtered with a Gaussian of full width ~bw Hz. */
 CVec lowpassGaussian (const CVec& z, double sr, double bw);
+/** 3.80.0: lowpassGaussian's result at every step-th sample only - out[k] is lowpassGaussian (z, sr, bw)[k * step], for k * step < z.size().
+    The same sums, without the full-length transform back that the caller would throw away all but one value in 'step' of (the spectrum, after
+    the Gaussian, is folded to 1 / step of its length - which is exactly what taking every step-th sample is - and only that is transformed
+    back). The padding at the end is at least 0.3 s as before but not the same number of samples, so the values differ from lowpassGaussian's
+    in the last places only. */
+CVec lowpassGaussianAt (const CVec& z, double sr, double bw, size_t step);
+/** 3.80.0: every down-th sample of x after a zero-phase low-pass that is flat to 0.9 of the new rate's half and 90 dB down from 1.02 of it
+    (a Kaiser-windowed sinc, 96 * down + 1 taps; out[k] is at x's sample k * down, so times stay where they were). For measuring a note at a
+    lower rate: everything up to 0.45 of the new rate is as it was. (resamplePoly, the prototype's, rolls off sooner and lets more fold back.) */
+void decimateSharp (const float* x, size_t n, int down, std::vector<float>& out);
 /** A zero-phase FLAT low-pass: everything within +-flatHz passes as it is, then a cosine roll-off to +-(flatHz + rollHz). (lowpassGaussian's skirts let a
     third of a partial that sits a little off the line through; this takes the whole of it.) */
 CVec lowpassFlat (const CVec& z, double sr, double flatHz, double rollHz);

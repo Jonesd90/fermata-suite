@@ -69,6 +69,8 @@ struct NoteMeasure
     std::vector<Vec> nbActive;                 // per line of nb: empty = that voice is there all through the note; else 0..1 on the grid ts = when it sounds (a piano note struck inside the box, say)
 };
 /** lookForOthers = false ("One voice only"): no voices are looked for beside the note (nb stays empty). */
+/** 3.80.0: what the rate is divided by for measuring a note whose box tops out at fHi (1, 2, 4 or 8: see measureNote). */
+int measuringDivisor (int sr, double fHi);
 NoteMeasure measureNote (const std::vector<Span>& chans, const Vec& ws, int sr, double tSeg0, double t0, double t1, double fLo, double fHi, const Hooks& hooks = {}, double prior = 20.0,
                          bool lookForOthers = true);
 /** Does the measured line look like an overtone? Returns k (2..4) when it probably is the k-th partial, else 1. */

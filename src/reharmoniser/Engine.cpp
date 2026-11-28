@@ -409,32 +409,42 @@ Vec refineTrackLocked (const std::vector<Span>& chans, const Vec& ws, int sr, do
             const Vec phi = cumPhase (interp (tt, ts, f0), sr);
             const double f0max = maxOf (f0);
             std::vector<Vec> qh, wh;                                    // per overtone: the estimated shift of the fundamental (Hz) and its weight, on the td grid
-            for (int h = 1; h <= nhMax; ++h)
+            // 3.80.0: the overtones are counted first (up to the eighth, under 0.45 of the rate - as the loop that did them one after another stopped),
+            // and every (overtone, channel) pair is ONE job, so all the cores work (it was one thread for each channel, four at most, an overtone at a
+            // time); and of the filtered signal only the values that are read - every dec-th - are made (lowpassGaussianAt). The sums are the same.
+            int nH = 0;
+            for (int h = 1; h <= nhMax; ++h) { if (h * f0max * 1.05 > 0.45 * sr) break; nH = h; }
+            if (nH == 0) break;
+            const size_t nC = sigs.size(), nT = td.size();
+            std::vector<CVec> bases ((size_t) nH);
+            parallelFor ((size_t) nH, [&] (size_t j) { bases[j] = phasor (phi, (double) (j + 1), -1.0); });
+            std::vector<Vec> pn ((size_t) nH * nC), pd ((size_t) nH * nC);
+            parallelFor ((size_t) nH * nC, [&] (size_t job)
             {
-                if (h * f0max * 1.05 > 0.45 * sr) break;
-                const CVec base = phasor (phi, h, -1.0);
+                const size_t j = job / nC, c = job % nC;
+                const int h = (int) j + 1;
                 const double bw = std::min (160.0, b0 * st.scale * (double) h);       // the same width in pitch at every overtone: a neighbour a few Hz away stays out of all of them
-                std::vector<Vec> pn (sigs.size(), Vec (td.size(), 0.0)), pd (sigs.size(), Vec (td.size(), 0.0));
-                parallelFor (sigs.size(), [&] (size_t c)
+                const CVec& base = bases[j];
+                CVec z (n);
+                for (size_t k = 0; k < n; ++k) z[k] = sigs[c][k] * base[k];
+                const CVec lp = lowpassGaussianAt (z, sr, bw, (size_t) dec);
+                Vec ang (nT), p2 (nT);
+                for (size_t k = 0; k < nT; ++k) { const cplx a = lp[k]; ang[k] = std::atan2 (a.imag(), a.real()); p2[k] = std::norm (a); }
+                const Vec g = gradient (unwrap (ang));
+                const Vec wgt = gaussianFilter1d (p2, 0.05 * rate);
+                pn[job].resize (nT); pd[job].resize (nT);
+                for (size_t k = 0; k < nT; ++k) { const double inst = g[k] * rate / (2.0 * kPi), wg = wgt[k] * ws[c] * ws[c]; pn[job][k] = wg * inst / h; pd[job][k] = wg; }
+            });
+            for (int h = 1; h <= nH; ++h)
+            {
+                Vec q (nT, 0.0), w (nT, 0.0);
+                for (size_t k = 0; k < nT; ++k)
                 {
-                    CVec z (n);
-                    for (size_t k = 0; k < n; ++k) z[k] = sigs[c][k] * base[k];
-                    const CVec lp = lowpassGaussian (z, sr, bw);
-                    Vec ang (td.size()), p2 (td.size());
-                    for (size_t k = 0; k < td.size(); ++k) { const cplx a = lp[k * (size_t) dec]; ang[k] = std::atan2 (a.imag(), a.real()); p2[k] = std::norm (a); }
-                    const Vec g = gradient (unwrap (ang));
-                    const Vec wgt = gaussianFilter1d (p2, 0.05 * rate);
-                    for (size_t k = 0; k < td.size(); ++k) { const double inst = g[k] * rate / (2.0 * kPi), wg = wgt[k] * ws[c] * ws[c]; pn[c][k] = wg * inst / h; pd[c][k] = wg; }
-                });
-                Vec q (td.size(), 0.0), w (td.size(), 0.0);
-                for (size_t k = 0; k < td.size(); ++k)
-                {
-                    double a = 0, b = 0; for (size_t c = 0; c < sigs.size(); ++c) { a += pn[c][k]; b += pd[c][k]; }
+                    double a = 0, b = 0; for (size_t c = 0; c < nC; ++c) { a += pn[(size_t) (h - 1) * nC + c][k]; b += pd[(size_t) (h - 1) * nC + c][k]; }
                     q[k] = a / (b + 1e-30); w[k] = b * (double) h;
                 }
                 qh.push_back (std::move (q)); wh.push_back (std::move (w));
             }
-            if (qh.empty()) break;
             Vec cons (td.size(), 0.0);
             const double sTol = std::max (0.8, 0.4 * b0 * st.scale);      // how far an overtone may differ from the rest (Hz of the fundamental) before it counts for less
             for (size_t k = 0; k < td.size(); ++k)
@@ -840,8 +850,40 @@ bool resolveCapture (Vec& f0, Vec& part, const Vec& act, const Vec& ts)
 }
 } // namespace
 
+int measuringDivisor (int sr, double fHi)
+{
+    // the top of what is followed: the eighth overtone of a line 110 cents above the box's top (a voice beside the note), with the 5 % the
+    // loops allow themselves and 3 % for a vibrato's reach; it has to be under 0.45 of the rate, the loops' own limit
+    const double need = 8.0 * 1.05 * 1.0656 * 1.03 * fHi / 0.45;
+    int d = 1;
+    while (sr % (d * 2) == 0 && sr / (d * 2) >= 11000 && (double) (sr / (d * 2)) >= need) d *= 2;
+    return d;
+}
+
+namespace { NoteMeasure measureNoteAtRate (const std::vector<Span>& chans, const Vec& ws, int sr, double tSeg0, double t0, double t1, double fLo, double fHi, const Hooks& hooks, double prior, bool lookForOthers); }
+
 NoteMeasure measureNote (const std::vector<Span>& chans, const Vec& ws, int sr, double tSeg0, double t0, double t1, double fLo, double fHi, const Hooks& hooks, double prior,
                          bool lookForOthers)
+{
+    // 3.80.0 (asked for on 28 November 2026: "it takes AGES each time I select a note, the measure of the note"): a note is measured from a copy
+    // of the channels at a LOWER RATE - half, a quarter or an eighth, the lowest that still holds everything the measuring follows (the line, the
+    // voices up to 110 cents above it, their overtones up to the eighth: measuringDivisor). Every filter of the measuring runs over the whole
+    // stretch at the rate it is given, several thousand times for a note with voices beside it, and reads the answer 400 times a second; at
+    // 96 kHz a note up to C5 is measured at 12 kHz - an eighth of the work - with the same overtones as before. Times are in seconds
+    // throughout, and the copy's samples stand where the original's did (decimateSharp), so the line comes back on the same grid.
+    const int down = measuringDivisor (sr, fHi);
+    if (down <= 1) return measureNoteAtRate (chans, ws, sr, tSeg0, t0, t1, fLo, fHi, hooks, prior, lookForOthers);
+    hooks.report ("Measuring the note", 0.02);
+    std::vector<std::vector<float>> low (chans.size());
+    parallelFor (chans.size(), [&] (size_t c) { decimateSharp (chans[c].p, chans[c].n, down, low[c]); });
+    std::vector<Span> lc; for (auto& v : low) lc.push_back ({ v.data(), v.size() });
+    return measureNoteAtRate (lc, ws, sr / down, tSeg0, t0, t1, fLo, fHi, hooks, prior, lookForOthers);
+}
+
+namespace
+{
+NoteMeasure measureNoteAtRate (const std::vector<Span>& chans, const Vec& ws, int sr, double tSeg0, double t0, double t1, double fLo, double fHi, const Hooks& hooks, double prior,
+                               bool lookForOthers)
 {
     NoteMeasure r;
     hooks.report ("Measuring the note", 0.05);
@@ -1000,6 +1042,7 @@ NoteMeasure measureNote (const std::vector<Span>& chans, const Vec& ws, int sr, 
     for (size_t i = 0; i < part.size(); ++i) { r.nb.push_back (part[i]); r.nbActive.push_back (partAct[i]); }          // (the sounds that join the note for a part of it)
     return r;
 }
+} // namespace
 
 // ================================================================================================== the correction
 Plan planCurve (const Vec& ts, const Vec& f0, const Params& p, int midi, const Vec& pull)

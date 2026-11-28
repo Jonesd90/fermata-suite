@@ -976,7 +976,7 @@ ReHarmoniserEditor::ReHarmoniserEditor() : bar (progressValue)
     styleLabel (status, cAmber, 13.0f); status.setFont (lcdFont (12.5f)); status.setColour (juce::Label::backgroundColourId, cBg); status.setJustificationType (juce::Justification::centredLeft); addAndMakeVisible (status);
     styleLabel (noteInfo, cAmber, 12.0f); noteInfo.setFont (lcdFont (12.0f)); noteInfo.setColour (juce::Label::backgroundColourId, cBg); noteInfo.setJustificationType (juce::Justification::topLeft); noteInfo.setMinimumHorizontalScale (0.7f); addAndMakeVisible (noteInfo);
     styleLabel (tipLabel, cText, 12.0f); tipLabel.setJustificationType (juce::Justification::topLeft); addChildComponent (tipLabel);
-    for (auto* b : { &startBtn, &endBtn, &isoBtn, &playBtn, &stopBtn, &loopBtn, &originalBtn, &cancelBtn, &downBtn, &upBtn, &remeasureBtn, &tipUse, &tipIgnore, &detectBtn, &auditionBtn, &applyBtn, &deselectBtn, &clearBtn, &undoBtn, &redoBtn,
+    for (auto* b : { &startBtn, &endBtn, &isoBtn, &playBtn, &stopBtn, &loopBtn, &originalBtn, &cancelBtn, &downBtn, &upBtn, &remeasureBtn, &togetherBtn, &tipUse, &tipIgnore, &detectBtn, &auditionBtn, &applyBtn, &deselectBtn, &clearBtn, &undoBtn, &redoBtn,
                      &zoomTIn, &zoomTOut, &zoomPIn, &zoomPOut, &loopClearBtn }) { styleButton (*b); addAndMakeVisible (b); }
     styleButton (writeBtn, juce::Colour (0xff1f7a46)); addAndMakeVisible (writeBtn);
     styleButton (applyBtn, juce::Colour (0xff8a5a10)); styleButton (playBtn, juce::Colour (0xff8a5a10));
@@ -1004,6 +1004,10 @@ ReHarmoniserEditor::ReHarmoniserEditor() : bar (progressValue)
     downBtn.onClick = [this] { if (cand.has) { --cand.midi; midiLocked = true; replan(); } };
     upBtn.onClick = [this] { if (cand.has) { ++cand.midi; midiLocked = true; replan(); } };
     remeasureBtn.onClick = [this] { if (cand.has) selectBox (cand.t0, cand.t1, cand.fLo, cand.fHi); };
+    togetherBtn.setTooltip ("fermata found another voice on this note and will leave it where it is. If it is really one sound - or they should all move - "
+                            "press this: it ticks \"Tune it all together\" and measures the note again, with nothing kept apart.");
+    togetherBtn.onClick = [this] { if (cand.has && ! busy && ! params.oneVoice) oneVoiceBox.triggerClick(); };
+    togetherBtn.setVisible (false);                         // (shown by updateInfo while voices were kept apart)
     tipUse.onClick = [this] { if (cand.hint > 1) { partial = cand.hint; partialBox.setSelectedId (partial, juce::dontSendNotification); measure(); } };
     tipIgnore.onClick = [this] { cand.hint = 1; updateInfo(); };
 
@@ -1058,9 +1062,12 @@ ReHarmoniserEditor::ReHarmoniserEditor() : bar (progressValue)
     params.oneVoice = oneVoiceLast;
     oneVoiceBox.setToggleState (oneVoiceLast, juce::dontSendNotification);
     oneVoiceBox.setColour (juce::ToggleButton::textColourId, cText); oneVoiceBox.setColour (juce::ToggleButton::tickColourId, cAmber); oneVoiceBox.setWantsKeyboardFocus (false);
-    oneVoiceBox.setTooltip ("Tick when only ONE singer or instrument is on this note (a solo). Nothing is then looked for beside it, so the note can never be taken for "
-                            "two voices and half of it left behind (which sounds like a second singer a little off the first): the whole note, all its overtones "
-                            "and the room's ring-out move together. Leave it off in a choir or ensemble, where the voices beside the note must be kept apart from it.");
+    // 3.80.0 (the user, 28 November 2026: a note it split in two sounded "like two voices, one tuned and one untuned ... Can we have the ability to
+    // ignore the window trying to split the voices so it tunes all the sounds there?" - this tick box was that all along, under a name that did not say so)
+    oneVoiceBox.setTooltip ("Tick to tune EVERYTHING in the box together: fermata does not look for separate voices on the note and keeps nothing apart, so the "
+                            "whole note, all its overtones and the room's ring-out move as one. Use it for a solo, for singers in unison, for a doubled part - and "
+                            "whenever a correction sounds like two voices, one tuned and one left behind (fermata took the note for two voices and moved only one). "
+                            "Leave it off when another part is close beside the note and must stay where it is. It is also the quicker measurement.");
     oneVoiceBox.onClick = [this]
     {
         oneVoiceLast = oneVoiceBox.getToggleState();
@@ -1333,7 +1340,7 @@ void ReHarmoniserEditor::measure()
         cand.has = true; inHistory = true; syncSliders(); inHistory = false; hist.clear(); hist.push_back ({ params }); histPos = 0;
         replan(); view->setSelection (cand.t0, cand.t1, midiOf (cand.fLo * partial, a4), midiOf (cand.fHi * partial, a4));
         view->showNote (cand.t0, cand.t1, cand.f0.empty() ? cand.fLo : median (cand.f0));
-        auditionStale = true; openSection (1); setStatus (juce::String ("Measured") + (! lookForOthers ? " (One voice only: the whole note moves, all its overtones and its room's ring-out with it)"
+        auditionStale = true; openSection (1); setStatus (juce::String ("Measured") + (! lookForOthers ? " (all tuned together: the whole note moves, all its overtones and its room's ring-out with it)"
                                                                                   : res->nb.empty() ? " (no other voice beside it: the whole note moves, its room's ring-out with it)" : " (" + juce::String ((int) res->nb.size()) + (res->nb.size() == 1 ? " other voice" : " other voices") + " found beside it, they will be left as they are)") + ". Change Move whole note or Snap to note, then Audition (it gets ready; press Space to listen) and Apply correction.");
     });
 }
@@ -1353,15 +1360,16 @@ void ReHarmoniserEditor::updateInfo()
     if (! fromBox.hasKeyboardFocus (false) && ! toBox.hasKeyboardFocus (false))
     { fromBox.setText (cand.has ? juce::String (cand.t0, 2) : juce::String(), false); toBox.setText (cand.has ? juce::String (cand.t1, 2) : juce::String(), false); }
     setBtn.setEnabled (cand.has && ! busy);
+    togetherBtn.setVisible (orig != nullptr && ! measuring && cand.has && ! params.oneVoice && ! cand.nb.empty());      // 3.80.0: only while voices were kept apart
     if (orig == nullptr) { noteInfo.setText ("", juce::dontSendNotification); return; }
     if (measuring) { noteInfo.setText ("Measuring the note...", juce::dontSendNotification); return; }
     if (! cand.has) { noteInfo.setText ("Drag a box round a note\non the picture.", juce::dontSendNotification); return; }
     const double med = median (cand.plan.c), after = median (cand.plan.planned);
     Vec wob = cand.plan.wob; double wmax = 0; for (double v : wob) wmax = juce::jmax (wmax, std::abs (v));
     juce::String t = noteName (cand.midi) + "  " + juce::String (midiHz (cand.midi, a4), 1) + " Hz   (" + fmtTime (cand.t0) + " - " + fmtTime (cand.t1) + ")\n"
-                   + "Sung " + juce::String (med, 1) + " c   Wobble +/-" + juce::String (wmax, 0) + " c\n"
+                   + "Sung " + juce::String (med, 1) + " c   Wobble +/-" + juce::String ((int) std::lround (wmax)) + " c\n"       // (3.80.0: juce::String (x, 0) is "as many places as it takes" - it read "+/-51.1485 c")
                    + "Planned " + juce::String (after, 1) + " c   (A4 " + juce::String (a4, 1) + " Hz)\n"
-                   + (params.oneVoice ? juce::String ("One voice only: the whole note and its room move together")
+                   + (params.oneVoice ? juce::String ("All tuned together: the whole note and its room move as one")
                       : cand.nb.empty() ? juce::String ("On its own: the whole note and its room move together")
                                       : juce::String ((int) cand.nb.size()) + (cand.nb.size() == 1 ? " voice beside it, kept apart" : " voices beside it, kept apart"));
     if (cand.plan.warning.size() > 0) t += "\n" + juce::String (cand.plan.warning);
@@ -1965,7 +1973,7 @@ void ReHarmoniserEditor::updateButtons()
     deselectBtn.setEnabled (cand.has); clearBtn.setEnabled (cand.has);
     undoBtn.setEnabled (idle && ((cand.has && histPos > 0) || (! cand.has && ! edits.empty())));
     redoBtn.setEnabled (idle && ((cand.has && histPos + 1 < hist.size()) || (! cand.has && ! undone.empty())));
-    detectBtn.setEnabled (idle && haveAudio); remeasureBtn.setEnabled (idle && cand.has); upBtn.setEnabled (cand.has); downBtn.setEnabled (cand.has);
+    detectBtn.setEnabled (idle && haveAudio); remeasureBtn.setEnabled (idle && cand.has); togetherBtn.setEnabled (idle && cand.has); upBtn.setEnabled (cand.has); downBtn.setEnabled (cand.has);
     writeBtn.setEnabled (idle && haveAudio);
 }
 
@@ -2005,7 +2013,9 @@ void ReHarmoniserEditor::resized()
     noteInfo.setBounds (s.removeFromTop (textHeight (noteInfo, s.getWidth(), 58)));
     { const bool tip = tipLabel.isVisible(); auto b = s.removeFromTop (tip ? 44 : 0);
       if (tip) { tipLabel.setBounds (b.removeFromTop (18)); tipUse.setBounds (b.removeFromLeft (110).reduced (0, 1)); b.removeFromLeft (6); tipIgnore.setBounds (b.removeFromLeft (80).reduced (0, 1)); } }
-    s.removeFromTop (4); remeasureBtn.setBounds (s.removeFromTop (26).removeFromLeft (130)); s.removeFromTop (6);
+    s.removeFromTop (4);
+    { auto b = s.removeFromTop (26); remeasureBtn.setBounds (b.removeFromLeft (130)); b.removeFromLeft (6); togetherBtn.setBounds (b.removeFromLeft (juce::jmin (150, b.getWidth()))); }      // (3.80.0)
+    s.removeFromTop (6);
     ruleYs.push_back (s.getY()); s.removeFromTop (2);
     // the View block at the bottom
     {

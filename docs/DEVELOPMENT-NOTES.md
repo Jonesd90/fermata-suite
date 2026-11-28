@@ -2620,6 +2620,40 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 3.80.0 - the ReHarmoniSer measures a note at a lower rate; "Tune it all together" (28 November 2026)
+
+**Where the time went** (a bench: 12 channels at 96 kHz, a 3 s note with a voice 26 cents beside it, on the rig's two cores): measuring
+43 s of which 63 % in pocketfft, 13 % in `lowpassGaussian` itself - about 3,800 calls of it, each a forward and an inverse complex FFT of
+the whole stretch (4.6 s + 0.3 s of padding) at the project's rate, 83 % of them from `refineTrackLocked`, which then reads one value in
+`dec` = sr / 400. The A4 from 10 s either side: 0.8 s. The channel choice and the overtone check: 0.1 s.
+
+**What changed** (`src/reharmoniser/Engine.cpp`, `Dsp.cpp`):
+1. `measureNote` is now a front: `measuringDivisor (sr, fHi)` gives 1, 2, 4 or 8 - the largest power of two with the rate still at or
+   above 11 kHz and above 8 x 1.05 x 1.0656 x 1.03 x fHi / 0.45 (the eighth overtone of a line 110 cents above the box's top - where
+   `findNeighbours` looks - with the loops' own 5 % and 3 % for a vibrato, under the loops' own 0.45 of the rate). The channels are
+   decimated ONCE (`decimateSharp`: a Kaiser sinc, beta 9, 96 x down + 1 taps, flat to 0.9 of the new half-rate, -93 dB above it, zero
+   delay) and everything else - `measureNoteAtRate`, the old body - runs at that rate. Powers of two only, so `trackNote`'s window
+   (`pow2Round (sr2 * 0.34)`) is the same length in seconds as at 24 kHz. Every loop's `h * f0max * 1.05 > 0.45 * sr` then stops at the
+   same overtone as at the full rate; a note too high for that keeps the full rate.
+2. `lowpassGaussianAt (z, sr, bw, step)`: the Gaussian's bins (within 8.5 sigma) are folded to 1 / step of the length and only that is
+   transformed back - exactly the full result at every step-th sample (the test: the same to 1e-9). `refineTrackLocked` uses it.
+3. `refineTrackLocked` counts the overtones first and makes every (overtone, channel) pair one `parallelFor` job (up to 32; it was a
+   `parallelFor` over at most four channels inside a loop over the overtones). The sums are made in the same order as before.
+NOT done: pocketfft's plan cache (`POCKETFFT_CACHE_SIZE`; 7 % of the time is `comp_twiddle`) - the header is shared with
+`src/core/DenoiseFft.cpp`, and the macro would have to be the same in both. `peelLine` / `linePower` still make full-rate results (they
+need them) and gain from (1) only. `detectPartial` and `refPoints` are as they were.
+
+**Checked:** old against new on four notes at 96 and 48 kHz, with and without voices beside: the note's line within 0.036 cent (mean
+under 0.01), a neighbour's within 0.05, the same number of voices found. `tools/reharmoniser-check.sh` with the golden folder made here
+(`tools/reharmoniser/make_golden.py`: numpy and scipy are on the rig): ALL CHECKS PASSED and ALL OK before and after; the voices test's
+figures moved in the third decimal. New tests in `tests/reharmoniser_voices_test.cpp` (the divisor, the folded filter, the decimator).
+Timings on the rig, 96 kHz: 39.5 s > 3.2 s with a voice beside, 5.0 > 0.5 s without; 48 kHz: 20.5 > 3.1 s.
+
+**The window** (`ReHarmoniserEditor`): `oneVoiceBox` reads "Tune it all together" (the parameter is still `Params::oneVoice`);
+`togetherBtn` beside Measure again, shown by `updateInfo` while `cand.nb` is not empty and the box is not ticked (it clicks the tick box,
+which measures again); `juce::String (wmax, 0)` printed every decimal (0 places means "as many as needed") - now a rounded int.
+**Not run:** the window (the fit check's `pitch` scene is only its opening dialog); the six checks (last: 3.78.0).
+
 ## 3.79.0 - the tuning line's scale; lanes' heights by dragging the line under them (28 November 2026)
 
 **Scale** (`TuningLine.h`): `Settings::scale` (25 / 50 / 75 / 100, `validScale`) replaces the constant `kScale`; `paintLaneBack`, `yOf` and

@@ -76,6 +76,33 @@ int main()
         expect ("under a second is not judged", ! looksLikeTimecode ({ ltc.data(), (size_t) (kSr / 2) }, kSr), 0);
     }
 
+    // ------------------------------------------------------------------ 3.80.0: measuring at a lower rate
+    {
+        // the rate a note is measured at: the lowest half / quarter / eighth that holds its eighth overtone (and a voice 110 cents above it)
+        expect ("C5 at 96 kHz is measured at 12 kHz", measuringDivisor (96000, 556.0) == 8, measuringDivisor (96000, 556.0));
+        expect ("C5 at 48 kHz is measured at 12 kHz", measuringDivisor (48000, 556.0) == 4, measuringDivisor (48000, 556.0));
+        expect ("C6 at 96 kHz is measured at 24 kHz", measuringDivisor (96000, 1110.0) == 4, measuringDivisor (96000, 1110.0));
+        expect ("a 4 kHz note keeps the full rate", measuringDivisor (96000, 4000.0) == 1, measuringDivisor (96000, 4000.0));
+        expect ("never under 11 kHz", measuringDivisor (44100, 100.0) == 4, measuringDivisor (44100, 100.0));
+        // the filter's values at every 120th sample are the full filter's (the padding differs: the last places only)
+        Lcg r; const size_t L = 48000 * 2 + 137; CVec z (L);
+        for (size_t i = 0; i < L; ++i) z[i] = cplx (r.next(), r.next()) + std::polar (0.7, 2.0 * kPi * 9.0 * (double) i / 48000.0);
+        const CVec full = lowpassGaussian (z, 48000.0, 40.0), part = lowpassGaussianAt (z, 48000.0, 40.0, 120);
+        double worst = 0.0, big = 0.0; for (size_t k = 0; k < part.size(); ++k) { worst = std::max (worst, std::abs (part[k] - full[k * 120])); big = std::max (big, std::abs (full[k * 120])); }
+        expect ("every 120th value: as many as there are", part.size() == (L + 119) / 120, (double) part.size());
+        expect ("every 120th value of the filter is the same (relative)", worst / big < 1.0e-9, worst / big * 1.0e9, "e-9");
+        // the sharp decimator: a tone at 0.44 of the new rate keeps its level and its place in time; one just above the new half-rate is gone
+        const int down = 8; const double newSr = 96000.0 / down; const size_t n = 96000;
+        std::vector<float> in (n), hi (n), out, outHi;
+        const double fIn = 0.44 * newSr, fAbove = 0.52 * newSr;
+        for (size_t i = 0; i < n; ++i) { in[i] = (float) std::sin (2.0 * kPi * fIn * (double) i / 96000.0); hi[i] = (float) std::sin (2.0 * kPi * fAbove * (double) i / 96000.0); }
+        decimateSharp (in.data(), n, down, out); decimateSharp (hi.data(), n, down, outHi);
+        double err = 0.0, left = 0.0;
+        for (size_t k = 600; k + 600 < out.size(); ++k) { err = std::max (err, std::abs ((double) out[k] - std::sin (2.0 * kPi * fIn * (double) (k * down) / 96000.0))); left = std::max (left, std::abs ((double) outHi[k])); }
+        expect ("decimated: a tone at 0.44 of the new rate is where it was", err < 2.0e-3, err * 1000.0, "e-3");
+        expect ("decimated: a tone above the new half-rate is gone", 20.0 * std::log10 (left + 1e-30) < -80.0, 20.0 * std::log10 (left + 1e-30), "dB");
+    }
+
     // ------------------------------------------------------------------ a boxed note beside a louder voice
     const double fRef = 600.0;
     const size_t n = (size_t) (3.4 * kSr);

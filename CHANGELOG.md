@@ -6,6 +6,32 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 3.80.0
+Built 28 November 2026 (the conversation for both programs), with Claude Fable. Asked for that night: "Can we make the note selection any
+quicker in the ReHarmoniSer window? At the moment it takes AGES each time I select a note, the measure of the note specifically"; and, of
+a note it had split in two ("it sounds like two voices, one tuned and one untuned"), "Can we have the ability to ignore the window trying
+to split the voices so it tunes all the sounds there?". fermata only: nothing shared changed.
+- **ReHarmoniSer: measuring a boxed note is about twelve times quicker in a 96 kHz project** (six times at 48 kHz), on the machine it was
+  timed on: a 3-second note with a voice beside it, 12 tracks at 96 kHz, 39.5 s before and 3.2 s now; with nothing kept apart, 5.0 s and
+  0.5 s. On a computer with more cores it gains more. Three things:
+  - the note is measured from a copy of the tracks at a lower rate - an eighth, a quarter or a half, the lowest that still holds
+    everything the measuring follows (the note, a voice up to a semitone above it, and their overtones up to the eighth). At 96 kHz a
+    note up to C5 is measured at 12 kHz, up to about D6 at 24 kHz; a very high note keeps the full rate;
+  - of each filtered signal only the values that are read are made (400 a second, not 96,000);
+  - all the cores work on it (it was one for each track measured, four at most).
+  The line it finds is the same to within 0.05 cent on every note tried, with the same voices found beside it; the ReHarmoniSer's own
+  tests - against the original Python and against made-up voices of known pitch - pass as before. The retune itself is untouched: it
+  still works on the full range, so every overtone moves with the note.
+- **"One voice only" is now "Tune it all together"** (Note ReShape, beside Advanced). It always did this: fermata looks for no separate
+  voices on the note and keeps nothing apart, so everything in the box moves as one. The name said "solo"; it is as much for a unison, a
+  doubled part, or any note whose correction sounds like one voice tuned and one left behind. The note's read-out says "All tuned
+  together" while it is ticked.
+- **Tune them together**: a key beside Measure again, there whenever the read-out says voices beside the note were kept apart. One press
+  ticks Tune it all together and measures the note again.
+- **Fixed: "Wobble +/-51.1485 c"** in the note's read-out is "+/-51 c".
+- Not run here: the ReHarmoniSer window itself (it needs audio and a mouse); the engine was timed and compared outside it, and fermata
+  was built. The six checks were not run (last on 3.78.0).
+
 ## 3.79.0
 Built 28 November 2026 (the conversation for both programs), with Claude Fable. Asked for that evening: "On the tuning guide in the edit
 and take window. The maximum scale is currently +/- 25c. I think we need to have +/- 100c. Default it to 25 above and below but have a
