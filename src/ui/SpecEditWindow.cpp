@@ -1269,7 +1269,9 @@ struct SpecEditComponent::Impl
     juce::Label pieceCaption, status, timeLabel, rmsCaption, refCaption;
     juce::ComboBox pieceBox, rmsBox, refBox;
     std::vector<juce::Uuid> pieceIds;
-    juce::TextButton playBtn { "Play" }, measureBtn { "Measure again" }, copyBtn { "Copy the figures" }, fitBtn { "Whole piece" };
+    // 3.78.0 (asked for on 28 November 2026): a set of transport keys, the edit window's five - to the start, back 5 s, Play / Stop, on 5 s, to the end
+    IconButton playBtn { "Play" }, startBtn { "|<" }, backBtn { "<<" }, fwdBtn { ">>" }, endBtn { ">|" };
+    juce::TextButton measureBtn { "Measure again" }, copyBtn { "Copy the figures" }, fitBtn { "Whole piece" };
     juce::ToggleButton autoToggle { "Keep up to date" };
     double progressValue = 0.0;
     juce::ProgressBar progress { progressValue };
@@ -2317,13 +2319,15 @@ struct SpecEditComponent::Impl
         wave.setPlayhead (s);
         view.placeCue (s); lastCue = view.cueTime();
     }
-    void startPlay()
+    /** at (3.78.0, the transport keys while it plays): from this time on - to the end of the selected part when it is inside it, else to the
+        end of the piece. Below 0: as Play does - the selected part, or from the playhead. */
+    void startPlay (double at = -1.0)
     {
         if (profile == nullptr || edit() == nullptr) return;
         if (app.engine.isRecording()) { showError ("Mastering", "Stop recording first."); return; }
         if (playing) { if (mine()) app.stopPlayback(); playing = false; }
-        const bool sel = wave.hasSelection();
-        double from = sel ? wave.selStart() : wave.playheadSeconds();
+        const bool sel = wave.hasSelection() && (at < 0.0 || (at >= wave.selStart() - 1.0e-6 && at < wave.selEnd() - 0.05));
+        double from = at >= 0.0 ? at : sel ? wave.selStart() : wave.playheadSeconds();
         const double to = sel ? wave.selEnd() : -1.0;
         if (! sel && from >= profile->seconds() - 0.05) from = 0.0;
         const double off = editOffset();
@@ -2363,6 +2367,19 @@ struct SpecEditComponent::Impl
         setPlayheadAll (app.playheadFollows && ! wave.hasSelection() ? last : playStart);
         showPlayhead();
     }
+    /** 3.78.0, the transport keys (and Home / End): the playhead goes to this time, and both pictures show it. While it plays, play carries
+        on from there; at the very end it stops there. */
+    void jumpTo (double t)
+    {
+        if (profile == nullptr) return;
+        const double len = profile->seconds();
+        t = juce::jlimit (0.0, len, t);
+        if (playing && t >= len - 0.05) stopPlay();
+        setPlayheadAll (t); wave.follow (t);
+        if (pyramid != nullptr) view.showTime (t);
+        if (playing) startPlay (t); else showPlayhead();
+    }
+    void jumpBy (double seconds) { jumpTo (wave.playheadSeconds() + seconds); }
     /** The playhead standing still: the time, and the meters show what is under it. */
     void showPlayhead()
     {
@@ -2390,7 +2407,7 @@ struct SpecEditComponent::Impl
         const bool busy = renderJob != nullptr || analysis != nullptr || fixing;
         progress.setVisible (busy);
         measureBtn.setEnabled (! busy && edit() != nullptr && problem.isEmpty());
-        playBtn.setEnabled (profile != nullptr);
+        for (auto* b : { &playBtn, &startBtn, &backBtn, &fwdBtn, &endBtn }) b->setEnabled (profile != nullptr);
         copyBtn.setEnabled (profile != nullptr);
         reduceBtn.setEnabled (profile != nullptr && ! fixing && view.hasSelection());
         updateChangeButtons();
@@ -2474,6 +2491,19 @@ SpecEditComponent::SpecEditComponent (AppContext& a, const juce::Uuid& editId) :
     m.playBtn.setTooltip ("Plays the piece itself, live through its mixer - as the edit window plays it - from the playhead, or the selected part (Space). A gain box and the plug-in are "
                           "heard at once. The picture, the figures and the meters are of the piece's last render: they follow when it has been rendered again.");
     m.playBtn.onClick = [this] { if (impl->playing) impl->stopPlay(); else impl->startPlay(); };
+    // 3.78.0: the transport keys, as the edit window's
+    m.playBtn.setIcon (Icon::Play, "Play / Stop [Space]"); m.startBtn.setIcon (Icon::Start, "Return to start [Home]"); m.backBtn.setIcon (Icon::Rewind, "Rewind 5 seconds");
+    m.fwdBtn.setIcon (Icon::Forward, "Forward 5 seconds"); m.endBtn.setIcon (Icon::End, "Go to the end [End]");
+    m.startBtn.setTooltip ("Go to the start of the piece. While playing, play carries on from there.");
+    m.backBtn.setTooltip ("Back 5 seconds. While playing, play carries on from there.");
+    m.fwdBtn.setTooltip ("Forward 5 seconds. While playing, play carries on from there.");
+    m.endBtn.setTooltip ("Go to the end of the piece (playing stops there).");
+    m.startBtn.onClick = [this] { impl->jumpTo (0.0); };
+    m.backBtn.onClick = [this] { impl->jumpBy (-5.0); };
+    m.fwdBtn.onClick = [this] { impl->jumpBy (5.0); };
+    m.endBtn.onClick = [this] { if (impl->profile != nullptr) impl->jumpTo (impl->profile->seconds()); };
+    for (auto* b : { &m.startBtn, &m.backBtn, &m.fwdBtn, &m.endBtn }) addAndMakeVisible (b);
+    for (auto* b : { &m.playBtn, &m.startBtn, &m.backBtn, &m.fwdBtn, &m.endBtn }) b->setWantsKeyboardFocus (false);      // (Space and the other keys stay the window's)
     m.timeLabel.setFont (juce::FontOptions (15.0f, juce::Font::bold)); m.timeLabel.setJustificationType (juce::Justification::centred);
     m.timeLabel.setColour (juce::Label::backgroundColourId, theme::field); m.timeLabel.setColour (juce::Label::outlineColourId, theme::border);
     addAndMakeVisible (m.timeLabel);
@@ -2708,7 +2738,11 @@ void SpecEditComponent::resized()
         top.removeFromRight (grid::cornerReserve);                              // (the pin and sun / moon buttons)
         m.pieceCaption.setBounds (top.removeFromLeft (40)); top.removeFromLeft (6);
         m.pieceBox.setBounds (top.removeFromLeft (juce::jlimit (150, 260, top.getWidth() / 4)).withSizeKeepingCentre (juce::jlimit (150, 260, top.getWidth() / 4), grid::btnH)); top.removeFromLeft (10);
-        m.playBtn.setBounds (top.removeFromLeft (64).withSizeKeepingCentre (64, grid::btnH + 2)); top.removeFromLeft (6);
+        {   // 3.78.0: the transport - |<  <<  Play  >>  >| (the picture keys' size in the edit window: 34 by 26)
+            constexpr int IW = 34, IH = 26;
+            for (auto* b : { &m.startBtn, &m.backBtn, &m.playBtn, &m.fwdBtn, &m.endBtn }) { b->setBounds (top.removeFromLeft (IW).withSizeKeepingCentre (IW, IH)); top.removeFromLeft (2); }
+            top.removeFromLeft (4);
+        }
         m.timeLabel.setBounds (top.removeFromLeft (116).withSizeKeepingCentre (116, grid::btnH + 2)); top.removeFromLeft (10);
         m.autoToggle.setBounds (top.removeFromRight (140).withSizeKeepingCentre (140, grid::btnH)); top.removeFromRight (6);
         m.measureBtn.setBounds (top.removeFromRight (120).withSizeKeepingCentre (120, grid::btnH)); top.removeFromRight (8);
@@ -2826,7 +2860,8 @@ bool SpecEditComponent::keyPressed (const juce::KeyPress& k)
         return false;
     }
     if (k == juce::KeyPress ('a', juce::ModifierKeys::ctrlModifier, 0)) { m.selFromView = false; m.wave.selectAll(); return true; }
-    if (k == juce::KeyPress::homeKey) { m.setPlayheadAll (0.0); m.wave.follow (0.0); if (m.pyramid != nullptr) m.view.showTime (0.0); if (m.playing) m.startPlay(); else m.showPlayhead(); return true; }
+    if (k == juce::KeyPress::homeKey) { m.jumpTo (0.0); return true; }
+    if (k == juce::KeyPress::endKey) { if (m.profile != nullptr) m.jumpTo (m.profile->seconds()); return true; }      // (3.78.0)
     if (m.pyramid != nullptr)
     {
         if (! k.getModifiers().isAnyModifierKeyDown() && (k.getTextCharacter() == 'g' || k.getTextCharacter() == 'G')) { m.reduce(); return true; }

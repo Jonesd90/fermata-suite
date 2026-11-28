@@ -6,7 +6,6 @@
 #include <numeric>
 #include <memory>
 #include <cstring>
-#include <cstdio>
 
 namespace td::takematch
 {
@@ -317,9 +316,6 @@ std::vector<PathPoint> dtw (const Fingerprint& A, const Fingerprint& B, const st
         for (auto& e : ends)
             if (e.norm <= bestNorm * 1.3f + 0.01f && e.weight > heaviestOk) { heaviestOk = e.weight; bestI = e.i; bestJ = e.j; }
     }
-    static const bool debug = juce::SystemStats::getEnvironmentVariable ("FERMATA_TM_DEBUG", "").isNotEmpty();      // (FERMATA_TM_DEBUG=1: a line per pass on stderr, for tuning on real takes)
-    if (debug)
-        std::fprintf (stderr, "takematch dtw %s: %d x %d frames, %zu possible ends, best cost %.3f, chosen end (%d,%d)\n", centre != nullptr ? "fine" : "coarse", n, m, ends.size(), bestNorm, bestI, bestJ);
     if (bestI < 0) return path;
     // back along the path
     int i = bestI, j = bestJ;
@@ -494,13 +490,6 @@ Alignment align (const Fingerprint& A, const Fingerprint& Bin, const std::atomic
     const auto cA = downsample (A, factor), cB = downsample (B, factor);
     const float minWeight = (float) (20.0 * cA.fps * 2.0);                                  // the shared stretch must be at least 20 s
     const auto coarse = dtw (cA, cB, nullptr, 0, juce::jmin (minWeight, (float) (juce::jmin (cA.frames(), cB.frames()))), cancel);
-    static const bool debug = juce::SystemStats::getEnvironmentVariable ("FERMATA_TM_DEBUG", "").isNotEmpty();
-    if (debug)
-    {
-        double sum = 0.0; for (auto& p : coarse) sum += p.d;
-        std::fprintf (stderr, "coarse: factor %d, %d x %d frames, path %zu, mean cost %.3f, from (%d,%d) to (%d,%d)\n", factor, cA.frames(), cB.frames(), coarse.size(), coarse.empty() ? 0.0 : sum / coarse.size(),
-                      coarse.empty() ? -1 : coarse.front().i, coarse.empty() ? -1 : coarse.front().j, coarse.empty() ? -1 : coarse.back().i, coarse.empty() ? -1 : coarse.back().j);
-    }
     if (coarse.empty()) return out;
     // the fine pass: the full-rate frames of A along the coarse path, B tried within 2.5 s either side of where the coarse path put it
     const int i0 = coarse.front().i * factor, i1 = juce::jmin (A.frames() - 1, (coarse.back().i + 1) * factor - 1);

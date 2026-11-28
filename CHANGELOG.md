@@ -6,6 +6,32 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 3.78.0
+Built 28 November 2026 (the conversation for both programs), with Claude Fable. Asked for that day, with 3.77.1's plug-in copying
+confirmed ("it seems to be working as expected now"): "a set of transport controls in that mastering window"; and "Adding the video now
+works. Can you remove the export video error function for sending to you as it seems obsolete now".
+- **Mastering window: transport keys**, the edit window's five, in the top row where Play was: to the start, back 5 seconds, Play / Stop,
+  forward 5 seconds, to the end. While the piece plays, play carries on from where a key takes it (inside the selected part it still
+  stops at the part's end; outside it, it plays on through the piece); at the very end it stops. **Home** and **End** do the first and
+  the last from the keyboard (Home did already), Space is Play / Stop as before.
+- **Help > Save the video report is gone**, and with it the copy of the report that was built into fermata. Video is read on the user's
+  computer since 3.75.1. The build still writes `video-reader.txt` beside Fermata.exe - what the video reader was built from - and the
+  message of a build that has no reader now points to that file.
+- **Tidying** (asked for: "any other diagnostic bits still in the code that might be hanging around from previous tests"): five
+  leftovers of past bug hunts are out. Three hidden switches, set from outside the program and never by a user - one logged why the
+  automatic save waited, one logged every press of Play / Stop (the line for a SLOW press stays), one held the edit window's picture
+  still for timing. **Shared:** the take matching's hidden switch that printed its figures, and the line the Noise / ReTouch window
+  wrote to the log after every play (how many screen refreshes came late), are out too - fermata:Live 0.10.22 is the rebuild.
+  Also out, asked for a little later: the line the edit window wrote to the log after every play of two seconds or more ("Edit window
+  playhead: ..." - late screen refreshes, slow redraws, where on the timeline).
+  Kept on purpose: the crash and freeze reports, the log, the preamps' traffic in the log, the build's video trial, the built-in test
+  plug-in, and the switch that times the windows' drawing.
+- **The Windows-code check now knows the right name.** Its stand-in for Windows' video headers (`tools/win-stubs/mf/mfapi.h`) had
+  `MF_MT_AUDIO_SAMPLES_PER_SEC`, a name Windows does not have - which is how 3.73.0 to 3.75.0 passed the check here and then had no
+  video reader in the real build. 3.75.1 put the program right; the stand-in is now right too (the check failed on it, correctly, when
+  it was run for this build).
+- All six pre-delivery checks were run for this build (the first full run since 3.71.0): see the notes.
+
 ## 3.77.1
 Built 28 November 2026 (the conversation for both programs), with Claude Fable. Asked for that day, as the sure way beside Link the
 settings: "a button at the top of the window that says 'copy to selected audio tracks' and fermata copies that plugin's settings to all

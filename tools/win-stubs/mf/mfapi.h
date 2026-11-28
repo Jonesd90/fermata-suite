@@ -48,5 +48,5 @@ inline HRESULT MFGetAttributeRatio (IMFAttributes* pAttributes, REFGUID guidKey,
 inline HRESULT MFSetAttributeSize (IMFAttributes* pAttributes, REFGUID guidKey, UINT32 unWidth, UINT32 unHeight) { return pAttributes->SetUINT64 (guidKey, ((UINT64) unWidth << 32) | unHeight); }
 inline HRESULT MFSetAttributeRatio (IMFAttributes* pAttributes, REFGUID guidKey, UINT32 unNumerator, UINT32 unDenominator) { return MFSetAttributeSize (pAttributes, guidKey, unNumerator, unDenominator); }
 extern const GUID MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_MT_FRAME_SIZE, MF_MT_FRAME_RATE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_INTERLACE_MODE, MF_MT_DEFAULT_STRIDE,
-                  MF_MT_MINIMUM_DISPLAY_APERTURE, MF_MT_VIDEO_ROTATION, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SEC, MF_MT_AUDIO_BITS_PER_SAMPLE,
+                  MF_MT_MINIMUM_DISPLAY_APERTURE, MF_MT_VIDEO_ROTATION, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE,
                   MFMediaType_Video, MFMediaType_Audio, MFVideoFormat_RGB32, MFAudioFormat_Float, MFAudioFormat_PCM;

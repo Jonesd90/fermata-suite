@@ -522,9 +522,7 @@ public:
     void paint (juce::Graphics& g) override
     {
         BusyLabel busyLabel ("drawing the noise / ReTouch picture");             // 3.52.0: named in the log's stall lines (it was "nothing labelled")
-        const double t0 = juce::Time::getMillisecondCounterHiRes();
         paintPicture (g);
-        playLog.painted (juce::Time::getMillisecondCounterHiRes() - t0);
     }
     void paintPicture (juce::Graphics& g)
     {
@@ -1569,37 +1567,10 @@ private:
     juce::int64 detailGen = 0, reqGen = -1;                             // 3.38.0: bumped at every change of the sound or the view; a picture asked for before is not taken
     bool hasSel = false; juce::Point<double> a, b; double playT = -1.0, cueT = -1.0;
     bool showSurround = false; double surroundPct = 100.0; int surroundDir = 0; double surroundAfter = 0.5;
-    /** 3.52.0: how steadily this picture's playhead moved during a play, as ONE line in the log when the play ends (a play of two seconds or
-        more, in a window that sets livePlayhead): the screen refreshes that came late, and the redraws that took long. With the Edit window's
-        own line ("Edit window playhead: ...") it says which window held the drawing up. */
-    struct PlayLog
-    {
-        bool active = false; double t0 = 0.0, lastT = 0.0; int frames = 0, late = 0, slowPaints = 0; double worstGap = 0.0, worstPaint = 0.0;
-        void painted (double ms) { if (active && ms >= 12.0) { ++slowPaints; worstPaint = juce::jmax (worstPaint, ms); } }
-    } playLog;
-    void notePlay (double t)
-    {
-        auto& l = playLog;
-        const double now = juce::Time::getMillisecondCounterHiRes();
-        if (t < 0.0)
-        {
-            if (l.active && l.frames >= 120)
-                juce::Logger::writeToLog ("Noise / ReTouch picture playhead: " + juce::String ((now - l.t0) / 1000.0, 1) + " s played, " + juce::String (l.frames) + " screen refreshes; refreshes late (over 25 ms): "
-                                          + juce::String (l.late) + (l.late > 0 ? ", worst " + juce::String (l.worstGap, 0) + " ms" : juce::String()) + "; redraws over 12 ms: "
-                                          + juce::String (l.slowPaints) + (l.slowPaints > 0 ? ", worst " + juce::String (l.worstPaint, 0) + " ms" : juce::String()));
-            l = PlayLog();
-            return;
-        }
-        if (! l.active) { l = PlayLog(); l.active = true; l.t0 = l.lastT = now; return; }
-        const double dt = now - l.lastT; l.lastT = now; ++l.frames;
-        if (dt > 25.0) { ++l.late; l.worstGap = juce::jmax (l.worstGap, dt); }
-    }
     void screenRefresh()
     {
         if (! livePlayhead) return;
-        const double t = livePlayhead();
-        notePlay (t);
-        setPlayhead (t);
+        setPlayhead (livePlayhead());
     }
     juce::VBlankAttachment vblank { this, [this] { screenRefresh(); } };      // (last: everything it uses exists first)
 };

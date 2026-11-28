@@ -8,6 +8,12 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.22
+Built 28 November 2026 (the conversation for both programs), with fermata 3.78.0. Nothing of fermata:Live's own changed.
+- **Shared:** two leftovers of past bug hunts are out of the shared code (asked for as a tidy-up): the take matching's hidden switch that
+  printed its figures (`src/core/TakeMatch.cpp`), and the line the ReTouch window - the Fixer's too - wrote to the log after every play,
+  counting the screen refreshes that came late (`src/ui/SpectralWindow.h`). Nothing a user sees or does is different.
+
 ## 0.10.21
 Built 28 November 2026 (the conversation for both programs), with fermata 3.76.0: a rebuild with the shared core.
 - **Shared:** every offline fix now remembers what the piece played before it (`RegionFile::before`, saved in the project as `"before"`),

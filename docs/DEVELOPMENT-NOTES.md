@@ -2620,6 +2620,55 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 3.78.0 - the Mastering window's transport keys; the video report and five old diagnostic leftovers taken out (28 November 2026; fermata:Live 0.10.22)
+
+**Confirmed by the user on 3.77.1:** the plug-in's settings now reach every ticked track ("working as expected") - 3.77.0's
+`giveWaitingEdits` and 3.77.1's Copy to ticked tracks, which could not be run here. Adding a video works too (3.75.1's
+`MF_MT_AUDIO_SAMPLES_PER_SECOND`).
+
+**Transport** (`SpecEditWindow.cpp`): `playBtn` is an `IconButton` now (it draws Stop while its text is "Stop", as the edit window's), with
+`startBtn`, `backBtn`, `fwdBtn`, `endBtn` beside it, 34 by 26 as there. `jumpTo (t)` moves the playhead in both pictures and, while
+playing, calls `startPlay (t)`: the new argument plays from t - to the end of the selected part when t is inside it, else to the end of
+the piece (without it a jump while a part was selected would have started the part again). A jump to within 0.05 s of the end stops.
+Home and End use it. None of the five takes the keyboard, so Space stays the window's.
+
+**The video report** (3.73.0) is out: `saveVideoReport` and the Help menu's item (`HelpMenu.h`), `video::buildReport` and the include of
+`VideoBuildReport.h` (`VideoSource.h/.cpp`), and in `CMakeLists.txt` the three statements that turned `video-reader.txt` into that header
+and put `generated/` on the include path. KEPT: the trial compiles of the video reader, `video-reader.txt` and
+`video-reader-did-not-build.txt` in the build folder, and the workflow's copy of them beside Fermata.exe - if a build ever has no reader
+again, that file says why. `Video.cpp`'s "NOT ADDED" message for such a build points to it.
+The change to `CMakeLists.txt` could not be run here (the programs configure and build on GitHub only): it is the removal of whole
+statements, and nothing else read what they made.
+
+**Tidying** (the user: remove the diagnostic bits left from previous tests; keep the preamp traffic and what was advised to keep). Out:
+- `FERMATA_LOG_AUTOSAVE` (`AppContext.cpp`, autosaveIfIdle: the reasons it waits are still in the comments beside each `return`);
+- `FERMATA_LOG_PLAYSTOP` (`AppContext.cpp`: the "Play / Stop timing" line is written for a slow press only, as it was without the switch);
+- `FERMATA_TEST_HOLD` (`HeldPicture::testing`, and the edit window's redraw-while-held that went with it);
+- shared, `src/core/TakeMatch.cpp`: `FERMATA_TM_DEBUG` and its two lines on stderr (and `<cstdio>`, which nothing else there used);
+- shared, `src/ui/SpectralWindow.h`: `PlayLog` / `notePlay` - the "Noise / ReTouch picture playhead: ..." line after every play.
+- then, offered and agreed ("Take it out"): the edit window's `HitchLog` / `noteHitches` / `endHitchLog` - the "Edit window playhead: ..."
+  line after every play (`EditWindow.cpp`). `DirectWaveCache::readCounter()` (`WaveDraw.h`) is still counted and no longer read by anything.
+LEFT IN, and why: `FERMATA_PAINT_PROFILE` (`PaintProfile.h`, 19 uses in the take, edit and main windows' painting: the most to take out
+and to check again, one bool test when off); `FERMATA_TEST_PLUGIN` (`TestPlugin.h`: a plug-in built in for trying the plug-in window on
+a machine with none - NOTE: on 28 November it was forgotten, and 3.77.0 / 3.77.1 were sent with "no plug-in can be loaded here"; use it,
+it goes through `Vst3Insert` like any other, though it cannot show a VST3's two-part state); `FERMATA_SEAT_TEST_FEED` (fermata:Live);
+the Ravenna lines (`Device ... SENT / REPORTED / MODULE`), the crash reports, the stall watch, the closing log.
+fermata:Live 0.10.22 for the two shared files.
+
+**The six checks, and what the third one found.** `tools/check-windows-code.sh` FAILED on its first run: `VideoReaderWin.cpp` uses
+`MF_MT_AUDIO_SAMPLES_PER_SECOND` (right since 3.75.1; the user's build reads video) and the check's stand-in header
+`tools/win-stubs/mf/mfapi.h` declared `MF_MT_AUDIO_SAMPLES_PER_SEC`. That misspelling in the STAND-IN is the root of the 3.73.0 - 3.75.0
+video fault: the reader was written against it, the check passed, and the real Windows SDK refused the name, so the trial compile failed
+and the build went out with no reader. Lesson kept here: a stand-in header checks spelling only against itself - a name in it must be
+taken from Microsoft's documentation, not from the code it is meant to check. The stand-in is corrected.
+Four of the scripts (`syntax-check-ui.sh`, `check-windows-code.sh`, `sandbox-check.sh`, `tool-checks.sh`) are not marked executable in
+this copy: run them with `bash tools/...`.
+All six then PASSED on the final code (28 November 2026, 15:57 - 16:46): `compat-check.sh` (COMPATIBILITY CHECK PASSED),
+`syntax-check-ui.sh` (run again after the edit window's change: no error), `check-windows-code.sh` (Windows code: OK, with the corrected
+stand-in), `sandbox-check.sh` (ALL TESTS PASSED and the others it runs, 20 minutes), `live-check.sh` (LIVE RECORDER TESTS PASSED),
+`tool-checks.sh live` (address, thread and realtime: 0 reports each). Both programs link on the rig. NOT checked here, as ever: the Windows
+build itself (the change to `CMakeLists.txt` included), playback, real plug-ins.
+
 ## 3.77.1 - Copy to ticked tracks, in the plug-in's own window (28 November 2026)
 
 The user's fail-safe beside Link (which depends on noticing a move): a key that copies when pressed, from the instance whose window it is.

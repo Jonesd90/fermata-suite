@@ -676,21 +676,19 @@ void AppContext::autosaveIfIdle()
     // The automatic save, only when nothing is going on (2.102): every press of Space or Stop must be answered at once, so saving gives way to
     // everything else. Saving less often was the price, and it is a small one: the snapshot takes a few tens of milliseconds and the writing
     // happens on a thread of its own, so a save never holds anything up now - this only keeps even the snapshot out of the way.
-    static const bool trace = juce::SystemStats::getEnvironmentVariable ("FERMATA_LOG_AUTOSAVE", "0") == "1";      // (a development aid: why it waits)
-    auto wait = [] (const char* why) { if (trace) juce::Logger::writeToLog (juce::String ("Automatic save waits: ") + why); };
     if (saveHold > 0) return;                                               // (a preview's files are in the take's file list: not what the project file should say)
     if (! project.dirty.load() || project.projectFile == juce::File()) return;
-    if (engine.isRecording()) return wait ("recording");                                    // never while recording (Record and Stop save at once)
-    if (saver != nullptr && saver->isBusy()) return wait ("the last one is being written");
+    if (engine.isRecording()) return;                                    // never while recording (Record and Stop save at once)
+    if (saver != nullptr && saver->isBusy()) return;
     const auto now = juce::Time::getMillisecondCounter();
     const auto sinceSave = now - lastAutosaveMs;
-    if (engine.isPlaying() && sinceSave < kAutosaveLatestMs) return wait ("playing");      // while it plays, only once 5 minutes have gone by (a long mixing session is never left unsaved)
-    if (sinceSave < kAutosaveGapMs) return wait ("under 30 s since the last save");             // at most every 30 seconds
-    if (juce::ModifierKeys::getCurrentModifiersRealtime().isAnyMouseButtonDown()) return wait ("a mouse button is down");     // not while something is being dragged
+    if (engine.isPlaying() && sinceSave < kAutosaveLatestMs) return;      // while it plays, only once 5 minutes have gone by (a long mixing session is never left unsaved)
+    if (sinceSave < kAutosaveGapMs) return;             // at most every 30 seconds
+    if (juce::ModifierKeys::getCurrentModifiersRealtime().isAnyMouseButtonDown()) return;     // not while something is being dragged
     if (sinceSave < kAutosaveLatestMs)                                      // (after 5 minutes it saves at the next quiet tick, whatever)
     {
-        if (now - lastTransportMs < 3000) return wait ("Play / Stop just now");               // not just after Play / Stop: the next press may be coming
-        if (now - project.undoDirtyAt < 2000) return wait ("a change just now");              // not in the middle of making changes
+        if (now - lastTransportMs < 3000) return;               // not just after Play / Stop: the next press may be coming
+        if (now - project.undoDirtyAt < 2000) return;              // not in the middle of making changes
     }
     saveNow (true);
 }
@@ -2593,8 +2591,7 @@ void AppContext::stopPlayback (bool quick)
     freeRetiredMixersSoon();                           // (mixers retired while it played waited for this)
     // (no save after Stop any more: the automatic save waits for a quiet moment - see autosaveIfIdle)
     const auto stopMs = juce::Time::getMillisecondCounterHiRes() - t0;
-    static const bool logEvery = juce::SystemStats::getEnvironmentVariable ("FERMATA_LOG_PLAYSTOP", "0") == "1";      // (a development aid: every press)
-    if (wasPlaying && (logEvery || lastPlayStartMs > 60.0 || firstSound > 600.0 || stopMs > 40.0))      // (only when something was slow: the log is not filled with every press)
+    if (wasPlaying && (lastPlayStartMs > 60.0 || firstSound > 600.0 || stopMs > 40.0))      // (only when something was slow: the log is not filled with every press)
         juce::Logger::writeToLog ("Play / Stop timing: Play took " + juce::String (juce::roundToInt (lastPlayStartMs)) + " ms of the screen's time, the first sound came after "
                                   + (firstSound > 0.0 ? juce::String (juce::roundToInt (firstSound)) + " ms" : juce::String ("(not yet)")) + ", Stop took " + juce::String (juce::roundToInt (stopMs)) + " ms");
     lastPlayStartMs = 0.0;

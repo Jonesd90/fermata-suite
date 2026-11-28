@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-set(FERMATA_VERSION 3.77.1)        # fermata's version: the ONE place it is changed (see CHANGELOG.md). fermata:Live's is in src/live/Live.cmake.
+set(FERMATA_VERSION 3.78.0)        # fermata's version: the ONE place it is changed (see CHANGELOG.md). fermata:Live's is in src/live/Live.cmake.
 project(Fermata VERSION ${FERMATA_VERSION} LANGUAGES C CXX)
 
 # This repository builds TWO programs from one shared core (read COMPATIBILITY.md before changing anything shared):
@@ -135,8 +135,8 @@ if(MSVC)
 endif()
 # 3.73.0 (27 November 2026: the video reader was left out of the user's build, and the file above was not in the download either - the
 # reason could not be seen): video-reader.txt is now ALWAYS written - what was tried, with what, what came of it, and every trial's output -
-# and put beside Fermata.exe by the GitHub build. It is also built INTO fermata (generated/VideoBuildReport.h, read by src/ui/VideoSource.cpp):
-# Help > Save the video report writes it out again, so it can be sent even when the download has no such file.
+# and put beside Fermata.exe by the GitHub build. (3.73.0 to 3.77.1 it was also built INTO fermata, for Help > Save the video report:
+# taken out in 3.78.0, when video worked and the user asked for that menu item to go.)
 set(FERMATA_VIDEO_REPORT "fermata ${FERMATA_VERSION}: how its video reader was built\n\n")
 string(APPEND FERMATA_VIDEO_REPORT "The reader built in: ${FERMATA_VIDEO_SOURCE}  (graphics card's decoder: ${FERMATA_VIDEO_D3D})\n")
 string(APPEND FERMATA_VIDEO_REPORT "The trials: ${FERMATA_VIDEO_TRIALS}\n")
@@ -158,11 +158,6 @@ endmacro()
 fermata_video_report_log(FERMATA_VIDEO_READER_LOG "the first trial (with the graphics card's decoder)")
 fermata_video_report_log(FERMATA_VIDEO_READER_LOG_PLAIN "the second trial (without it)")
 file(WRITE "${CMAKE_BINARY_DIR}/video-reader.txt" "${FERMATA_VIDEO_REPORT}")
-file(READ "${CMAKE_BINARY_DIR}/video-reader.txt" FERMATA_VIDEO_REPORT_HEX HEX)
-string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," FERMATA_VIDEO_REPORT_HEX "${FERMATA_VIDEO_REPORT_HEX}")
-file(WRITE "${CMAKE_BINARY_DIR}/generated/VideoBuildReport.h"
-     "// made by CMakeLists.txt (3.73.0): build/video-reader.txt, as bytes\nstatic const unsigned char kVideoBuildReport[] = { ${FERMATA_VIDEO_REPORT_HEX} 0x00 };\n")
-target_include_directories(Fermata PRIVATE "${CMAKE_BINARY_DIR}/generated")
 
 add_library(FermataVideoReader STATIC ${FERMATA_VIDEO_SOURCE})
 set_target_properties(FermataVideoReader PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)

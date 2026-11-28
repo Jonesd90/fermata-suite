@@ -29,16 +29,12 @@ struct HeldPicture
     int skipped = 0;                                                       // redraws not made since the count was last taken (for the log)
     juce::uint32 lastPlay = 0; bool played = false;
 
-    /** A development aid: FERMATA_TEST_HOLD=1 holds the picture whenever a process window is in use, playing or not, and the Edit window asks
-        for a redraw at every tick while it is held - to look at the held picture, and time it (FERMATA_PAINT_PROFILE=1), on a machine with no
-        audio device, where nothing can play. */
-    static bool testing() { static const bool on = juce::SystemStats::getEnvironmentVariable ("FERMATA_TEST_HOLD", "0") == "1"; return on; }
     void notePlaying (bool playing) { if (playing) { lastPlay = juce::Time::getMillisecondCounter(); played = true; } }
     /** The picture is being held now: nothing is to be drawn afresh. */
     bool frozen (bool playing)
     {
         if (! ProcessWindows::get().inUse()) return false;
-        return playing || testing() || (played && juce::Time::getMillisecondCounter() - lastPlay < 1500);
+        return playing || (played && juce::Time::getMillisecondCounter() - lastPlay < 1500);
     }
     /** A process window is in use and there is no whole picture yet: the timeline should draw itself once (at rest) to make it. */
     bool wanted (juce::Rectangle<int> visible, bool playing)
