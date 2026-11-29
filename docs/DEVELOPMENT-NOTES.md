@@ -2620,6 +2620,25 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 3.81.0 - Redo in the ReTouch, Noise mode and Mastering windows (29 November 2026; fermata:Live 0.10.23)
+
+**ReTouch / Noise mode** (`RepairDialog`, `src/ui/SpectralWindow.h`, shared): `history` holds the state BEFORE each fix; `revert()` now
+keeps what it takes off in `undone` - the tracks and picture WITH the fix (`origTracks`, `origSpec` as they were) and the fix's
+`RepairOp`s in order - and `redo()` puts them back: a `Step` onto `history`, the ops onto `committed`, `dropPendingPrepared()`, the
+picture made again over the fix's span only. A new fix (`history.push_back` in the job's finish) clears `undone`. `adjustPaste` - which
+takes the last paste off with `revert()` and makes it again - therefore leaves `undone` empty once the new paste is in, and the old one
+on it if the new one fails. `kFixesW` grew by the key's 70 px (the fit check caught "Show fixed" squeezed to 50 px without it).
+**Mastering** (`SpecEditWindow.cpp`): `takeOffChange` keeps the edit's `regions` and `specGains` as they were just before, and the edit's
+`undoHash` just after, in `takenOff`; `redoLast()` assigns them back when the edit's hash is still that one (else it empties the list
+and says the piece has changed). Exact - a brushed or feathered box comes back as it was, which making it again from its outline would
+not give; the files a box made are never deleted, so the pieces find them. Cleared by a new gain box (`reduceDone`) and by another piece
+(`setEdit`). Each take-off and each Redo is one project undo step, as before.
+**The fit check:** `specedit-box` goes on to Redo, Changes, Undo (1), Changes. It needs `specedit` and `specedit-measured` run before it
+(they make the render that `soundInRender` fills): alone, the piece is silent and nothing is made.
+On the rig: after the second Reduce, levels -25.6 / -34.7 and "Undo (1)"; Take it off: -24.0 / -33.1, Redo lit; Redo: -25.6 / -34.7,
+"Undo (1)", Redo grey; Undo (1): -24.0 / -33.1, Redo lit.
+**Not run:** the ReTouch window's Redo (no mouse on the rig to make a fix); the six checks (last: 3.78.0).
+
 ## 3.80.0 - the ReHarmoniSer measures a note at a lower rate; "Tune it all together" (28 November 2026)
 
 **Where the time went** (a bench: 12 channels at 96 kHz, a 3 s note with a voice 26 cents beside it, on the rig's two cores): measuring

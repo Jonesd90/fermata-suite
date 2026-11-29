@@ -95,7 +95,7 @@ public:
                  {
                      soundInRender (edit); if (app.showSpecEdit) app.showSpecEdit (edit);
                      juce::Timer::callAfterDelay (3600, [] { if (auto* c = findSpecEdit()) c->checkStep ("pick"); });       // (once the render has been measured: well before Box it is clicked)
-                 }, { "Peaks and gain", "Plug-in", "Figures", "Peaks and gain", "Box it", "Reduce", "Figures", "Plug-in", "Changes", "Change it...", "Reduce", "Figures", "Plug-in", "Changes", "Take it off", "Peaks and gain" });     // (the pages in between give the picture, then the gain, time to be made; then its Undo)
+                 }, { "Peaks and gain", "Plug-in", "Figures", "Peaks and gain", "Box it", "Reduce", "Figures", "Plug-in", "Changes", "Change it...", "Reduce", "Figures", "Plug-in", "Changes", "Take it off", "Peaks and gain", "Redo", "Changes", "Peaks and gain", "Undo (1)", "Changes" });     // (the pages in between give the picture, then the gain, time to be made; then its Undo - 3.81.0: Redo puts it back, Undo takes it off again)
         }
         begin();
     }

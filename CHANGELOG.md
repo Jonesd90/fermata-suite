@@ -6,6 +6,19 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 3.81.0
+Built 29 November 2026 (the conversation for both programs), with Claude Fable. Asked for that night: "Can I also get a 'ReDo' button in
+all the Retouch style windows (so retouch, noise mode and the mastering window) next to the undo button".
+- **Shared: Redo in the ReTouch and Noise mode windows**, beside Undo. It puts back the fix that Undo took off last - the same fix, not
+  one made again - and can be pressed as many times as Undo was. A new fix empties what can be put back. (The window is fermata:Live's
+  Fixer's too: fermata:Live 0.10.23.)
+- **Redo in the Mastering window**, beside Undo on the Peaks and gain page. It puts back the gain box that was taken off last - by Undo,
+  by Take it off or by Change it... - exactly as it was, brushing and feathering included. A new gain box, or any other change to the
+  piece, empties what can be put back (fermata then says so).
+- Not run here: the ReTouch window's Redo (it needs a mouse to make a fix). The Mastering window's was run on the Linux rig: a gain box
+  made, taken off, put back by Redo and taken off again, the tracks' levels following each step. Both programs were built; the six checks
+  were not run (last on 3.78.0).
+
 ## 3.80.0
 Built 28 November 2026 (the conversation for both programs), with Claude Fable. Asked for that night: "Can we make the note selection any
 quicker in the ReHarmoniSer window? At the moment it takes AGES each time I select a note, the measure of the note specifically"; and, of

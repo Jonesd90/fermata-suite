@@ -8,6 +8,11 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.23
+Built 29 November 2026 (the conversation for both programs), with fermata 3.81.0. Nothing of fermata:Live's own changed.
+- **Shared:** the ReTouch window - the Fixer's - has a **Redo** key beside Undo (`src/ui/SpectralWindow.h`): it puts back the fix that
+  Undo took off last, as many times as Undo was pressed, until a new fix is made.
+
 ## 0.10.22
 Built 28 November 2026 (the conversation for both programs), with fermata 3.78.0. Nothing of fermata:Live's own changed.
 - **Shared:** two leftovers of past bug hunts are out of the shared code (asked for as a tidy-up): the take matching's hidden switch that

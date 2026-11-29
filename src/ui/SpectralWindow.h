@@ -2116,7 +2116,7 @@ public:
         multiBtn.onClick = [this] { invalidate(); };
         view.onNeedDetail = [this] (const PictureRequest& rq) { startDetail (rq); };
         view.setReferenceA (ctx.refA);                                       // (3.28.0: the read-out names notes at the project's A)
-        for (auto* x : std::initializer_list<juce::Component*> { &methodBox, &bandsBox, &multiBtn, &linkBtn, &specBtn, &dirBox, &previewBtn, &declickBtn, &compareBtn, &revertBtn, &finishBtn, &close, &playBtn, &stopBtn, &loopBtn, &hearCap, &hearBox, &scaleBox, &detailBox }) addAndMakeVisible (x);
+        for (auto* x : std::initializer_list<juce::Component*> { &methodBox, &bandsBox, &multiBtn, &linkBtn, &specBtn, &dirBox, &previewBtn, &declickBtn, &compareBtn, &revertBtn, &redoBtn, &finishBtn, &close, &playBtn, &stopBtn, &loopBtn, &hearCap, &hearBox, &scaleBox, &detailBox }) addAndMakeVisible (x);
         scaleBox.addItem ("Pitch scale: Mel (as iZotope RX)", 6); scaleBox.addItem ("Pitch scale: linear (even Hz)", 1); scaleBox.addItem ("Pitch scale: mostly linear", 2); scaleBox.addItem ("Pitch scale: halfway", 3);
         scaleBox.addItem ("Pitch scale: mostly musical", 4); scaleBox.addItem ("Pitch scale: musical (every octave the same height)", 5);
         scaleBox.setSelectedId (6, juce::dontSendNotification); view.setMel();
@@ -2159,6 +2159,9 @@ public:
         declickBtn.onClick = [this] { preview (1); };
         compareBtn.onClick = [this] { toggleCompare(); };
         revertBtn.onClick = [this] { revert(); };
+        redoBtn.onClick = [this] { redo(); };
+        redoBtn.setTooltip ("Puts back the fix that Undo took off last. Press it again for the one before. A new fix empties what can be put back.");
+        redoBtn.setEnabled (false);
         finishBtn.onClick = [this] { finish(); };
         close.onClick = [this] { if (running) job.requestCancel(); else if (mayClose()) closeDialogOf (this); };
         previewBtn.setColour (juce::TextButton::buttonColourId, theme::accent); declickBtn.setColour (juce::TextButton::buttonColourId, theme::accent);
@@ -2272,7 +2275,7 @@ public:
     static constexpr int sliderW = 140;                                           // a slider with its number: short on purpose
     static constexpr int kChoicesW = 184 + 8 + 180 + 8 + 108 + 8 + 142 + 8 + 112;                       // the five choices of ReTouch in a row
     static constexpr int kAmountsW = (58 + sliderW) + kCapGap + (116 + sliderW) + kCapGap + (100 + sliderW) + 3 * 26 + kCapGap + 16 + kActionW;   // its three sliders (L C R after the last) and the button in a row
-    static constexpr int kListenW = 70 + 6 + 60 + 6 + 64 + 12 + 62 + 170, kBarMinW = 90, kFixesW = 120 + 8 + 70 + 8 + 176 + 8 + 96;
+    static constexpr int kListenW = 70 + 6 + 60 + 6 + 64 + 12 + 62 + 170, kBarMinW = 90, kFixesW = 120 + 8 + 70 + 6 + 64 + 8 + 176 + 8 + 96;      // (3.81.0: + Redo)
     int tab = kTabTouch;
     juce::TextButton tabBtn[kTabCount];
     juce::Label gainHint;
@@ -2438,6 +2441,7 @@ public:
         {
             close.setBounds (r.removeFromRight (96)); r.removeFromRight (8);
             finishBtn.setBounds (r.removeFromRight (176)); r.removeFromRight (8);
+            redoBtn.setBounds (r.removeFromRight (64)); r.removeFromRight (6);      // (3.81.0: Undo, then Redo)
             revertBtn.setBounds (r.removeFromRight (70)); r.removeFromRight (8);
             compareBtn.setBounds (r.removeFromRight (120));
         };
@@ -2696,6 +2700,7 @@ private:
         roomCap.setText (roomShortText(), juce::dontSendNotification); roomCap.setTooltip (roomText());
         finishBtn.setEnabled (ready && (haveRepair() || ctx.pairWritten != nullptr));
         revertBtn.setEnabled (ready && ! history.empty());
+        redoBtn.setEnabled (ready && ! undone.empty());
         compareBtn.setEnabled (ready && ! history.empty());
         compareBtn.setButtonText (showingAfter ? "Show before" : "Show fixed");
         refreshConsonantList();
@@ -2946,6 +2951,7 @@ private:
                     from -= 0.05; to += 0.05;
                     const bool shownCurrent = self->showingAfter || self->history.empty();      // (the picture showed the sound this fix was made on - not Compare's "before")
                     self->history.push_back ({ self->origTracks, self->origSpec, (int) out->ops.size(), from, to });
+                    self->undone.clear();                                                // (3.81.0: a new fix - what Undo took off before it cannot come back on top of it)
                     self->pvSpec = out->ops.back().spec;                                 // (with the lost samples found on all the tracks)
                     for (auto& o : out->ops) self->committed.push_back (o);
                     const auto& fixRef = out->ops.back().spec;
@@ -3068,7 +3074,14 @@ private:
         if (history.empty() || running) return;
         if (ctx.stop) ctx.stop();
         if (humPanel.hasScanned()) humPanel.setStatus ("Undo: the sound is as it was before the last fix. Press Find hums again to see the hums as they are now.");     // (3.44.0: the list may be stale)
-        origTracks = history.back().tracks; origSpec = history.back().spec; const int n = juce::jmax (1, history.back().ops);
+        const int n = juce::jmax (1, history.back().ops);
+        {   // 3.81.0: kept for Redo - the sound and picture with this fix, and its changes in their order
+            Undone u; u.tracks = origTracks; u.spec = origSpec; u.from = history.back().from; u.to = history.back().to;
+            const size_t take = juce::jmin ((size_t) n, committed.size());
+            u.ops.assign (committed.end() - (std::ptrdiff_t) take, committed.end());
+            undone.push_back (std::move (u));
+        }
+        origTracks = history.back().tracks; origSpec = history.back().spec;
         const double from = showingAfter ? history.back().from : 0.0, to = showingAfter ? history.back().to : -1.0;     // (showing the sound before it already: anywhere)
         history.pop_back();
         for (int k = 0; k < n && ! committed.empty(); ++k) committed.pop_back();
@@ -3076,7 +3089,25 @@ private:
         showingAfter = true;
         if (committed.empty()) hearBox.setSelectedId (1, juce::dontSendNotification);
         view.setData (*origSpec, seconds(), true, from, to);
-        status.setText (committed.empty() ? "Undone: back to the original. Nothing is changed." : "Last fix undone (" + juce::String ((int) history.size()) + " fix(es) left).", juce::dontSendNotification);
+        status.setText ((committed.empty() ? juce::String ("Undone: back to the original. Nothing is changed.") : "Last fix undone (" + juce::String ((int) history.size()) + " fix(es) left).")
+                        + " Redo puts it back.", juce::dontSendNotification);
+        refreshControls();
+    }
+    /** 3.81.0, Redo: the fix Undo took off last is back, as it was (as many times as Undo was pressed, until a new fix is made). */
+    void redo()
+    {
+        if (undone.empty() || running || origSpec == nullptr) return;
+        if (ctx.stop) ctx.stop();
+        auto u = std::move (undone.back()); undone.pop_back();
+        if (u.tracks == nullptr || u.spec == nullptr) return;
+        history.push_back ({ origTracks, origSpec, juce::jmax (1, (int) u.ops.size()), u.from, u.to });
+        for (auto& o : u.ops) committed.push_back (o);
+        origTracks = u.tracks; origSpec = u.spec;
+        dropPendingPrepared();
+        showingAfter = true;
+        view.setData (*origSpec, seconds(), true, u.from, u.to);
+        if (humPanel.hasScanned()) humPanel.setStatus ("Redo: the fix is back. Press Find hums again to see the hums as they are now.");
+        status.setText ("Fix " + juce::String ((int) history.size()) + " is back (Redo). Press Play to listen; Undo takes it off again.", juce::dontSendNotification);
         refreshControls();
     }
     /** Finish: everything between the marks is rendered again in one go, with every accepted change, and put back. */
@@ -3183,6 +3214,11 @@ private:
     struct Step { std::shared_ptr<std::vector<std::vector<float>>> tracks; std::shared_ptr<MergedSpectrogram> spec; int ops = 1;      // ops: how many changes the step made (3.29.0: one per rectangle of the selection)
                   double from = 0.0, to = -1.0; };      // 3.38.0: the seconds its sound changed in (to < from: anywhere), so the sharp picture is made again only there
     std::vector<Step> history;                                     // the state before each fix, for Undo
+    // 3.81.0 (asked for on 29 November 2026: "a 'ReDo' button in all the Retouch style windows ... next to the undo button"): what Undo took off, newest
+    // last - the sound and the picture WITH the fix, and its changes - so Redo puts it back as it was, without making it again. Emptied by a new fix.
+    struct Undone { std::shared_ptr<std::vector<std::vector<float>>> tracks; std::shared_ptr<MergedSpectrogram> spec; std::vector<RepairOp> ops; double from = 0.0, to = -1.0; };
+    std::vector<Undone> undone;
+    juce::TextButton redoBtn { "Redo" };
     bool scanned = false, showingAfter = false;
     std::shared_ptr<std::vector<std::vector<float>>> origTracks;
     std::shared_ptr<MergedSpectrogram> origSpec;

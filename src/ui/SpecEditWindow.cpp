@@ -1327,6 +1327,12 @@ struct SpecEditComponent::Impl
     // 3.75.0: the gain boxes put into the edit from here (the newest last), each with what the edit was before it
     /** 3.76.0: what a gain box being made is noted down as when it is in (EditDef::SpecGain; its files and place are filled in then). */
     EditDef::SpecGain pendingGain;
+    // 3.81.0 (asked for on 29 November 2026: a Redo beside Undo, as in the ReTouch windows): the edit's pieces and its list of gain boxes as they
+    // were just before a box was taken off, newest last, and the edit's hash just after - Redo puts them back while the edit is still as the
+    // take-off left it (the files a box made are never deleted, so the pieces find them again). Emptied by a new gain box and by another piece.
+    struct TakenOff { std::vector<EditRegion> regions; std::vector<EditDef::SpecGain> gains; juce::uint64 hashAfter = 0; double gainDb = 0.0; };
+    std::vector<TakenOff> takenOff;
+    juce::TextButton redoBtn { "Redo" };
     AudioJob& job = *new AudioJob();                         // (handed back with release() as the window goes: it may outlive it)
     bool fixing = false, renderAgainAfterCancel = false;
     juce::uint64 shownHash = 0;                              // the edit as the picture shows it (Project::undoHash): a box may only go into that edit
@@ -1387,7 +1393,7 @@ struct SpecEditComponent::Impl
         analysis.reset(); profile.reset(); file = juce::File(); samples.reader.reset();
         pictureBuild.reset(); pyramid.reset(); if (detailCancel != nullptr) detailCancel->store (true);
         view.setData ({}, 0.001); view.setTimeMarks ({}); view.placeCue (-1.0); lastCue = view.cueTime();
-        shownHash = 0; selFromView = false; seen.clear(); plugId.clear(); changes.picked = juce::Uuid::null();
+        shownHash = 0; selFromView = false; seen.clear(); plugId.clear(); changes.picked = juce::Uuid::null(); takenOff.clear();
         ++*breakdownGen;
         lastFp.clear(); problem.clear(); needsRender = false; staleAfterRender = false; wantRender = false;
         wave.emptyText = "Measuring..."; wave.setProfile (nullptr, false); wave.setMarks ({}, -1); meters.setProfile (nullptr);
@@ -1831,7 +1837,7 @@ struct SpecEditComponent::Impl
         e->specGains.erase (std::remove_if (e->specGains.begin(), e->specGains.end(), [e] (const EditDef::SpecGain& g) { return e->piecesOf (g) == 0; }), e->specGains.end());
         pendingGain.files = madeFiles;
         const bool inPiece = e->piecesOf (pendingGain, &pendingGain.at) > 0;      // (a box too short to cut a piece for leaves nothing: applyRegionJob's sliver rule)
-        if (inPiece) { changes.picked = pendingGain.id; e->specGains.push_back (pendingGain); }
+        if (inPiece) { changes.picked = pendingGain.id; e->specGains.push_back (pendingGain); takenOff.clear(); }      // (3.81.0: a new box - nothing taken off before it can come back on top of it)
         fixtools::setUndoForEdit (app, editId, before, "spectrogram gain");      // (the edit window's Undo fix takes it off too)
         app.project.changed();
         shownHash = Project::undoHash (*e);                                      // (the picture's times still hold: a gain moves nothing)
@@ -1896,6 +1902,7 @@ struct SpecEditComponent::Impl
         const bool one = changes.pickedRow() >= 0 && ! fixing;
         takeOffBtn.setEnabled (one); againBtn.setEnabled (one && profile != nullptr && pyramid != nullptr);
         undoBtn.setEnabled (! changes.rows.empty() && ! fixing);
+        redoBtn.setEnabled (! takenOff.empty() && ! fixing);
         undoBtn.setButtonText (changes.rows.empty() ? juce::String ("Undo") : "Undo (" + juce::String ((int) changes.rows.size()) + ")");
     }
     /** The boxes of a change as they lie in the picture now. */
@@ -1929,12 +1936,14 @@ struct SpecEditComponent::Impl
         if (found == nullptr) return false;
         if (app.engine.isRecording()) { say ("Stop recording first.", true); return false; }
         const auto g = *found;
+        TakenOff was; was.regions = e->regions; was.gains = e->specGains; was.gainDb = g.gainDb;      // (3.81.0: for Redo)
         auto lookup = [this, e] (const EditRegion& r, const RegionFile& f, RegionFile::Before& o) { return app.project.originalFileOf (*e, r, f, o); };
         const int n = e->takeOffFiles (g.files, lookup);
         e->specGains.erase (std::remove_if (e->specGains.begin(), e->specGains.end(), [&id] (const EditDef::SpecGain& x) { return x.id == id; }), e->specGains.end());
         if (changes.picked == id) changes.picked = juce::Uuid::null();
         app.project.changed();                                                  // (one undo step: Ctrl + Z brings the box, and its entry here, back)
         shownHash = Project::undoHash (*e);
+        if (n > 0) { was.hashAfter = shownHash; takenOff.push_back (std::move (was)); }
         soundChangedHere();
         if (sayIt)
             say (n > 0 ? "Gain " + juce::String (g.gainDb, 1) + " dB: taken off again - Play plays the piece without it." + (autoToggle.getToggleState() ? juce::String (" It is rendered again to show and measure it.") : juce::String (" Press Measure again."))
@@ -1945,6 +1954,27 @@ struct SpecEditComponent::Impl
     }
     /** Undo (the Peaks and gain page): the newest gain box that is in the piece. */
     void undoLast() { if (! changes.rows.empty()) takeOffChange (changes.rows.front().id); }
+    /** 3.81.0, Redo: the gain box taken off last (by Undo, Take it off or Change it...) is back in the piece exactly as it was. */
+    void redoLast()
+    {
+        auto* e = edit();
+        if (e == nullptr || fixing || takenOff.empty()) return;
+        if (app.engine.isRecording()) { say ("Stop recording first.", true); return; }
+        if (Project::undoHash (*e) != takenOff.back().hashAfter)
+        {
+            takenOff.clear(); updateChangeButtons();
+            say ("The piece has been changed since that gain box was taken off, so it cannot be put back as it was. (Ctrl + Z in the edit window steps back through the changes.)", true);
+            return;
+        }
+        auto t = std::move (takenOff.back()); takenOff.pop_back();
+        e->regions = std::move (t.regions); e->specGains = std::move (t.gains);
+        app.project.changed();
+        shownHash = Project::undoHash (*e);
+        soundChangedHere();
+        say ("Gain " + juce::String (t.gainDb, 1) + " dB: back in the piece (Redo) - Play plays it." + (autoToggle.getToggleState() ? juce::String (" It is rendered again to show and measure it.") : juce::String (" Press Measure again to see and measure it.")));
+        fillTracks(); scheduleBreakdown(); fillChanges();
+        updateButtons(); updateChangeButtons();
+    }
     /** Change it: the box is taken off and put back as the selection, with its gain and its tracks set as they were - alter what you like, Reduce. */
     void changeAgain (const juce::Uuid& id)
     {
@@ -2396,7 +2426,7 @@ struct SpecEditComponent::Impl
         for (auto* x : std::initializer_list<juce::Component*> { &changesNote, &changes, &takeOffBtn, &againBtn }) x->setVisible (c);
         if (c) fillChanges();
         for (auto* c : std::initializer_list<juce::Component*> { &stats, &rmsCaption, &rmsBox, &refCaption, &refBox, &copyBtn }) c->setVisible (f);
-        for (auto* c : std::initializer_list<juce::Component*> { &countCaption, &countBox, &peaks, &peaksNote, &boxBtn, &gainCaption, &gainSlider, &reduceBtn, &undoBtn, &tracksCaption, &gainTracks, &allBtn, &noneBtn }) c->setVisible (p);
+        for (auto* c : std::initializer_list<juce::Component*> { &countCaption, &countBox, &peaks, &peaksNote, &boxBtn, &gainCaption, &gainSlider, &reduceBtn, &undoBtn, &redoBtn, &tracksCaption, &gainTracks, &allBtn, &noneBtn }) c->setVisible (p);
         for (auto* c : std::initializer_list<juce::Component*> { &plugNote, &plugName, &plugDelay, &chooseBtn, &openBtn, &removeBtn, &plugAllBtn, &plugNoneBtn, &bypassToggle, &linkToggle, &plugTracks }) c->setVisible (g);
         if (g) lookAtPlugs();
         owner.resized();
@@ -2643,10 +2673,14 @@ SpecEditComponent::SpecEditComponent (AppContext& a, const juce::Uuid& editId) :
     m.reduceBtn.onClick = [this] { impl->reduce(); };
     m.undoBtn.setTooltip ("Takes the newest gain box in this piece off again. The Changes page lists them all, and takes off - or changes - any one of them.");
     m.undoBtn.onClick = [this] { impl->undoLast(); };
+    m.redoBtn.setTooltip ("Puts back the gain box that was taken off last (by Undo, by Take it off or by Change it...), exactly as it was. Press it again for the one before. "
+                          "A new gain box, or any other change to the piece, empties what can be put back.");
+    m.redoBtn.onClick = [this] { impl->redoLast(); };
+    m.redoBtn.setEnabled (false);
     m.gainTracks.onTick = [this] (int) { impl->updateButtons(); };
     m.allBtn.onClick = [this] { impl->gainTracks.setAll (true); }; m.noneBtn.onClick = [this] { impl->gainTracks.setAll (false); };
     m.allBtn.setTooltip ("Ticks every track."); m.noneBtn.setTooltip ("Unticks every track (then tick the ones the sound is in).");
-    for (auto* c : std::initializer_list<juce::Component*> { &m.countBox, &m.peaks, &m.boxBtn, &m.gainSlider, &m.reduceBtn, &m.undoBtn, &m.gainTracks, &m.allBtn, &m.noneBtn }) addAndMakeVisible (c);
+    for (auto* c : std::initializer_list<juce::Component*> { &m.countBox, &m.peaks, &m.boxBtn, &m.gainSlider, &m.reduceBtn, &m.undoBtn, &m.redoBtn, &m.gainTracks, &m.allBtn, &m.noneBtn }) addAndMakeVisible (c);
     // 3.76.0: the list of changes
     cap (m.changesNote, {}, juce::Justification::topLeft); m.changesNote.setMinimumHorizontalScale (0.9f);
     m.changes.onPick = [this] (int row) { impl->goToChange (row); };
@@ -2789,8 +2823,9 @@ void SpecEditComponent::resized()
             }
             {
                 auto row = right.removeFromTop (grid::btnH); right.removeFromTop (8);
-                m.reduceBtn.setBounds (row.removeFromLeft (juce::jmin (130, row.getWidth() / 2))); row.removeFromLeft (6);
-                m.undoBtn.setBounds (row.removeFromLeft (juce::jmin (96, row.getWidth())));
+                m.reduceBtn.setBounds (row.removeFromLeft (juce::jmin (118, row.getWidth() * 2 / 5))); row.removeFromLeft (6);
+                m.undoBtn.setBounds (row.removeFromLeft (juce::jmin (96, row.getWidth()))); row.removeFromLeft (6);
+                m.redoBtn.setBounds (row.removeFromLeft (juce::jmin (72, row.getWidth())));          // (3.81.0)
             }
             m.tracksCaption.setBounds (right.removeFromTop (18)); right.removeFromTop (2);
             {
