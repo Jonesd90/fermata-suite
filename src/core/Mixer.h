@@ -75,6 +75,17 @@ struct PathDelay
     }
 };
 
+/** 3.81.1: what a plug-in did over a stretch of an offline render, counted by its slot (InsertSlot::countRender). Of the first two channels
+    handed to it. Bouncer::render writes it into the log, and compares the start of a render with the same start run again (see there). */
+struct RenderSums
+{
+    juce::int64 samples = 0, firstIn = -1, firstOut = -1;     // how much was counted; where sound (over -80 dB) first went in and first came out (-1: never)
+    float peakIn = 0.0f, peakOut = 0.0f;
+    double inSq = 0.0, outSq = 0.0, diffSq = 0.0;             // the energy that went in, that came out, and of the difference between the two
+    static constexpr int kSlices = 80;                        // the last two second by second (a block belongs to the second it starts in; all past the 80th in the last)
+    double outSl[kSlices] = {}, diffSl[kSlices] = {};
+};
+
 /** One insert slot. The audio thread only ever try-locks, so loading a plugin can never block audio. The message thread's own locks give up after
     two seconds (a plug-in stuck inside its process call would otherwise hang the program along with the audio): set / take / reprepare then do
     nothing and say so. */
@@ -170,7 +181,12 @@ public:
         const juce::SpinLock::ScopedTryLockType sl (lock);
         if (! sl.isLocked() || proc == nullptr) return;
         currentSlotLatency() = posLat.load (std::memory_order_relaxed);      // (3.39.0: the plug-in's play head takes it off the transport position)
-        if (! bypass.get()) { proc->process (b); return; }
+        if (! bypass.get())
+        {
+            if (count == nullptr) { proc->process (b); return; }
+            countIn (b); proc->process (b); countOut (b);                // (3.81.1: only ever in a render's copy)
+            return;
+        }
         const int nc = juce::jmin (b.getNumChannels(), scratch.getNumChannels()), n = b.getNumSamples();
         if (nc < 1 || n > scratch.getNumSamples()) return;              // (no room: the plug-in misses this block, as before)
         for (int c = 0; c < nc; ++c) scratch.copyFrom (c, 0, b, c, 0, n);
@@ -209,6 +225,22 @@ public:
     std::atomic<int> posLat { 0 };
     juce::String savedDescription, savedState;   // kept when a plugin could not be re-created
     juce::String savedName;                      // its name, for the slot to show as "<name> (not loaded)" (message thread; cleared with the two above)
+    /** 3.81.1: from now on this slot counts what its plug-in does (RenderSums). For a render's copy of the project only, before the render
+        runs: the live slots never count (their 'count' stays null, which is all the audio thread looks at). */
+    void countRender (int maxBlock, double sampleRate)
+    {
+        count = std::make_unique<RenderCount>();
+        count->in.setSize (2, juce::jmax (1, maxBlock));
+        count->sliceLen = juce::jmax ((juce::int64) 1, (juce::int64) std::llround (sampleRate));
+    }
+    juce::int64 countSliceLength() const noexcept { return count != nullptr ? count->sliceLen : 1; }
+    bool isCounting() const noexcept { return count != nullptr; }
+    /** The render's own thread, between blocks: what was counted since countRestart; the counting begun again; what was counted kept as "the
+        start" (for renderStart). */
+    RenderSums renderSums() const noexcept   { return count != nullptr ? count->now : RenderSums(); }
+    RenderSums renderStart() const noexcept  { return count != nullptr ? count->start : RenderSums(); }
+    void countRestart() noexcept             { if (count != nullptr) count->now = RenderSums(); }
+    void countMarkStart() noexcept           { if (count != nullptr) count->start = count->now; }
     /** How many times a message-thread lock gave up because the audio thread never let go (a plug-in stuck in its process call). */
     static std::atomic<int>& stuckCount() noexcept { static std::atomic<int> n { 0 }; return n; }
 private:
@@ -225,6 +257,47 @@ private:
     };
     void stuck() { stuckCount().fetch_add (1); juce::Logger::writeToLog ("A plug-in did not let go of its insert slot for " + juce::String (kLockWaitMs) + " ms (stuck in its process call?): the slot was left as it was"); }
     void scratchSize (int maxBlock) { if (maxBlock <= 0) scratch.setSize (0, 0); else if (scratch.getNumChannels() < kMaxBusChannels || scratch.getNumSamples() < maxBlock) scratch.setSize (kMaxBusChannels, maxBlock, false, false, true); }
+    struct RenderCount { RenderSums now, start; juce::AudioBuffer<float> in; juce::int64 sliceLen = 48000; };
+    std::unique_ptr<RenderCount> count;           // (3.81.1) null except in a render's copy: see countRender
+    void countIn (const juce::AudioBuffer<float>& b) noexcept
+    {
+        auto& c = *count;
+        const int nc = juce::jmin (2, b.getNumChannels()), n = juce::jmin (b.getNumSamples(), c.in.getNumSamples());
+        for (int ch = 0; ch < nc; ++ch)
+        {
+            c.in.copyFrom (ch, 0, b, ch, 0, n);
+            const float* x = b.getReadPointer (ch);
+            for (int i = 0; i < n; ++i)
+            {
+                const float a = std::abs (x[i]);
+                if (a > c.now.peakIn) c.now.peakIn = a;
+                if (a > 1.0e-4f && c.now.firstIn < 0) c.now.firstIn = c.now.samples + i;
+                c.now.inSq += (double) x[i] * x[i];
+            }
+        }
+    }
+    void countOut (const juce::AudioBuffer<float>& b) noexcept
+    {
+        auto& c = *count;
+        const int nc = juce::jmin (2, b.getNumChannels()), n = juce::jmin (b.getNumSamples(), c.in.getNumSamples());
+        double o2 = 0.0, d2 = 0.0;
+        for (int ch = 0; ch < nc; ++ch)
+        {
+            const float* y = b.getReadPointer (ch); const float* x = c.in.getReadPointer (ch);
+            for (int i = 0; i < n; ++i)
+            {
+                const float a = std::abs (y[i]);
+                if (a > c.now.peakOut) c.now.peakOut = a;
+                if (a > 1.0e-4f && c.now.firstOut < 0) c.now.firstOut = c.now.samples + i;
+                o2 += (double) y[i] * y[i];
+                const double d = (double) y[i] - x[i];
+                d2 += d * d;
+            }
+        }
+        const int sl = (int) juce::jmin ((juce::int64) RenderSums::kSlices - 1, c.now.samples / c.sliceLen);
+        c.now.outSq += o2; c.now.diffSq += d2; c.now.outSl[sl] += o2; c.now.diffSl[sl] += d2;
+        c.now.samples += n;
+    }
     mutable juce::SpinLock lock;
     std::unique_ptr<InsertProcessor> proc;
     juce::AudioBuffer<float> scratch;             // the copy a bypassed plug-in is run on (sized on the message thread, in set / reprepare)

@@ -2620,6 +2620,94 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 3.82.0 - every mixer in a file of its own (29 November 2026; fermata:Live 0.10.25)
+
+**Asked for** after the dry-export report: the project's Mixer Windows folder held one file (the processing mixer) for six mixers,
+because an Edit's mixer lived only inside its `.fmedit`. Wanted: a file for every mixer, older projects opening as before and getting
+the files at once, and "a log of how it works".
+
+**Decided: a second copy, not a move.** Moving the mixer out of the Edit's file was looked at and not done:
+- an older program reads every entry of `"mixerFiles"` as one more mixer and ALSO the mixer in each Edit's file, so the Edits' mixers
+  could not simply be added to that list (twice the mixers), and taking the mixer out of the `.fmedit` would make an Edit's file no
+  longer bring its mix into another project (`importWindowFile`) and split an Edit and its mixer over two files that an interrupted
+  save can leave from two different saves;
+- nothing the person asked for needs the mixer file to be the one that is read. So the `.fmedit` is unchanged and still read; the
+  `.fmmix` is written beside it by the same save, and is what "Import a mixer file" reads.
+
+**How** (`src/core/Project.cpp`):
+- `planWindowFiles`: after the other mixers, one `consider()` per Edit mixer into `"Mixer Windows"`, keyed in `windowFiles` by the
+  MIXER's id (so the existing machinery places, renames and tidies it: `_removed` when its Edit is gone, deleted when renamed). Its
+  hash is `tracksHash-busesHash-mixerHash` (`editMixerFileHash`; the mixer's fingerprint is the one `editFileHash` already makes - no
+  second pass over the plug-ins' states). Listed in the project file as `"editMixerFiles"`, each with `"print"` (that fingerprint).
+  They are pushed into `job.windows` after the Edits' files: stopped between the two, an Edit's file is newer than the listed print
+  and the mixer file is written again.
+- `mergeWindowFiles` keeps what `"editMixerFiles"` lists (`editMixerFilesRead`) and reads none of the files. `refreshWindowFileHashes`
+  (after every load) gives each a hash when the listed print equals the fingerprint of the mixer just read - the project file is
+  written last in a save, so what it lists was written - and otherwise takes the file as this mixer's with no hash. Not listed at
+  all (a project from before, or saved since by an older program): a file under the name this mixer's would get is taken back when
+  it parses as a mixer file with this mixer's id; otherwise `place()` would leave it and make a "(2)".
+- `writeEditMixerFiles` (called by `refreshWindowFileHashes` unless `readOnlyLoads`): makes the plan a save would make
+  (`planWindowFiles` on the root already built for the hashes - it changes nothing of the project) and writes only the Edit mixers'
+  files in it. The project file is not written: opening a project must not rotate its `.bak`. The list reaches the project file with
+  the next save; until then every opening finds the files by name.
+- `deleteEditAndFile` forgets the mixer's file with the Edit's.
+- The comparison of a stored fingerprint with one made after reading relies on a mixer giving the same `toVar` after a save and a
+  load. The test opens a saved project and checks that no mixer file is written again. Where it does not hold for some value, the
+  cost is that file written once more on opening.
+
+**The mixer in words:** `Project::mixerSheet` - one line per strip / bus that carries anything (gain, fader, the VCAs' sum, MUTE, SOLO,
+polarity, plug-ins with BYPASSED, output, sends with level / before the fader / MUTED / through which plug-ins), a line for what is
+connected to nothing, and "SOLO IS ON" in the heading. `Bouncer`'s constructor logs it for every mixer the render uses, from the
+render's COPY ("Render mixer: ..."), next to 3.81.1's "Render copy:" lines.
+
+**Tests** (`tests/core_test.cpp`, "mixer files"): see the history entry. The window-file counts in four older tests gained one file
+per Edit.
+
+## 3.81.1 - a render that checks itself against plug-ins that are not ready (29 November 2026; fermata:Live 0.10.24)
+
+**The report.** Exports "much drier" than the mix, "most obvious after the beginning phrase"; one plug-in in the project, a reverb on an
+Int bus fed by a send from another Int bus; 96 kHz; the log shows the render's copy starting the plug-in in 0.4-0.5 s and the render
+taking 19 s. **What was ruled out here:** the bus-to-bus send (a new core test renders it - the probe gave 0.5303, 0.7071 and 0.3536
+for plug-in in, bypassed and no send, as wanted); the transport the plug-ins are told (`renderOffline` says playing); the offline flag
+(`setNonRealtime` before the engine's `prepare`). **What could not be run:** the plug-in. **The reading:** a master render has no
+lead-in (`leadSeconds` 0), the copy's plug-in is created, given its state and prepared twice within half a second, and is then fed
+the piece many times faster than real time. A plug-in that loads in the background for even a second is not itself for the first
+several seconds of music (at ten times real time, ten of them). Hosts that render with the SAME instance that played never meet this; fermata renders through a copy
+(`Project::cloneForRender`) so the live mixers are never disturbed.
+
+**The mechanism** (`Bouncer::render`, `src/core/Bounce.cpp`; the counting in `InsertSlot`, `src/core/Mixer.h`):
+- `InsertSlot::countRender` gives a slot a `RenderCount`; `process()` then counts, around the plug-in's own `process`, what went in and
+  what came out of the first two channels (`RenderSums`: peaks, energies, the energy of the difference, where sound first went in and
+  out). The live slots never have one: the audio thread's only cost is one null test. The Bouncer's constructor switches it on for
+  every loaded slot of the copy, next to `setNonRealtime (true)`.
+- "The start" of a piece is ten seconds from the first sound into any counted plug-in (a minute at most, or the whole piece if it is
+  shorter). When the render reaches its end the counts so far are kept (`countMarkStart`).
+- **Asleep:** at that point, a plug-in with more than -70 dB going in and less than -100 dB coming out. The files are dropped and the
+  start is run again every quarter of a second (the mixer rung out before each go) until it gives sound, 15 s at most; then the piece
+  is begun again. Once per piece.
+- **The check:** after the piece, `ringOut()` (the 3.46.0 loop, now a function) and `startAgain (markedAt)`; `differs()` compares the
+  energy of what came out and of what was changed (out minus in), second by second within 2 dB and over the whole start within 1 dB
+  (under -90 dB nothing is compared). What was changed counts only when the change is itself at least a hundredth of what came out:
+  an existing test (a 20 ms delay on a send whose level is automated up from off) gave -27.7 dB the first time and -29.0 dB the
+  second under an output of -9 dB, from a few samples left in the delay - the send's slot is not run while the send is closed, so
+  the ring-out cannot empty it - and was rendered twice for it before this rule. Second by second because a plug-in that wakes one
+  second into a ten-second start moves the whole start's level by less than half a dB. Any difference: the files
+  are dropped, the mixer rung out, the piece rendered again and checked again; a second difference is noted and the second render kept.
+- `BounceResult::notes` carries what was waited for or rendered again (nothing shows it yet; the log has the same lines).
+- The constructor also reads every automatable setting of each plug-in in the mix and in the copy and logs the ones that differ.
+
+**What may raise a false alarm:** a plug-in that does not do the same thing twice to within 2 dB in some second of the start - one that learns
+as it goes (an adaptive noise reducer, a leveller with a long memory). The cost is one more render of the piece and a line in the log;
+the sound is no worse for it. A modulated reverb or chorus given the same sound twice should be well inside 2 dB over a second (not measured with a real one).
+**A known weakness of rendering again:** what the ring-out cannot reach - a plug-in behind a send that is closed at that moment -
+keeps what was in it, so a second render can begin with a few milliseconds of the first. Only a piece that had to be rendered again
+is exposed to it; the files of a piece whose check passes are from the first, untouched render.
+**Not covered:** a plug-in that takes longer to load than the whole render AND passes sound meanwhile (a short preview): both goes of
+the start then agree. The asleep wait covers the silent kind.
+**Tests** (`tests/core_test.cpp`, the bounce section): `HalfD` (ready: one render, no notes, and the bypassed case), `LateDry` (passes
+the sound unchanged for 40 blocks: rendered again, right from the first sample, one file), `LateSilent` (silent for 0.6 s of real time:
+waited for).
+
 ## 3.81.0 - Redo in the ReTouch, Noise mode and Mastering windows (29 November 2026; fermata:Live 0.10.23)
 
 **ReTouch / Noise mode** (`RepairDialog`, `src/ui/SpectralWindow.h`, shared): `history` holds the state BEFORE each fix; `revert()` now

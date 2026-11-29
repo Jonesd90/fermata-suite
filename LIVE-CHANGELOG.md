@@ -8,6 +8,21 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.25
+Built 29 November 2026 (the conversation for both programs), with fermata 3.82.0. Nothing of fermata:Live's own changed.
+- **Shared:** the mixer of every Edit is also written as a mixer file of its own in the project's Mixer Windows folder, listed in the
+  project file under a new key (`"editMixerFiles"`); the Edit's file still holds its mixer and that is still what is read. A project
+  without them gets them when it is opened (never by the Fixer, which opens read-only). fermata:Live reads and writes this through
+  the shared code and never looks at it. `Project::mixerSheet` writes a mixer out in words; an offline render logs it.
+
+## 0.10.24
+Built 29 November 2026 (the conversation for both programs), with fermata 3.81.1. Nothing of fermata:Live's own changed, and fermata:Live
+renders nothing through plug-ins: a rebuild, to stay in step.
+- **Shared:** an offline render (`src/core/Bounce.cpp`) checks itself against plug-ins that are not ready when it begins - it waits for
+  one that gives no sound, runs the start of each piece again once it is rendered and renders the piece again if a plug-in did not do the
+  same twice - and writes what each plug-in did into the log. An insert slot can count what its plug-in does (`src/core/Mixer.h`:
+  `RenderSums`, `InsertSlot::countRender`); only a render's copy of a project ever does.
+
 ## 0.10.23
 Built 29 November 2026 (the conversation for both programs), with fermata 3.81.0. Nothing of fermata:Live's own changed.
 - **Shared:** the ReTouch window - the Fixer's - has a **Redo** key beside Undo (`src/ui/SpectralWindow.h`): it puts back the fix that

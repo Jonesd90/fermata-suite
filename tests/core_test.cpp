@@ -1451,6 +1451,81 @@ int main()
             CHECK (ch == 2 && bits == 24 && len == 48000 && rate == 48000.0);
             CHECK (std::abs (pk - 0.5f * 0.70710678f) < 2e-3f);                  // violin 0.5, centre pan -3 dB, through the Int Bus to Main
         }
+        {   // 3.81.1: an Int bus (Strings) sends into another Int bus (Reverb, which holds a plug-in); both go to Main - and the render checks
+            // itself against plug-ins that are not ready when it begins (Bouncer::render). Three plug-ins that halve the sound: one that does
+            // at once, one that lets the sound through unchanged for its first 40 blocks, one that gives silence for its first 0.6 s.
+            struct HalfD : InsertProcessor { void prepare (double, int, int) override {} void process (juce::AudioBuffer<float>& b) override { b.applyGain (0.5f); }
+                                             juce::String getName() const override { return "HalfD"; } juce::String getDescription() const override { return "half"; } };
+            struct LateDry : InsertProcessor { int calls = 0; void prepare (double, int, int) override {} void process (juce::AudioBuffer<float>& b) override { if (++calls > 40) b.applyGain (0.5f); }
+                                               juce::String getName() const override { return "LateDry"; } juce::String getDescription() const override { return "latedry"; } };
+            struct LateSilent : InsertProcessor { juce::uint32 t0 = 0; void prepare (double, int, int) override {}
+                                                  void process (juce::AudioBuffer<float>& b) override { const auto now = juce::Time::getMillisecondCounter(); if (t0 == 0) t0 = now; if (now - t0 < 600u) b.clear(); else b.applyGain (0.5f); }
+                                                  juce::String getName() const override { return "LateSilent"; } juce::String getDescription() const override { return "latesilent"; } };
+            const auto rev = p.addBus ("Reverb", false).id;
+            CHECK (p.setSendLevel (mixA, strings, rev, 0.0f) == SendResult::RoutingChanged);
+            setMain (mixA, rev, true);
+            const auto factoryWas = p.insertFactory;
+            p.insertFactory = [] (const juce::String& desc, const juce::String&) -> std::unique_ptr<InsertProcessor>
+            {
+                if (desc == "half") return std::make_unique<HalfD>();
+                if (desc == "latedry") return std::make_unique<LateDry>();
+                if (desc == "latesilent") return std::make_unique<LateSilent>();
+                return nullptr;
+            };
+            auto startPeak = [] (const juce::File& f)
+            {
+                juce::AudioFormatManager fm; fm.registerBasicFormats();
+                std::unique_ptr<juce::AudioFormatReader> r (fm.createReaderFor (f));
+                if (r == nullptr) return -1.0f;
+                juce::AudioBuffer<float> b ((int) r->numChannels, 4800);
+                r->read (&b, 0, 4800, 0, true, true);
+                return b.getMagnitude (0, 4800);
+            };
+            const float dry = 0.5f * 0.70710678f;
+            mixA.busFor (rev)->slots[0].set (std::make_unique<HalfD>(), 48000.0, 512, 2);
+            eng.rebuildPlan();
+            {   // a plug-in that is ready: the sound of both ways, rendered once, nothing to say
+                Bouncer b (p, bs); auto r = b.render();
+                CHECK (r.error.isEmpty() && r.files.size() == 1 && r.notes.isEmpty());
+                if (r.files.size() == 1) CHECK (std::abs (readPeak (juce::File (r.files[0]), ch, len, bits, rate) - dry * 1.5f) < 2e-3f);
+            }
+            mixA.busFor (rev)->slots[0].bypass.set (true);
+            {   // bypassed: the Reverb bus carries the sound as it came
+                Bouncer b (p, bs); auto r = b.render();
+                CHECK (r.error.isEmpty() && r.files.size() == 1 && r.notes.isEmpty());
+                if (r.files.size() == 1) CHECK (std::abs (readPeak (juce::File (r.files[0]), ch, len, bits, rate) - dry * 2.0f) < 2e-3f);
+            }
+            mixA.busFor (rev)->slots[0].bypass.set (false);
+            mixA.busFor (rev)->slots[0].set (std::make_unique<LateDry>(), 48000.0, 512, 2);
+            {   // not itself for its first 40 blocks: the start does not come out the same twice, so the piece is rendered again - and is right from its first sample
+                const int wavsBefore = folderOut.getNumberOfChildFiles (juce::File::findFiles, "*.wav");
+                Bouncer b (p, bs); auto r = b.render();
+                CHECK (r.error.isEmpty() && r.files.size() == 1);
+                CHECK (r.notes.size() == 1 && r.notes[0].contains ("rendered again") && r.notes[0].contains ("LateDry on Reverb"));
+                if (r.files.size() == 1)
+                {
+                    CHECK (std::abs (readPeak (juce::File (r.files[0]), ch, len, bits, rate) - dry * 1.5f) < 2e-3f);      // (dry * 2 while it let the sound through)
+                    CHECK (len == 48000 && std::abs (startPeak (juce::File (r.files[0])) - dry * 1.5f) < 2e-3f);
+                    CHECK (folderOut.getNumberOfChildFiles (juce::File::findFiles, "*.wav") == wavsBefore + 1);         // (the first go's file was thrown away, not kept beside it)
+                }
+            }
+            mixA.busFor (rev)->slots[0].set (std::make_unique<LateSilent>(), 48000.0, 512, 2);
+            {   // gives no sound at first: waited for, and the piece begun again
+                Bouncer b (p, bs); auto r = b.render();
+                CHECK (r.error.isEmpty() && r.files.size() == 1);
+                CHECK (r.notes.size() == 1 && r.notes[0].startsWith ("Waited") && r.notes[0].contains ("LateSilent on Reverb"));
+                if (r.files.size() == 1)
+                {
+                    CHECK (std::abs (readPeak (juce::File (r.files[0]), ch, len, bits, rate) - dry * 1.5f) < 2e-3f);
+                    CHECK (std::abs (startPeak (juce::File (r.files[0])) - dry * 1.5f) < 2e-3f);                           // (dry alone - 0.354 - without the wait)
+                }
+            }
+            // as it was
+            mixA.busFor (rev)->slots[0].clear (48000.0, 512);
+            p.insertFactory = factoryWas;
+            for (int i = (int) p.buses.size() - 1; i >= 0; --i) if (p.buses[(size_t) i].id == rev) p.removeBus (i);
+            eng.rebuildPlan();
+        }
         // the live mixers were never touched by the bounce
         CHECK (mixA.stripFor (violinId)->lastGain >= 0.0f && ! eng.isPlaying());
         // normalise to -1 dBFS
@@ -4254,7 +4329,7 @@ int main()
         t = juce::Time::getMillisecondCounterHiRes(); CHECK (q.save (er, true)); const double firstSaveMs = ms (t);
         const auto bigFolder = q.projectFolder();
         auto bakCount = [&] { return bigFolder.getChildFile ("Take Windows").getNumberOfChildFiles (juce::File::findFiles, "*.bak") + bigFolder.getChildFile ("Edit Windows").getNumberOfChildFiles (juce::File::findFiles, "*.bak"); };
-        CHECK (bakCount() == 0 && q.windowFiles.size() == 101);
+        CHECK (bakCount() == 0 && q.windowFiles.size() == 101 + q.edits.size());           // (3.82.0: and a mixer file for each Edit's mixer)
         t = juce::Time::getMillisecondCounterHiRes(); CHECK (q.save (er, true)); const double sameSaveMs = ms (t);
         CHECK (bakCount() == 0);                                                     // nothing changed: no window file touched
         q.takeWindows[9]->groups[1].barIn = 12; q.changed();
@@ -4622,14 +4697,14 @@ int main()
         const auto folder = p.projectFolder();
         auto editFiles = folder.getChildFile ("Edit Windows").findChildFiles (juce::File::findFiles, false, "*.fmedit");
         auto takeFiles = folder.getChildFile ("Take Windows").findChildFiles (juce::File::findFiles, false, "*.fmtake");
-        CHECK (p.windowFiles.size() == p.edits.size() + p.takeWindows.size() + (size_t) p.cueEnd() && ! p.edits.empty() && ! p.takeWindows.empty());
+        CHECK (p.windowFiles.size() == 2 * p.edits.size() + p.takeWindows.size() + (size_t) p.cueEnd() && ! p.edits.empty() && ! p.takeWindows.empty());   // (3.82.0: an Edit has its file and its mixer's)
         for (auto& kv : p.windowFiles) CHECK (folder.getChildFile (kv.second.rel).existsAsFile());
         auto pv = juce::JSON::parse (p.projectFile);
         CHECK (pv.hasProperty ("editFiles") && pv["edits"].size() == 0 && pv["takeWindows"].size() == 0);
         Project q; CHECK (q.load (p.projectFile, er));
         CHECK (q.edits.size() == p.edits.size() && q.takeWindows.size() == p.takeWindows.size());
         CHECK (q.edits.front()->regions.size() == p.edits.front()->regions.size() && q.mixerOfEdit (q.edits.front()->id) != nullptr);
-        CHECK (q.windowFiles.size() == p.edits.size() + p.takeWindows.size() + (size_t) p.cueEnd());
+        CHECK (q.windowFiles.size() == 2 * p.edits.size() + p.takeWindows.size() + (size_t) p.cueEnd());
 
         // the file is the source of truth: change the name inside the file, open the project again
         auto ef = folder.getChildFile (p.windowFiles[p.edits.front()->id.toString()].rel);
@@ -4686,7 +4761,7 @@ int main()
         const int nMix = p.cueEnd();
         int files = 0;
         for (auto& kv : p.windowFiles) if (kv.second.rel.startsWith ("Mixer Windows/") && folder.getChildFile (kv.second.rel).existsAsFile()) ++files;
-        CHECK (files == nMix && nMix >= 2);
+        CHECK (files == nMix + (int) p.edits.size() && nMix >= 2);                    // (3.82.0: the Edits' mixers too - see below)
         auto pv = juce::JSON::parse (p.projectFile);
         CHECK (pv.hasProperty ("mixerFiles") && pv["mixerFiles"].size() == nMix);
         // a changed level in the file is what is read back
@@ -4707,6 +4782,96 @@ int main()
         const auto before = p.mixers.size();
         juce::String msg;
         CHECK (p.importMixerFile (mf, msg) && p.mixers.size() == before + 1 && p.mixers[(size_t) p.cueEnd() - 1]->name == "Renamed in file");
+        CHECK (p.save (er));
+
+        // ---- 3.82.0: the mixer of every Edit has a file of its own too
+        {
+            auto* ed = p.edits.front().get(); auto* em = p.mixerOfEdit (ed->id);
+            CHECK (em != nullptr);
+            const auto emId = em->id.toString();
+            CHECK (p.windowFiles.count (emId) == 1);
+            const auto mrel = p.windowFiles[emId].rel;
+            const auto mfile = folder.getChildFile (mrel);
+            CHECK (mrel == "Mixer Windows/" + ed->name + ".fmmix" && mfile.existsAsFile());
+            auto pv2 = juce::JSON::parse (p.projectFile);
+            CHECK (pv2["editMixerFiles"].size() == (int) p.edits.size() && pv2["mixerFiles"].size() == p.cueEnd());     // (listed apart: an older program reads "mixerFiles" as more mixers)
+            auto mixerIn = [] (const juce::File& f) { return juce::JSON::toString (juce::JSON::parse (f.loadFileAsString())["mixer"], true); };
+            const auto editFile = [&] { return folder.getChildFile (p.windowFiles[ed->id.toString()].rel); };
+            {
+                auto mfv = juce::JSON::parse (mfile.loadFileAsString());
+                CHECK (mfv["format"].toString() == "Fermata mixer" && mfv["mixer"]["id"].toString() == emId && mfv["mixer"]["editId"].toString() == ed->id.toString());
+                CHECK (mfv["tracks"].isArray() && mfv["buses"].isArray());
+            }
+            CHECK (mixerIn (editFile()) == mixerIn (mfile) && mixerIn (mfile).length() > 20);          // the Edit's file still holds its mixer (what is read, and what an older program reads): the same one
+            // nothing changed: a save writes no window file
+            { auto job = p.prepareSave (false); CHECK (job != nullptr && job->windows.empty()); juce::String e; CHECK (job != nullptr && Project::writeSave (*job, e)); }
+            // a moved fader: the mixer's file follows, with the Edit's
+            const auto before2 = mixerIn (mfile);
+            CHECK (! em->stripPool.empty());
+            if (! em->stripPool.empty()) em->stripPool.front()->gainDb.set (-7.5f);
+            p.changed(); CHECK (p.save (er));
+            CHECK (mixerIn (mfile) != before2 && mixerIn (editFile()) == mixerIn (mfile));
+            // opened again: the mixers are not there twice, and the mixer files are known to be in step (none is written by the next save)
+            {
+                Project q5; CHECK (q5.load (p.projectFile, er) && q5.loadNotes.isEmpty());
+                CHECK (q5.mixers.size() == p.mixers.size() && q5.windowFiles.count (emId) == 1 && q5.windowFiles[emId].rel == mrel && q5.windowFiles[emId].hash.isNotEmpty());
+                auto job = q5.prepareSave (false);
+                int mixerWrites = 0;
+                if (job != nullptr) for (auto& w : job->windows) if (w.mixerFile.isObject() && w.mixerFile["mixer"]["editId"].toString().isNotEmpty()) ++mixerWrites;
+                CHECK (job != nullptr && mixerWrites == 0);
+            }
+            // a project from before 3.82.0 - no list, no such files: it opens as it always did, the files are made at once and the project file is not touched
+            std::vector<juce::File> mfs;
+            for (auto& e : p.edits) if (auto* m2 = p.mixerOfEdit (e->id)) mfs.push_back (folder.getChildFile (p.windowFiles[m2->id.toString()].rel));
+            auto wipe = [&] { for (auto& f : mfs) { f.deleteFile(); f.getSiblingFile (f.getFileName() + ".bak").deleteFile(); } };
+            auto pv3 = juce::JSON::parse (p.projectFile); pv3.getDynamicObject()->removeProperty ("editMixerFiles");
+            const auto oldText = juce::JSON::toString (pv3, false);
+            CHECK (p.projectFile.replaceWithText (oldText));
+            wipe();
+            {
+                Project q6; CHECK (q6.load (p.projectFile, er) && q6.loadNotes.isEmpty() && q6.mixers.size() == p.mixers.size());
+                for (auto& f : mfs) CHECK (f.existsAsFile());
+                CHECK (mfs.size() == p.edits.size() && p.projectFile.loadFileAsString() == oldText);
+                CHECK (q6.windowFiles.count (emId) == 1 && q6.windowFiles[emId].rel == mrel && q6.windowFiles[emId].hash.isNotEmpty());
+                CHECK (mixerIn (mfile) == mixerIn (editFile()));
+                CHECK (q6.mixerOfEdit (ed->id) != nullptr && ! q6.mixerOfEdit (ed->id)->stripPool.empty() && std::abs (q6.mixerOfEdit (ed->id)->stripPool.front()->gainDb.get() + 7.5f) < 1e-4f);
+            }
+            // a read-only opening (fermata:Live's Fixer) writes nothing
+            wipe();
+            { Project q7; q7.readOnlyLoads = true; CHECK (q7.load (p.projectFile, er)); for (auto& f : mfs) CHECK (! f.existsAsFile()); }
+            // saved since by an older program: the list is gone and the files are left, one of them no longer right. Each is taken back under its
+            // own name (not left beside a "(2)") and put right
+            { Project q8; CHECK (q8.load (p.projectFile, er)); for (auto& f : mfs) CHECK (f.existsAsFile()); }
+            {
+                auto stale = juce::JSON::parse (mfile.loadFileAsString());
+                { auto mo = stale["mixer"]; mo.getDynamicObject()->setProperty ("ditherBits", 16); mo.getDynamicObject()->setProperty ("staleMark", "old"); }
+                CHECK (mfile.replaceWithText (juce::JSON::toString (stale, false)));
+                Project q9; CHECK (q9.load (p.projectFile, er));
+                CHECK (q9.windowFiles[emId].rel == mrel && ! mfile.loadFileAsString().contains ("staleMark") && mixerIn (mfile) == mixerIn (editFile()));
+                CHECK (! folder.getChildFile ("Mixer Windows/" + ed->name + " (2).fmmix").existsAsFile());
+            }
+            CHECK (p.save (er) && juce::JSON::parse (p.projectFile)["editMixerFiles"].size() == (int) p.edits.size());       // (this program's save lists them again)
+            // a renamed Edit: its mixer's file is renamed with it
+            const auto nameWas = ed->name;
+            ed->name = "Mixer file edit"; p.syncEditMixers(); p.changed(); CHECK (p.save (er));
+            CHECK (p.windowFiles[emId].rel == "Mixer Windows/Mixer file edit.fmmix" && folder.getChildFile ("Mixer Windows/Mixer file edit.fmmix").existsAsFile() && ! mfile.existsAsFile());
+            // an Edit's mixer file comes into a project as a mixer like any other (not as that Edit's)
+            const auto nb = p.mixers.size(); juce::String msg2;
+            CHECK (p.importMixerFile (folder.getChildFile ("Mixer Windows/Mixer file edit.fmmix"), msg2) && p.mixers.size() == nb + 1 && p.mixers[(size_t) p.cueEnd() - 1]->editId.isNull());
+            // a deleted Edit: its mixer's file goes with its own
+            {
+                auto& e2 = p.addEdit ("Going edit", p.takeWindows.front()->id); p.syncEditMixers(); p.changed(); CHECK (p.save (er));
+                const auto e2Id = e2.id;
+                const auto gone = folder.getChildFile ("Mixer Windows/Going edit.fmmix");
+                CHECK (gone.existsAsFile() && p.deleteEditAndFile (e2Id) && ! gone.existsAsFile());
+                CHECK (p.save (er) && ! gone.existsAsFile());
+            }
+            // the mixer in words
+            const auto sheet = p.mixerSheet (*em);
+            CHECK (sheet.size() >= 2 && sheet[0].contains ("the mixer of Edit \"Mixer file edit\""));
+            CHECK (sheet.joinIntoString ("\n").contains ("fader -7.5 dB") || sheet.joinIntoString ("\n").contains ("Connected to nothing"));
+            ed->name = nameWas; p.syncEditMixers(); p.changed();
+        }
         CHECK (p.save (er));
     }
     SECTION ("2.68.1 saving that survives being interrupted: .bak copies, damaged files, a save that fails half way");
@@ -10778,7 +10943,7 @@ int main()
         CHECK (q.save (err));
         const auto filesBefore = q.windowFiles;
         auto countFiles = [&] (const char* sub) { return folder.getChildFile (sub).getNumberOfChildFiles (juce::File::findFiles, "*"); };
-        CHECK (filesBefore.size() == q.edits.size() + q.takeWindows.size() + (size_t) q.cueEnd() && countFiles ("Take Windows") == 1 && countFiles ("Edit Windows") == 1);
+        CHECK (filesBefore.size() == 2 * q.edits.size() + q.takeWindows.size() + (size_t) q.cueEnd() && countFiles ("Take Windows") == 1 && countFiles ("Edit Windows") == 1);
         // a .json of some other program's, renamed: not a project. Nothing of the open one may change
         const auto other = folder.getChildFile ("Other.fermata");
         CHECK (other.replaceWithText ("{ \"format\": \"Some other program\", \"takeWindowFiles\": [ { \"id\": \"x\", \"name\": \"Y\", \"file\": \"Take Windows/Concert.fmtake\" } ] }"));

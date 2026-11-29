@@ -966,7 +966,7 @@ juce::String Project::backupWithCurrentWindows (const juce::String& backupText, 
 {
     var b, c;
     if (juce::JSON::parse (backupText, b).failed() || ! b.isObject() || juce::JSON::parse (currentText, c).failed() || ! c.isObject()) return backupText;
-    for (auto* key : { "mixerFiles", "takeWindowFiles", "editFiles", "mixers", "takeWindows", "edits" })
+    for (auto* key : { "mixerFiles", "editMixerFiles", "takeWindowFiles", "editFiles", "mixers", "takeWindows", "edits" })
     {
         if (c.hasProperty (key)) b.getDynamicObject()->setProperty (key, c[key]);
         else b.getDynamicObject()->removeProperty (key);
@@ -3912,13 +3912,20 @@ String Project::takeFileHash (const TakeWindowDef& w, const String& tracksHash) 
     return tracksHash + "-" + String::toHexString ((juce::int64) saveHash (w));
 }
 
-String Project::editFileHash (const EditDef& e, const String& tracksHash, const var& rootMixers, var* mixerOut) const
+String Project::editFileHash (const EditDef& e, const String& tracksHash, const var& rootMixers, var* mixerOut, String* mixerHashOut) const
 {
     String mixerHash;                                      // (the mixers' vars come from root: built once per save, the plug-ins asked for their state once)
     if (auto* ma = rootMixers.getArray())
         for (auto& mv : *ma)
             if (mv["editId"].toString() == e.id.toString()) { mixerHash = fingerprintOf (mv); if (mixerOut != nullptr) *mixerOut = mv; break; }
+    if (mixerHashOut != nullptr) *mixerHashOut = mixerHash;
     return tracksHash + "-" + String::toHexString ((juce::int64) saveHash (e)) + "-" + mixerHash;
+}
+
+namespace
+{
+/** 3.82.0: the hash of an Edit's mixer file - the mixer, and the tracks and buses the file lists beside it. */
+String editMixerFileHash (const String& tracksHash, const String& busesHash, const String& mixerHash) { return tracksHash + "-" + busesHash + "-" + mixerHash; }
 }
 
 void Project::refreshWindowFileHashes()
@@ -3927,7 +3934,63 @@ void Project::refreshWindowFileHashes()
     var root = toVar (false);
     const auto tracksHash = fingerprintOf (root["tracks"]);
     for (auto& w : takeWindows) { auto it = windowFiles.find (w->id.toString()); if (it != windowFiles.end()) it->second.hash = takeFileHash (*w, tracksHash); }
-    for (auto& e : edits)       { auto it = windowFiles.find (e->id.toString()); if (it != windowFiles.end()) it->second.hash = editFileHash (*e, tracksHash, root["mixers"], nullptr); }
+    const auto busesHash = fingerprintOf (root["buses"]);
+    const auto base = projectFolder();
+    for (auto& e : edits)
+    {
+        var mixer; String mixerHash;
+        const auto hash = editFileHash (*e, tracksHash, root["mixers"], &mixer, &mixerHash);
+        if (auto it = windowFiles.find (e->id.toString()); it != windowFiles.end()) it->second.hash = hash;
+        if (! mixer.isObject()) continue;
+        // 3.82.0: the Edit's mixer has a file of its own too. In step when the project file listed it with the fingerprint the mixer has now
+        // (the project file is written last in a save, after the Edit's file and after the mixer's: what it lists was written). Otherwise the
+        // file is taken as this mixer's but with no hash, and writeEditMixerFiles (or the next save) writes it.
+        const auto mid = mixer["id"].toString();
+        auto rd = editMixerFilesRead.find (mid);
+        if (rd != editMixerFilesRead.end() && rd->second.rel.isNotEmpty() && base.getChildFile (rd->second.rel).existsAsFile())
+            windowFiles[mid] = { rd->second.rel, rd->second.print == mixerHash ? editMixerFileHash (tracksHash, busesHash, mixerHash) : String() };
+        else
+        {
+            // not listed (a project from before 3.82.0, or saved since by an older program, which drops the list and leaves the files): a file
+            // with the name this mixer's file would get is taken back when it holds this very mixer - it would otherwise be left beside a "(2)"
+            const auto rel = "Mixer Windows/" + sanitiseForFile (mixer["name"].toString()) + ".fmmix";
+            const auto f = base.getChildFile (rel);
+            bool owned = ! f.existsAsFile();
+            if (! owned) for (auto& kv : windowFiles) owned = owned || kv.second.rel.equalsIgnoreCase (rel);
+            var fv;
+            if (! owned && ! juce::JSON::parse (f.loadFileAsString(), fv).failed() && fv.isObject()
+                && fv["format"].toString() == kMixerFormat && fv["mixer"]["id"].toString() == mid)
+                windowFiles[mid] = { rel, {} };
+        }
+    }
+    editMixerFilesRead.clear();
+    if (! readOnlyLoads) writeEditMixerFiles (root);
+}
+
+void Project::writeEditMixerFiles (var& root)
+{
+    if (projectFile == juce::File() || ! projectFolder().isDirectory()) return;
+    std::set<String> ids;                                  // the Edits' mixers
+    if (auto* ma = root["mixers"].getArray()) for (auto& m : *ma) if (m["editId"].toString().isNotEmpty()) ids.insert (m["id"].toString());
+    if (ids.empty()) return;
+    // the plan a save would make, and of it only the Edits' mixer files that need writing (planWindowFiles changes nothing of the project)
+    SaveJob job; job.projectFile = projectFile; job.folder = projectFolder();
+    std::map<String, WindowFile> next; std::vector<OldWindowFile> old;
+    planWindowFiles (root, job, next, old);
+    juce::StringArray wrote; String error;
+    for (auto& w : job.windows)
+    {
+        if (! w.mixerFile.isObject() || ids.count (w.id) == 0) continue;
+        if (! filesync::replaceTextSafely (w.file, juce::JSON::toString (w.mixerFile, false), true, &error))
+        { juce::Logger::writeToLog ("Mixer files: could not write " + w.file.getFullPathName() + " (" + error + "): the next save writes it"); continue; }
+        // (a file under another name that this mixer had - the Edit was renamed by an older program - goes, as a save would have it)
+        if (auto had = windowFiles.find (w.id); had != windowFiles.end() && ! had->second.rel.equalsIgnoreCase (next[w.id].rel))
+        { auto of = job.folder.getChildFile (had->second.rel); filesync::backupOf (of).deleteFile(); of.deleteFile(); }
+        windowFiles[w.id] = next[w.id];
+        wrote.add (w.file.getFileName());
+    }
+    if (! wrote.isEmpty())
+        juce::Logger::writeToLog ("Mixer files: " + String (wrote.size()) + " of the Edits' " + String ((int) ids.size()) + " mixers had no file of their own in step with the project; written now into Mixer Windows: " + wrote.joinIntoString (", "));
 }
 
 void Project::planWindowFiles (var& root, SaveJob& job, std::map<String, WindowFile>& next, std::vector<OldWindowFile>& old)
@@ -3984,11 +4047,13 @@ void Project::planWindowFiles (var& root, SaveJob& job, std::map<String, WindowF
     for (auto& w : takeWindows)
         consider (w->id.toString(), w->name, takeFileHash (*w, tracksHash), "Take Windows", ".fmtake", takeRefs,
                   [&] (SaveJob::Window& jw) { jw.take = std::make_shared<const TakeWindowDef> (*w); });
+    struct EditMixer { var mixer; String hash; };
+    std::vector<EditMixer> editMixers;
     for (auto& e : edits)
     {
-        var mixer;
-        const auto hash = editFileHash (*e, tracksHash, root["mixers"], &mixer);
-        if (mixer.isObject()) editMixerIds.insert (mixer["id"].toString());
+        var mixer; String mixerHash;
+        const auto hash = editFileHash (*e, tracksHash, root["mixers"], &mixer, &mixerHash);
+        if (mixer.isObject()) { editMixerIds.insert (mixer["id"].toString()); editMixers.push_back ({ mixer, mixerHash }); }
         consider (e->id.toString(), e->name, hash, "Edit Windows", ".fmedit", editRefs,
                   [&] (SaveJob::Window& jw) { jw.edit = std::make_shared<const EditDef> (*e); jw.mixer = mixer; });
     }
@@ -4002,6 +4067,28 @@ void Project::planWindowFiles (var& root, SaveJob& job, std::map<String, WindowF
             put (fr, "tracks", root["tracks"]); put (fr, "buses", root["buses"]);       // (what the strips refer to: lets another project match them by name)
             consider (m["id"].toString(), m["name"].toString(), fingerprintOf (fr), "Mixer Windows", ".fmmix", mixerRefs, [&] (SaveJob::Window& jw) { jw.mixerFile = fr; });
         }
+    // 3.82.0: every mixer in a file of its own - the Edits' mixers too. An Edit's file still holds its mixer (that is the one read: an older
+    // program opens the project as it always did, an Edit's file still brings its mixer into another project, and an Edit and its mixer are
+    // still written in one piece), and the same mixer is written here as a mixer file like the others, which "Import a mixer file" reads. They
+    // are listed apart ("editMixerFiles": an older program would read "mixerFiles" as more mixers and have each of these twice), each with the
+    // mixer's fingerprint, so the next opening knows the file is in step without reading it. Placed after the other mixers (which keep their
+    // names) and, in job.windows, after the Edits' files: a save that stops between the two leaves an Edit's file newer than what the project
+    // file lists, and the mixer's file is written again.
+    juce::Array<var> editMixerRefs;
+    if (! editMixers.empty())
+    {
+        const auto busesHash = fingerprintOf (root["buses"]);
+        for (auto& em : editMixers)
+        {
+            var fr = obj();
+            put (fr, "format", kMixerFormat); put (fr, "version", 1); put (fr, "mixer", em.mixer);
+            put (fr, "tracks", root["tracks"]); put (fr, "buses", root["buses"]);
+            consider (em.mixer["id"].toString(), em.mixer["name"].toString(), editMixerFileHash (tracksHash, busesHash, em.hash), "Mixer Windows", ".fmmix", editMixerRefs,
+                      [&] (SaveJob::Window& jw) { jw.mixerFile = fr; });
+            auto ref = editMixerRefs.getReference (editMixerRefs.size() - 1);
+            put (ref, "print", em.hash); put (ref, "edit", em.mixer["editId"].toString());
+        }
+    }
     for (auto& m : missingWindowRefs)                      // files that could not be read: still listed
     {
         const auto k = m["kind"].toString();
@@ -4019,6 +4106,7 @@ void Project::planWindowFiles (var& root, SaveJob& job, std::map<String, WindowF
     juce::Array<var> keepMixers;
     if (auto* ma = root["mixers"].getArray()) for (auto& m : *ma) if (m["editId"].toString().isNotEmpty() && editMixerIds.count (m["id"].toString()) == 0) keepMixers.add (m);   // (an Edit mixer whose edit is not there)
     put (root, "mixers", keepMixers); put (root, "mixerFiles", mixerRefs);
+    if (! editMixerRefs.isEmpty()) put (root, "editMixerFiles", editMixerRefs);
     put (root, "takeWindows", juce::Array<var>()); put (root, "edits", juce::Array<var>());
     put (root, "takeWindowFiles", takeRefs); put (root, "editFiles", editRefs);
 }
@@ -4175,6 +4263,12 @@ void Project::mergeWindowFiles (var& root)
     };
     go ("takeWindows", "takeWindowFiles", "window", "The take window", "take");
     go ("edits", "editFiles", "edit", "The edit", "edit");
+    // 3.82.0: the Edits' mixers' own files are not read (each Edit's file holds its mixer): what is listed is kept for refreshWindowFileHashes
+    editMixerFilesRead.clear();
+    if (auto* refs = root["editMixerFiles"].getArray())
+        for (auto& r : *refs)
+            if (const auto id = r["id"].toString(); id.isNotEmpty())
+                editMixerFilesRead[id] = { r["file"].toString().replaceCharacter ('\\', '/'), r["print"].toString() };
 }
 
 void Project::forgetWindowFile (const String& id)
@@ -4192,10 +4286,13 @@ bool Project::deleteEditAndFile (const juce::Uuid& id)
     for (size_t i = 0; i < edits.size(); ++i)
         if (edits[i]->id == id)
         {
+            const auto* em = mixerOfEdit (id);
+            const auto mixerId = em != nullptr ? em->id.toString() : String();
             edits.erase (edits.begin() + (std::ptrdiff_t) i);
             syncEditMixers();
             mastering.sync (edits);
             forgetWindowFile (id.toString());
+            if (mixerId.isNotEmpty()) forgetWindowFile (mixerId);          // (3.82.0: its mixer's own file goes with it)
             structureChanged();
             return true;
         }
@@ -4457,6 +4554,83 @@ Project::RelinkReport Project::relinkAudio (const juce::File& searchFolder, cons
     undoReset();           // not an undo step: Ctrl+Z must never quietly put the missing paths back (the save before is in the project's .bak)
     keepAllWindows();      // (3.27.1: nor the quit box - the kept copies held the missing paths, so every relinked window was listed as changed, and unticking one put them back)
     return rep;
+}
+
+juce::StringArray Project::mixerSheet (const MixerState& m) const
+{
+    juce::StringArray out;
+    auto dB = [] (float v) { return v <= kSendOffDb ? String ("off") : String (v >= 0.0f ? "+" : "") + String (v, 1) + " dB"; };
+    auto plugs = [] (const InsertSlot* sl, int n)
+    {
+        juce::StringArray a;
+        for (int i = 0; i < n; ++i)
+            if (sl[i].isLoaded()) a.add ((n == kChanSlots && i == kPostSlot ? String ("after the fader") : "slot " + String (i + 1)) + " " + sl[i].getName() + (sl[i].bypass.get() ? " (BYPASSED)" : ""));
+        return a.joinIntoString (", ");
+    };
+    auto dest = [&] (const juce::Uuid& d) { const auto n = nodeName (d); return d.isNull() ? String ("Main") : n.isEmpty() ? String ("(something that is gone)") : n; };
+    auto sendsOf = [&] (const SendList& l)
+    {
+        juce::StringArray a;
+        for (auto& sd : l.pool)
+        {
+            if (! sd->active() && ! sd->autoHeld.load()) continue;
+            String t = dest (sd->dest) + " " + dB (sd->gainDb.get());
+            if (sd->pre.get()) t << " before the fader";
+            if (sd->mute.get()) t << " MUTED";
+            if (! sd->followMute.get()) t << " (carries on when the channel is muted)";
+            if (! sd->active()) t << " (held open for automation)";
+            if (const auto pl = plugs (sd->slots, kSendSlots); pl.isNotEmpty()) t << " through " << pl;
+            a.add (t);
+        }
+        return a;
+    };
+    juce::StringArray idle;
+    bool anySolo = false;
+    auto line = [&] (const String& kind, const String& name, float inDb, float faderDb, bool mute, bool solo, bool polarity, juce::uint32 vcaMask,
+                     const InsertSlot* slots, bool hasOut, bool outOn, const juce::Uuid& outDest, const SendList* sends, const String& extra)
+    {
+        const auto sl = sends != nullptr ? sendsOf (*sends) : juce::StringArray();
+        const auto pl = plugs (slots, kChanSlots);
+        anySolo = anySolo || solo;
+        if (hasOut && ! outOn && sl.isEmpty() && pl.isEmpty() && ! solo) { idle.add (name); return; }
+        String t = "  " + kind + " \"" + name + "\": ";
+        if (std::abs (inDb) > 0.05f) t << "gain " << dB (inDb) << ", ";
+        t << "fader " << dB (faderDb);
+        if (vcaMask != 0) t << " (its VCAs add " << String (juce::Decibels::gainToDecibels (m.vcaGain (vcaMask), -200.0f), 1) << " dB)";
+        if (mute) t << ", MUTE";
+        if (solo) t << ", SOLO";
+        if (polarity) t << ", polarity turned";
+        if (pl.isNotEmpty()) t << "; plug-ins: " << pl;
+        if (hasOut) t << "; output " << (outOn ? "to " + dest (outDest) : String ("not connected"));
+        if (! sl.isEmpty()) t << "; sends: " << sl.joinIntoString (", ");
+        if (extra.isNotEmpty()) t << "; " << extra;
+        out.add (t);
+    };
+    for (auto& st : m.stripPool)
+    {
+        const TrackDef* td = nullptr;
+        for (auto& t : tracks) if (t.id == st->trackId) td = &t;
+        if (td == nullptr) continue;
+        line (td->channelCount() > 1 ? "Track (stereo)" : "Track", td->name, st->inGainDb.get(), st->gainDb.get(), st->mute.get(), st->solo.get(), st->polarity.get(), st->vcaMask.load(),
+              st->slots, true, st->outOn.get(), st->outDest, &st->sends, {});
+    }
+    for (auto& b : buses)                                  // (in the project's order: the Ext Buses and the Int Buses as the mixer shows them)
+        for (auto& bs : m.busPool)
+        {
+            if (bs->busId != b.id) continue;
+            if (b.external)
+            {
+                const int of = bs->outFirst.load();
+                line (bs->isMain.get() ? "Ext Bus (a MAIN output)" : "Ext Bus", b.name, bs->inGainDb.get(), bs->gainDb.get(), bs->mute.get(), false, false, 0, bs->slots, false, false, {}, nullptr,
+                      of >= 0 ? "driver outputs from " + String (of + 1) : String ("goes to no driver output"));
+            }
+            else
+                line ("Int Bus", b.name, bs->inGainDb.get(), bs->gainDb.get(), bs->mute.get(), bs->solo.get(), bs->polarity.get(), bs->vcaMask.load(), bs->slots, true, bs->outOn.get(), bs->outDest, &bs->sends, {});
+        }
+    out.insert (0, "Mixer \"" + m.name + "\"" + (m.editId.isNull() ? String() : " (the mixer of Edit \"" + [&] { for (auto& e : edits) if (e->id == m.editId) return e->name; return String ("?"); }() + "\")")
+                   + (anySolo ? " - SOLO IS ON: only what is soloed, and what it feeds and is fed by, sounds" : String()) + ":");
+    if (! idle.isEmpty()) out.add ("  Connected to nothing (output off, no sends): " + idle.joinIntoString (", "));
+    return out;
 }
 
 bool Project::importMixerFile (const juce::File& file, String& message)

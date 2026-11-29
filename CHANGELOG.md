@@ -6,6 +6,64 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 3.82.0
+Built 29 November 2026 (the conversation for both programs), with Claude Fable. Asked for that morning, after finding one file in a
+project's Mixer Windows folder where the project has six mixers: "Could we build in a function to save every mixer as a seperate file
+please?", "I want projects to be backwards compatible so an old project would now open as it was before, reading the mixer from the
+project file, but it would immediately create and save new mixer files when a project is opened", and "maybe include a log of how it
+works for working out what's going in here".
+- **Shared: every mixer has a file of its own in the project's Mixer Windows folder - the mixer of each Edit too.** Until now only
+  the mixers that are not an Edit's (the processing mixer, the cue mixers) had one; an Edit's mixer was saved inside the Edit's file.
+  Now each Edit's mixer is also written as `Mixer Windows/<the Edit's name>.fmmix`, a mixer file like the others: written again
+  whenever the mixer changes, renamed with its Edit, gone with its Edit, and read by **Import a mixer file (.fmmix) as a new mixer**
+  - so an Edit's mix can now be brought into another project, or into the same one as a mixer to compare with.
+- **A project saved before this build opens as it always did, and gets its mixer files at once**: the mixers are read from the Edits'
+  files, and the mixer files are written as the project opens (the project file itself is not touched until you save). The log
+  names the files it wrote.
+- **The Edit's file still holds its mixer as well, and that copy is the one read.** The two are written by the same save. This is
+  what keeps three things as they were: an older fermata or fermata:Live opens the project exactly as before (it would have read a
+  second list of mixers as more mixers, so these are listed apart, under a new key it does not know); an Edit's file still brings
+  its mixer with it into another project; and an Edit and its mixer cannot end up from two different saves. If an older program
+  saves the project, it leaves the mixer files where they are, and the next opening in this one puts them right.
+- **Shared: a render writes the mixer it goes through into the log, in words** - a line for each track and bus that carries
+  anything: gain and fader, MUTE and SOLO, each plug-in and whether it is bypassed, where its output goes, every send with its level
+  and whether it is taken before the fader, and a list of what is connected to nothing. It is read from the mixer the render
+  actually uses, not from what a window shows. With 3.81.1's lines on what each plug-in did, one export's log now says what the
+  mixer was and what came through it.
+- What this does not do: change what an export sounds like. A render never reads a mixer file - it copies the mixer that is open.
+- Checked here: the shared core's tests, with new ones (the files exist and match the Edit's file; nothing is written when nothing
+  changed; a project without them gets them on opening and its project file is left alone; a read-only opening writes nothing; files
+  left stale by an older program are put right under their own names; rename, delete, import). Both programs built. The other five
+  checks were not run (last on 3.78.0).
+
+## 3.81.1
+Built 29 November 2026 (the conversation for both programs), with Claude Fable. Reported that night: "My exports do not sound the same as
+my mix!!! The export is much drier than what I hear in my mixer. As though the reverb channel isn't rendering", "It's MOST obvious after
+the beginning phrase", and that the reverb's bus is fed by a send from another Int bus. The project: 96 kHz, one plug-in (a reverb on an
+Int bus), a 19-second render.
+- **Shared: a render now checks itself against plug-ins that are not ready when it begins.** A render goes through a copy of the
+  project with plug-ins of its own, started a moment before, and runs many times faster than the music - so a plug-in that goes on
+  loading after it has started (a reverb reading its rooms from the disk) is not yet itself while the first phrases go through it. No
+  host is told when a plug-in is ready, so the render finds out for itself:
+  - a plug-in that is given sound and gives none over the start of a piece is **waited for** (15 s at most), and the piece begun again;
+  - when a piece is rendered, the mixer rings out and **the start of the piece is run through it once more**. Every plug-in must do
+    what it did the first time (second by second, within 2 dB). If one does not, it was not ready when the render began: the files are thrown away and
+    the piece is **rendered again**, and checked again.
+  This costs a second or two on a render with plug-ins and nothing on one without. Everything that renders through a mixer goes this way: the
+  Exports window, the Mastering window's renders, Bounce out.
+- **Shared: the log says what each plug-in did in every render**: when sound first went into it and first came out, how loud each
+  was, and how much it changed - with "SOUND WENT IN AND NONE CAME OUT", "it let the sound through unchanged" or "no sound reached it"
+  where that is so - whether it had to be waited for or the piece rendered again, and, before the render starts, whether each plug-in
+  of the copy is set as the one in the mix (settings that differ are named).
+- **A send from one Int bus into another is rendered** - checked first, since that is how this reverb is fed: a test now renders a
+  track through an Int bus that also sends to a second Int bus with a plug-in on it, and the file has both. The fault was not there.
+- What this build cannot say: **whether this was the cause.** No real plug-in runs on the machine this was written on. The fix is
+  for the one cause that fits everything reported (dry most of all at the start; a render copy that starts its reverb half a second
+  before it is needed; a 96 kHz project); the tests use stand-in plug-ins that are late in the two ways a real one can be (silent at
+  first; passing the sound unchanged at first). If the export is still dry, the log of one export now says where the reverb's sound
+  went missing.
+- Checked here: the shared core's tests (with the new ones), both programs built. The other five checks were not run (last on 3.78.0).
+
 ## 3.81.0
 Built 29 November 2026 (the conversation for both programs), with Claude Fable. Asked for that night: "Can I also get a 'ReDo' button in
 all the Retouch style windows (so retouch, noise mode and the mastering window) next to the undo button".

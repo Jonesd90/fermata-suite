@@ -582,6 +582,10 @@ public:
     /** Reads a .fmedit / .fmtake file (from another project, or a copy) and adds it. Same-named windows get a number, ids that clash are renewed, tracks are matched by name.
         'missingFiles' (optional) is told how many of the audio files the imported window uses cannot be found. */
     bool importWindowFile (const juce::File&, juce::String& message, juce::Uuid* newId = nullptr, int* missingFiles = nullptr);
+    /** 3.82.0: a mixer written out in words, a line for each strip and bus that carries anything: its levels, MUTE and SOLO, its plug-ins
+        (and which are bypassed), where its output goes and every send with its level. For the log (a render writes the sheet of the mixer it
+        renders) - what the mixer IS, read from the mixer itself and not from what a window shows. Message thread. */
+    juce::StringArray mixerSheet (const MixerState&) const;
     /** Reads a .fmmix mixer file and adds it as a new mixer (the strips are matched with this project's tracks and buses by name). */
     bool importMixerFile (const juce::File&, juce::String& message);
     /** How many audio files used by the edits and take windows cannot be found (each file counted once, however many places use it). With 'quick',
@@ -626,7 +630,15 @@ private:
     static void tidyWindowFiles (std::vector<OldWindowFile>&, const juce::File& folder);     // deletes renamed windows' old files, keeps gone windows' in _removed
     std::vector<OldWindowFile> oldWindowFiles;             // waiting to be tidied away by the next save that gets as far as writing the project file
     juce::String takeFileHash (const TakeWindowDef&, const juce::String& tracksHash) const;              // what WindowFile::hash holds
-    juce::String editFileHash (const EditDef&, const juce::String& tracksHash, const juce::var& rootMixers, juce::var* mixerOut) const;  // (the edit's mixer var, from root, comes back too)
+    juce::String editFileHash (const EditDef&, const juce::String& tracksHash, const juce::var& rootMixers, juce::var* mixerOut, juce::String* mixerHashOut = nullptr) const;  // (the edit's mixer var, from root, comes back too)
+    /** 3.82.0: the mixer of every Edit also has a file of its own in Mixer Windows (the Edit's file still holds it, and that is the one read).
+        What the project file listed for them when it was read (mixer id -> the file, and the mixer's fingerprint when it was written): filled by
+        mergeWindowFiles, used and emptied by refreshWindowFileHashes. */
+    struct EditMixerFileRead { juce::String rel, print; };
+    std::map<juce::String, EditMixerFileRead> editMixerFilesRead;
+    /** After a project is read: writes the Edits' mixer files that are missing or not in step with their Edit's file (a project saved before
+        3.82.0, or by an older program since). Only those files; the project file is not touched. Never when readOnlyLoads. */
+    void writeEditMixerFiles (juce::var& root);
     void refreshWindowFileHashes();                        // after load: the hashes of what was read, so the first save writes only what changes
     void mergeWindowFiles (juce::var& root);
     void forgetWindowFile (const juce::String& id);

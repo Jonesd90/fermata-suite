@@ -325,3 +325,14 @@ copies it like everything else, which is fine.
     `"boxes"` (`t0 t1 f0 f1`), `"tracks"`, `"files"`. Shared code: `RegionFile::before` / `swapIn`, `EditDef::revertToOriginal`,
     `takeOffFiles`, `healFixJoin`, `mergePieces` (glueSnip's body), `EditDef::SpecGain` (`src/core/Edit.h`); `applyRegionJob` remembers
     (`src/core/EditFix.h`); `Project::originalFileOf`. `SpectrogramView::selectBoxes` / `selectedBoxes` (`src/ui/SpectralWindow.h`).
+  - Still contract 3 (fermata 3.82.0, fermata:Live 0.10.25): a mixer file for the mixer of every Edit. Nothing that was written
+    changed: an Edit's `.fmedit` still holds its mixer under `"mixer"`, and that is still the copy that is read. New beside it:
+    `Mixer Windows/<the Edit's name>.fmmix`, the same mixer as an ordinary mixer file (`"format": "Fermata mixer"`, `"mixer"`, `"tracks"`,
+    `"buses"` - what `Project::importMixerFile` reads), written by the same save, after the Edits' files. New in the project file:
+    `"editMixerFiles": [ { "id", "name", "file", "print", "edit" } ]` (the mixer's id, its file, the mixer's fingerprint when the file was
+    written, its Edit's id), only when there are Edits. **They are NOT in `"mixerFiles"`**: a program reads every file in that list as one
+    more mixer, so an older one would have each Edit's mixer twice. An older program does not know the new key: it opens the project as
+    it always did, drops the key when it saves and leaves the files where they are; the newer one, opening the project after that, takes
+    each file back under its name when it holds that mixer (`Project::refreshWindowFileHashes`) and writes it again. A project without the
+    files gets them when it is opened (`Project::writeEditMixerFiles`: only those files, never the project file, never when
+    `readOnlyLoads` - fermata:Live's Fixer). Also shared: `Project::mixerSheet` (a mixer in words, for the log).

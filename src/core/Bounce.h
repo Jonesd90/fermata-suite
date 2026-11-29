@@ -54,6 +54,7 @@ struct BounceResult
     float peakDb = -100.0f;                  // loudest sample of all that was written
     bool cancelled = false;
     bool clipped = false;                    // went over 0 dBFS (only possible without normalising)
+    juce::StringArray notes;                 // (3.81.1) what the render had to do about plug-ins that were not ready: waited for one, rendered a piece again (also in the log)
 };
 
 /** Renders audio through a private copy of the project (so the live mixers, their plug-ins and the audio device are never disturbed),

@@ -67,9 +67,45 @@ Bouncer::Bouncer (const Project& live, const BounceSettings& s) : settings (s)
     // prepares them again, so the word reaches them before they run
     for (auto& m : shadow->mixers)
     {
-        auto all = [] (InsertSlot* sl, int count) { for (int i = 0; i < count; ++i) if (auto* p = sl[i].getProcessorUnsafe()) p->setNonRealtime (true); };
+        // (3.81.1: and each of their slots counts what its plug-in does in the render - see render() and RenderSums)
+        auto all = [rate = s.sampleRate] (InsertSlot* sl, int count) { for (int i = 0; i < count; ++i) if (auto* p = sl[i].getProcessorUnsafe()) { p->setNonRealtime (true); sl[i].countRender (kBlock, rate); } };
         for (auto& st : m->stripPool) { all (st->slots, kChanSlots); for (auto& sd : st->sends.pool) all (sd->slots, kSendSlots); all (st->outSend.slots, kSendSlots); }     // (3.40.0: the post-fader slot too)
         for (auto& bs : m->busPool)   { all (bs->slots, kChanSlots); for (auto& sd : bs->sends.pool) all (sd->slots, kSendSlots); all (bs->outSend.slots, kSendSlots); }
+    }
+    // 3.81.1: is each plug-in of the copy set as the one in the mix? Its settings (the ones automation can move) are read from both and the log
+    // says what it found: a copy that did not take the saved state shows here before a note is rendered.
+    for (auto& mid : mixersUsed)
+    {
+        const MixerState* lm = nullptr; const MixerState* sm = nullptr;
+        for (auto& m : live.mixers) if (m->id == mid) lm = m.get();
+        for (auto& m : shadow->mixers) if (m->id == mid) sm = m.get();
+        if (lm == nullptr || sm == nullptr) continue;
+        auto compare = [&] (const InsertSlot* a, const InsertSlot* b, const juce::String& where)
+        {
+            for (int i = 0; i < kChanSlots; ++i)
+            {
+                auto* pa = a[i].getProcessorUnsafe(); auto* pb = b[i].getProcessorUnsafe();
+                if (pa == nullptr || pb == nullptr) continue;
+                const int na = pa->numParams(), nb = pb->numParams(), n = juce::jmin (na, nb);
+                int looked = 0, off = 0; juce::StringArray which;
+                for (int k = 0; k < n; ++k)
+                {
+                    if (! pa->paramAutomatable (k)) continue;
+                    ++looked;
+                    const float va = pa->getParamNorm (k), vb = pb->getParamNorm (k);
+                    if (std::abs (va - vb) <= 0.001f) continue;
+                    if (++off <= 6) which.add (pa->paramName (k) + " (mix " + pa->paramText (k, va) + ", copy " + pb->paramText (k, vb) + ")");
+                }
+                juce::String t = "Render copy: " + a[i].getName() + " on " + where + (a[i].bypass.get() ? " (bypassed)" : "") + ": ";
+                if (na != nb) t << "it has " << nb << " settings where the one in the mix has " << na << "; ";
+                if (off == 0) t << "its " << looked << " settings are as in the mix";
+                else t << off << " of its " << looked << " settings are NOT as in the mix: " << which.joinIntoString (", ") << (off > 6 ? ", ..." : "");
+                juce::Logger::writeToLog (t);
+            }
+        };
+        for (auto& l : shadow->mixerSheet (*sm)) juce::Logger::writeToLog ("Render mixer: " + l);       // (3.82.0: the mixer the render goes through, as the copy has it)
+        for (auto& st : lm->stripPool) for (auto& o : sm->stripPool) if (o->trackId == st->trackId) compare (st->slots, o->slots, shadow->nodeName (st->trackId));
+        for (auto& bs : lm->busPool)   for (auto& o : sm->busPool)   if (o->busId == bs->busId)     compare (bs->slots, o->slots, shadow->nodeName (bs->busId));
     }
     engine = std::make_unique<AudioEngine> (*shadow);
     engine->setOfflineTarget (s.mixerId, s.sources, s.sourcesPre);
@@ -177,21 +213,23 @@ BounceResult Bouncer::render (std::atomic<float>* progress, const std::atomic<bo
         // Mastering window's "All pieces through ...", a bounce of several ranges; with each piece through its own mixer it cannot happen). The mixer
         // is now run on silence, its output thrown away, until what it gives is below -100 dB for half a second (a minute at most: a plug-in that
         // makes a noise of its own never falls silent). On this thread, with no word to the plug-ins: nothing they could mind.
-        if (std::find (mixersRendered.begin(), mixersRendered.end(), renderedMixer) == mixersRendered.end()) mixersRendered.push_back (renderedMixer);
-        else
+        auto ringOut = [&] () -> bool                      // false: cancelled
         {
             for (auto& tb : trackBufs) tb.clear();
             const juce::int64 atMost = (juce::int64) (60.0 * settings.sampleRate), quietFor = (juce::int64) (0.5 * settings.sampleRate);
             juce::int64 quiet = 0;
             for (juce::int64 run = 0; run < atMost && quiet < quietFor; run += kBlock)
             {
-                if (cancel != nullptr && cancel->load()) { res.cancelled = true; return res; }
+                if (cancel != nullptr && cancel->load()) return false;
                 engine->renderOffline (trackBufs, kBlock, captures);
                 float pk = 0.0f;
                 for (auto& cap : captures) pk = juce::jmax (pk, cap.getMagnitude (0, juce::jmin (kBlock, cap.getNumSamples())));
                 quiet = pk < 1.0e-5f ? quiet + kBlock : 0;
             }
-        }
+            return true;
+        };
+        if (std::find (mixersRendered.begin(), mixersRendered.end(), renderedMixer) == mixersRendered.end()) mixersRendered.push_back (renderedMixer);
+        else if (! ringOut()) { res.cancelled = true; return res; }
         bool replan = autoPlan != nullptr && autoPlan->end();               // (the previous piece's automation lets go)
         autoPlan = planForEdit (it.automationEdit.isNull() ? settings.automationEdit : it.automationEdit, renderedMixer);
         if (autoPlan != nullptr && autoPlan->begin()) replan = true;         // sends this automation moves go into the plan (see SendState::autoHeld)
@@ -199,33 +237,71 @@ BounceResult Bouncer::render (std::atomic<float>* progress, const std::atomic<bo
         { shadow->alignActive = owner; replan = true; }                         // each piece with its own spot-mic alignment
         if (replan) engine->rebuildPlan();
 
-        std::vector<juce::File> finals, tmps;
-        std::vector<std::unique_ptr<juce::AudioFormatWriter>> writers;
-        std::vector<std::unique_ptr<DitherOut>> douts;            // 24-bit files get TPDF dither; 32-bit ones are written as they are
-        std::vector<float> peaks ((size_t) numOut, 0.0f);
-        for (int o = 0; o < numOut; ++o)
+        // ---- 3.81.1: a render that checks itself against plug-ins that are not ready.
+        // The render's copy of the project has plug-ins of its own, started a moment before the render begins, and the render runs many times
+        // faster than the music: a plug-in that goes on loading after it has started (a reverb reading its rooms from the disk, say) is still
+        // not itself while the first seconds - at this speed, the first phrases - go through it. Reported on 29 November 2026: exports much
+        // drier than the mix, most of all after the opening phrase. No host is told when a plug-in is ready, so the render finds out:
+        //   - each plug-in's slot counts what went in and what came out (RenderSums), and the log gets a line for each when the piece is done;
+        //   - a plug-in that was given sound and gave none over the start of the piece is waited for (the start run again, a quarter of a
+        //     second apart, until it gives sound; 15 s at most) and the piece begun again;
+        //   - when the piece is rendered, the mixer is let ring out and the START is run through it once more. Every plug-in must do what it
+        //     did the first time (the level of what came out, and of what it changed: see 'differs'). If one does not, it was not ready when
+        //     the render began: the files are thrown away and the piece rendered again (once), and checked again.
+        // Nothing of this runs when the mixer has no plug-ins.
+        struct Counted { InsertSlot* slot; juce::String name; };
+        std::vector<Counted> counted;
+        for (auto& m : shadow->mixers)
+            if (m->id == renderedMixer)
+            {
+                auto add = [&] (InsertSlot* sl, int count, const juce::String& where)
+                { for (int i = 0; i < count; ++i) if (sl[i].isLoaded() && sl[i].isCounting() && ! sl[i].bypass.get()) counted.push_back ({ &sl[i], sl[i].getName() + " on " + where }); };
+                for (auto& st : m->stripPool) { const auto nm = shadow->nodeName (st->trackId); add (st->slots, kChanSlots, nm); for (auto& sd : st->sends.pool) add (sd->slots, kSendSlots, "a send from " + nm); add (st->outSend.slots, kSendSlots, "the output of " + nm); }
+                for (auto& bs : m->busPool)   { const auto nm = shadow->nodeName (bs->busId);   add (bs->slots, kChanSlots, nm); for (auto& sd : bs->sends.pool) add (sd->slots, kSendSlots, "a send from " + nm); add (bs->outSend.slots, kSendSlots, "the output of " + nm); }
+            }
+        const double sr = settings.sampleRate;
+        auto level = [] (double sq, juce::int64 n) { return n > 0 ? 10.0 * std::log10 (sq / (2.0 * (double) n) + 1.0e-12) : -120.0; };       // (dB, -120 for nothing)
+        auto asleep = [&] (const RenderSums& c) { return c.samples > 0 && level (c.inSq, c.samples) > -70.0 && c.peakOut < 1.0e-5f; };
+        // Did the plug-in do something else the second time? Over the whole start (1 dB), and second by second (2 dB: a plug-in that woke
+        // a second into the piece moves the whole start's level very little). What came out is compared, and what it changed - that only
+        // when the change is itself a hundredth of what came out (-20 dB): the difference between in and out can be a small quantity
+        // that a few samples left in a delay move by more than a dB, and nothing is heard of it (seen in the tests: a send's plug-in that
+        // delays by 20 ms, -27.7 dB the first time and -29.0 dB the second, under an output of -9 dB).
+        auto differs = [&] (const RenderSums& a, const RenderSums& b) -> int
         {
-            const auto finalFile = uniqueFile (fileName (it, outNames[(size_t) o], several));
-            const auto tmpFile = settings.folder.getNonexistentChildFile ("bounce-working", ".wav", false);
-            finals.push_back (finalFile); tmps.push_back (tmpFile);
-            auto w = makeWriter (settings.normalise ? tmpFile : finalFile, (settings.normalise || settings.floatFiles) ? 32 : 24, outFormats[(size_t) o]);
-            if (w == nullptr) { writers.clear(); cleanUp(); res.error = "Cannot write " + finalFile.getFullPathName(); return res; }
-            toClean.add (settings.normalise ? tmpFile : finalFile);
-            writers.push_back (std::move (w));
-            douts.push_back (std::make_unique<DitherOut> (*writers.back(), true, 0x2545F491u + (juce::uint32) o * 7919u));
-        }
-
-        // delay compensation: plug-ins that hold the sound back make everything come out late by the same amount; render that much extra and throw the start away
-        const juce::int64 skip = engine->offlineLatency();
-        const juce::int64 renderTotal = total + skip;
-        for (juce::int64 done = 0; done < renderTotal;)
+            auto one = [] (double oa, double ob, double da, double db, double n, double tolDb)
+            {
+                const double floorSq = 1.0e-9 * 2.0 * juce::jmax (1.0, n), tol = std::pow (10.0, tolDb / 10.0);
+                const double oHi = juce::jmax (oa, ob), oLo = juce::jmin (oa, ob), dHi = juce::jmax (da, db), dLo = juce::jmin (da, db);
+                if (oHi > floorSq && oHi > tol * oLo) return true;
+                return dHi > floorSq && dHi > tol * dLo && dHi - dLo > 0.01 * oHi;
+            };
+            const juce::int64 sliceLen = counted.empty() ? 1 : counted.front().slot->countSliceLength();
+            const int used = (int) juce::jmin ((juce::int64) RenderSums::kSlices, a.samples / sliceLen + 1);
+            for (int i = 0; i < used; ++i)
+                if (one (a.outSl[i], b.outSl[i], a.diffSl[i], b.diffSl[i], (double) sliceLen, 2.0)) return i + 1;      // (the second it first shows in, from 1)
+            return one (a.outSq, b.outSq, a.diffSq, b.diffSq, (double) a.samples, 1.0) ? 0 : -1;                       // (0: only over the whole start; -1: the same)
+        };
+        auto describe = [&] (const RenderSums& c)
         {
-            if (cancel != nullptr && cancel->load()) { writers.clear(); cleanUp(); res.cancelled = true; return res; }
-            const int n = (int) juce::jmin ((juce::int64) kBlock, renderTotal - done);
+            auto dB = [] (double v) { return v <= -119.0 ? juce::String ("silence") : juce::String (v, 1) + " dB"; };
+            auto pk = [] (float g) { return g <= 1.0e-6f ? juce::String ("silence") : juce::String (juce::Decibels::gainToDecibels (g), 1) + " dB"; };
+            auto at = [sr] (juce::int64 n) { return n < 0 ? juce::String ("never") : juce::String ((double) n / sr, 2) + " s"; };
+            juce::String t;
+            t << "sound in from " << at (c.firstIn) << " (level " << dB (level (c.inSq, c.samples)) << ", peak " << pk (c.peakIn) << "); out from " << at (c.firstOut)
+              << " (level " << dB (level (c.outSq, c.samples)) << ", peak " << pk (c.peakOut) << "); what it changed: " << dB (level (c.diffSq, c.samples));
+            if (c.peakIn > 1.0e-4f && c.peakOut < 1.0e-5f) t << "  - SOUND WENT IN AND NONE CAME OUT";
+            else if (c.peakIn > 1.0e-4f && level (c.diffSq, c.samples) < level (c.inSq, c.samples) - 80.0) t << "  - it let the sound through unchanged";
+            else if (c.peakIn <= 1.0e-4f) t << "  - no sound reached it";
+            return t;
+        };
+        // one block of the piece into the mixer: what is read from the files (the padding before and after the piece is silence going in, so
+        // plug-ins settle and tails ring out), the automation, the mixer. False: a file could not be read (readProblem says which).
+        auto feed = [&] (juce::int64 done, int n) -> bool
+        {
             PlaybackSession::renderSegments (readers, segs, first + done, n, trackBufs, scratch, &opener);
-            if (readProblem.isNotEmpty()) { writers.clear(); cleanUp(); res.error = readProblem; return res; }
+            if (readProblem.isNotEmpty()) return false;
             PlaybackSession::releaseReadersBefore (readers, segs, first + done + n);
-            // the padding is silence going in (so plug-ins settle and tails ring out); only the piece itself is fed in
             const auto pos0 = first + done;
             if (pos0 < it.start || pos0 + n > it.end)
                 for (auto& tb : trackBufs)
@@ -234,17 +310,131 @@ BounceResult Bouncer::render (std::atomic<float>* progress, const std::atomic<bo
                             for (int c = 0; c < tb.getNumChannels(); ++c) tb.setSample (c, i, 0.0f);
             if (autoPlan != nullptr) autoPlan->apply (first + done);
             engine->renderOffline (trackBufs, n, captures);
-            const int from = (int) juce::jlimit ((juce::int64) 0, (juce::int64) n, skip - done);          // the first 'skip' samples of the render are the lead-in of the delay
-            if (from < n)
-                for (int o = 0; o < numOut; ++o)
+            return true;
+        };
+        std::vector<juce::File> finals, tmps;
+        std::vector<std::unique_ptr<juce::AudioFormatWriter>> writers;
+        std::vector<std::unique_ptr<DitherOut>> douts;            // 24-bit files get TPDF dither; 32-bit ones are written as they are
+        std::vector<float> peaks ((size_t) numOut, 0.0f);
+        auto dropFiles = [&] { douts.clear(); writers.clear(); cleanUp(); toClean.clear(); };
+        // the start of the piece through the mixer again, nothing written. 0: done, 1: cancelled, 2: a file could not be read
+        auto startAgain = [&] (juce::int64 len) -> int
+        {
+            if (! openReaders (segs)) return 2;
+            for (auto& c : counted) c.slot->countRestart();
+            for (juce::int64 d = 0; d < len;)
+            {
+                if (cancel != nullptr && cancel->load()) return 1;
+                const int n = (int) juce::jmin ((juce::int64) kBlock, len - d);
+                if (! feed (d, n)) { res.error = readProblem; return 2; }
+                d += n;
+            }
+            return 0;
+        };
+        // delay compensation: plug-ins that hold the sound back make everything come out late by the same amount; render that much extra and throw the start away
+        const juce::int64 skip = engine->offlineLatency();
+        const juce::int64 renderTotal = total + skip;
+        const juce::int64 checkLen = (juce::int64) (10.0 * sr);          // how much of the piece is "its start": ten seconds from the first sound into a plug-in
+        bool waitedOnce = false, renderedAgain = false;
+        for (bool firstGo = true;; firstGo = false)
+        {
+            if (! firstGo && ! openReaders (segs)) return res;
+            finals.clear(); tmps.clear(); std::fill (peaks.begin(), peaks.end(), 0.0f);
+            for (int o = 0; o < numOut; ++o)
+            {
+                const auto finalFile = uniqueFile (fileName (it, outNames[(size_t) o], several));
+                const auto tmpFile = settings.folder.getNonexistentChildFile ("bounce-working", ".wav", false);
+                finals.push_back (finalFile); tmps.push_back (tmpFile);
+                auto w = makeWriter (settings.normalise ? tmpFile : finalFile, (settings.normalise || settings.floatFiles) ? 32 : 24, outFormats[(size_t) o]);
+                if (w == nullptr) { dropFiles(); res.error = "Cannot write " + finalFile.getFullPathName(); return res; }
+                toClean.add (settings.normalise ? tmpFile : finalFile);
+                writers.push_back (std::move (w));
+                douts.push_back (std::make_unique<DitherOut> (*writers.back(), true, 0x2545F491u + (juce::uint32) o * 7919u));
+            }
+            for (auto& c : counted) c.slot->countRestart();
+            juce::int64 done = 0, firstSound = -1, markedAt = -1;
+            juce::StringArray sleepers;
+            while (done < renderTotal)
+            {
+                if (cancel != nullptr && cancel->load()) { dropFiles(); res.cancelled = true; return res; }
+                const int n = (int) juce::jmin ((juce::int64) kBlock, renderTotal - done);
+                if (! feed (done, n)) { dropFiles(); res.error = readProblem; return res; }
+                const int from = (int) juce::jlimit ((juce::int64) 0, (juce::int64) n, skip - done);          // the first 'skip' samples of the render are the lead-in of the delay
+                if (from < n)
+                    for (int o = 0; o < numOut; ++o)
+                    {
+                        auto& cap = captures[(size_t) o];
+                        for (int c = 0; c < cap.getNumChannels(); ++c) { const auto mm = cap.findMinMax (c, from, n - from); peaks[(size_t) o] = juce::jmax (peaks[(size_t) o], std::abs (mm.getStart()), std::abs (mm.getEnd())); }
+                        if (! douts[(size_t) o]->write (cap, from, n - from))          // (3.1.3: a refused write - the drive is full, or gone - stops the bounce and says so)
+                        { const auto nm = (settings.normalise ? tmps : finals)[(size_t) o].getFileName(); dropFiles(); res.error = "Could not write " + nm + ": the drive did not take it (is it full?)"; return res; }
+                    }
+                done += n; doneAll += n;
+                if (progress != nullptr) progress->store ((float) juce::jmin (1.0, doneAll / totalAll));
+                if (markedAt < 0 && ! counted.empty())
                 {
-                    auto& cap = captures[(size_t) o];
-                    for (int c = 0; c < cap.getNumChannels(); ++c) { const auto mm = cap.findMinMax (c, from, n - from); peaks[(size_t) o] = juce::jmax (peaks[(size_t) o], std::abs (mm.getStart()), std::abs (mm.getEnd())); }
-                    if (! douts[(size_t) o]->write (cap, from, n - from))          // (3.1.3: a refused write - the drive is full, or gone - stops the bounce and says so)
-                    { writers.clear(); cleanUp(); res.error = "Could not write " + (settings.normalise ? tmps : finals)[(size_t) o].getFileName() + ": the drive did not take it (is it full?)"; return res; }
+                    if (firstSound < 0) for (auto& c : counted) if (c.slot->renderSums().firstIn >= 0) { firstSound = done; break; }
+                    if ((firstSound >= 0 && done >= firstSound + checkLen) || done >= 6 * checkLen || done >= renderTotal)
+                    {
+                        markedAt = done;                                   // "the start" ends here: what each plug-in did up to now is kept
+                        for (auto& c : counted) c.slot->countMarkStart();
+                        if (! waitedOnce) for (auto& c : counted) if (asleep (c.slot->renderSums())) sleepers.add (c.name);
+                        if (! sleepers.isEmpty()) break;
+                    }
                 }
-            done += n; doneAll += n;
-            if (progress != nullptr) progress->store ((float) juce::jmin (1.0, doneAll / totalAll));
+            }
+            if (counted.empty()) break;
+            if (! sleepers.isEmpty())
+            {   // a plug-in was given sound and gave none: wait for it, then begin the piece again
+                waitedOnce = true;
+                dropFiles(); doneAll -= (double) done;
+                juce::Logger::writeToLog ("Render: " + sleepers.joinIntoString (", ") + (sleepers.size() == 1 ? " was" : " were") + " given sound and gave none over the start of \"" + it.name + "\": waiting for " + (sleepers.size() == 1 ? "it" : "them") + " to be ready");
+                const auto t0 = juce::Time::getMillisecondCounter();
+                bool still = true;
+                while (still && juce::Time::getMillisecondCounter() - t0 < 15000u)
+                {
+                    juce::Thread::sleep (250);
+                    if (! ringOut()) { res.cancelled = true; return res; }
+                    if (const int r = startAgain (markedAt); r != 0) { res.cancelled = r == 1; return res; }
+                    still = false;
+                    for (auto& c : counted) if (asleep (c.slot->renderSums())) still = true;
+                }
+                if (! ringOut()) { res.cancelled = true; return res; }
+                const auto waited = juce::String ((double) (juce::Time::getMillisecondCounter() - t0) / 1000.0, 1) + " s";
+                res.notes.add (still ? sleepers.joinIntoString (", ") + " still gave no sound after " + waited + ": \"" + it.name + "\" was rendered as it is"
+                                     : "Waited " + waited + " for " + sleepers.joinIntoString (", ") + " to be ready before rendering \"" + it.name + "\"");
+                juce::Logger::writeToLog ("Render: " + res.notes[res.notes.size() - 1]);
+                continue;
+            }
+            for (auto& c : counted) juce::Logger::writeToLog ("Render: \"" + it.name + "\", " + c.name + ": " + describe (c.slot->renderSums()));
+            // the check: the mixer rings out, and the start goes through it once more
+            const auto atFirst = [&] { std::vector<RenderSums> v; for (auto& c : counted) v.push_back (c.slot->renderStart()); return v; }();
+            if (! ringOut()) { dropFiles(); res.cancelled = true; return res; }
+            if (const int r = startAgain (markedAt); r != 0) { dropFiles(); res.cancelled = r == 1; return res; }
+            juce::StringArray changed;
+            for (size_t i = 0; i < counted.size(); ++i)
+            {
+                const auto again = counted[i].slot->renderSums();
+                if (const int where = differs (atFirst[i], again); where >= 0)
+                    changed.add (counted[i].name + " (it gave " + juce::String (level (atFirst[i].outSq, atFirst[i].samples), 1) + " dB and changed " + juce::String (level (atFirst[i].diffSq, atFirst[i].samples), 1)
+                                 + " dB at first; " + juce::String (level (again.outSq, again.samples), 1) + " dB and " + juce::String (level (again.diffSq, again.samples), 1) + " dB when the start was run again"
+                                 + (where > 0 ? "; different from second " + juce::String (where) + " of the piece" : juce::String()) + ")");
+            }
+            if (changed.isEmpty())
+            {
+                juce::Logger::writeToLog ("Render: \"" + it.name + "\": the start run again came out the same from " + juce::String ((int) counted.size()) + (counted.size() == 1 ? " plug-in" : " plug-ins") + " (" + juce::String ((double) markedAt / sr, 1) + " s): they were ready");
+                break;
+            }
+            if (renderedAgain)
+            {
+                res.notes.add ("\"" + it.name + "\": the start still did not come out the same twice from " + changed.joinIntoString ("; ") + " - kept as rendered the second time");
+                juce::Logger::writeToLog ("Render: " + res.notes[res.notes.size() - 1]);
+                break;
+            }
+            renderedAgain = true;
+            res.notes.add ("\"" + it.name + "\" was rendered again: not ready when the render began - " + changed.joinIntoString ("; "));
+            juce::Logger::writeToLog ("Render: " + res.notes[res.notes.size() - 1]);
+            dropFiles(); doneAll -= (double) done;
+            if (! ringOut()) { res.cancelled = true; return res; }
         }
         writers.clear();
         for (int o = 0; o < numOut; ++o)                              // each file read back: it holds every sample that was written (3.1.3)
