@@ -1520,6 +1520,44 @@ int main()
                     CHECK (std::abs (startPeak (juce::File (r.files[0])) - dry * 1.5f) < 2e-3f);                           // (dry alone - 0.354 - without the wait)
                 }
             }
+            // 3.83.0, "Give plug-ins time to prepare": a plug-in that lets the sound through unchanged for the first 0.7 s after it is made
+            {
+                struct LateByTime : InsertProcessor { juce::uint32 made = juce::Time::getMillisecondCounter(); void prepare (double, int, int) override {}
+                                                      void process (juce::AudioBuffer<float>& b) override { if (juce::Time::getMillisecondCounter() - made >= 700u) b.applyGain (0.5f); }
+                                                      juce::String getName() const override { return "LateByTime"; } juce::String getDescription() const override { return "latebytime"; } };
+                const auto factory2 = p.insertFactory;
+                p.insertFactory = [factory2] (const juce::String& desc, const juce::String& st) -> std::unique_ptr<InsertProcessor>
+                { if (desc == "latebytime") return std::make_unique<LateByTime>(); return factory2 (desc, st); };
+                mixA.busFor (rev)->slots[0].set (std::make_unique<LateByTime>(), 48000.0, 512, 2);
+                {   // not ticked: this piece is a second long and is rendered, and its start checked, long before the 0.7 s are over - both goes
+                    // of the start agree (unchanged both times), so the check has nothing to see. This is the case the tick box is for
+                    Bouncer b (p, bs); auto r = b.render();
+                    CHECK (r.error.isEmpty() && r.files.size() == 1 && r.notes.isEmpty());
+                    if (r.files.size() == 1) CHECK (std::abs (startPeak (juce::File (r.files[0])) - dry * 2.0f) < 2e-3f);
+                }
+                p.mastering.prepareOn = true; p.mastering.prepareSeconds = 1;
+                {   // ticked, one second: the plug-in has been running that long before anything is rendered through it - right the first time
+                    const auto t0 = juce::Time::getMillisecondCounter();
+                    Bouncer b (p, bs); auto r = b.render();
+                    CHECK (r.error.isEmpty() && r.files.size() == 1 && r.notes.isEmpty() && juce::Time::getMillisecondCounter() - t0 >= 1000u);
+                    if (r.files.size() == 1)
+                    {
+                        CHECK (std::abs (readPeak (juce::File (r.files[0]), ch, len, bits, rate) - dry * 1.5f) < 2e-3f && len == 48000);
+                        CHECK (std::abs (startPeak (juce::File (r.files[0])) - dry * 1.5f) < 2e-3f);
+                    }
+                }
+                mixA.busFor (rev)->slots[0].clear (48000.0, 512);
+                {   // no plug-ins: nothing to wait for
+                    const auto t0 = juce::Time::getMillisecondCounter();
+                    Bouncer b (p, bs); auto r = b.render();
+                    CHECK (r.error.isEmpty() && r.files.size() == 1 && juce::Time::getMillisecondCounter() - t0 < 900u);
+                }
+                p.mastering.prepareOn = false; p.mastering.prepareSeconds = 5;
+                // saved only when set: a project that never ticked it is written as before
+                MasteringDef d0; CHECK (! d0.toVar().hasProperty ("prepare") && ! d0.toVar().hasProperty ("prepareSeconds") && ! d0.prepareOn && d0.prepareSeconds == 5);
+                d0.prepareOn = true; d0.prepareSeconds = 15;
+                MasteringDef d1; d1.fromVar (d0.toVar()); CHECK (d1.prepareOn && d1.prepareSeconds == 15);
+            }
             // as it was
             mixA.busFor (rev)->slots[0].clear (48000.0, 512);
             p.insertFactory = factoryWas;

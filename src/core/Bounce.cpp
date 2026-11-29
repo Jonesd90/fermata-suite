@@ -72,6 +72,8 @@ Bouncer::Bouncer (const Project& live, const BounceSettings& s) : settings (s)
         for (auto& st : m->stripPool) { all (st->slots, kChanSlots); for (auto& sd : st->sends.pool) all (sd->slots, kSendSlots); all (st->outSend.slots, kSendSlots); }     // (3.40.0: the post-fader slot too)
         for (auto& bs : m->busPool)   { all (bs->slots, kChanSlots); for (auto& sd : bs->sends.pool) all (sd->slots, kSendSlots); all (bs->outSend.slots, kSendSlots); }
     }
+    prepareMs = live.mastering.prepareOn ? 1000 * juce::jlimit (0, 60, live.mastering.prepareSeconds) : 0;
+    startedMs = juce::Time::getMillisecondCounter();
     // 3.81.1: is each plug-in of the copy set as the one in the mix? Its settings (the ones automation can move) are read from both and the log
     // says what it found: a copy that did not take the saved state shows here before a note is rendered.
     for (auto& mid : mixersUsed)
@@ -228,7 +230,8 @@ BounceResult Bouncer::render (std::atomic<float>* progress, const std::atomic<bo
             }
             return true;
         };
-        if (std::find (mixersRendered.begin(), mixersRendered.end(), renderedMixer) == mixersRendered.end()) mixersRendered.push_back (renderedMixer);
+        const bool firstUse = std::find (mixersRendered.begin(), mixersRendered.end(), renderedMixer) == mixersRendered.end();
+        if (firstUse) mixersRendered.push_back (renderedMixer);
         else if (! ringOut()) { res.cancelled = true; return res; }
         bool replan = autoPlan != nullptr && autoPlan->end();               // (the previous piece's automation lets go)
         autoPlan = planForEdit (it.automationEdit.isNull() ? settings.automationEdit : it.automationEdit, renderedMixer);
@@ -335,6 +338,31 @@ BounceResult Bouncer::render (std::atomic<float>* progress, const std::atomic<bo
         const juce::int64 skip = engine->offlineLatency();
         const juce::int64 renderTotal = total + skip;
         const juce::int64 checkLen = (juce::int64) (10.0 * sr);          // how much of the piece is "its start": ten seconds from the first sound into a plug-in
+        // 3.83.0, "Give plug-ins time to prepare" (the Mastering window's tick box): nothing is rendered through a mixer's plug-ins until they
+        // have been running for the time chosen, counted from when the copy's plug-ins were started (so of several pieces only the first
+        // waits). Meanwhile the opening of the piece goes through them again and again and is thrown away: a plug-in that loads as time
+        // passes gets the time, and one that only gets going once it is given sound gets the sound. The mixer is rung out after each go, so
+        // the render starts from silence. The check below stays: if the time was too short, the piece is still rendered again.
+        if (firstUse && ! counted.empty() && prepareMs > 0)
+        {
+            const juce::int64 len = juce::jmin (renderTotal, checkLen);
+            int goes = 0;
+            while ((int) (juce::Time::getMillisecondCounter() - startedMs) < prepareMs)
+            {
+                const auto t0 = juce::Time::getMillisecondCounter();
+                if (const int r = startAgain (len); r != 0) { res.cancelled = r == 1; return res; }
+                if (! ringOut()) { res.cancelled = true; return res; }
+                ++goes;
+                const int left = prepareMs - (int) (juce::Time::getMillisecondCounter() - startedMs);
+                if (left > 0 && juce::Time::getMillisecondCounter() - t0 < 100u) juce::Thread::sleep (juce::jmin (100, left));      // (a very short piece: do not spin)
+            }
+            if (goes > 0)
+            {
+                juce::Logger::writeToLog ("Render: gave the plug-ins " + juce::String (prepareMs / 1000) + " s to prepare before \"" + it.name + "\" (its opening went through them "
+                                          + juce::String (goes) + (goes == 1 ? " time" : " times") + ", not kept)");
+                if (! openReaders (segs)) return res;
+            }
+        }
         bool waitedOnce = false, renderedAgain = false;
         for (bool firstGo = true;; firstGo = false)
         {
@@ -411,6 +439,24 @@ BounceResult Bouncer::render (std::atomic<float>* progress, const std::atomic<bo
             if (! ringOut()) { dropFiles(); res.cancelled = true; return res; }
             if (const int r = startAgain (markedAt); r != 0) { dropFiles(); res.cancelled = r == 1; return res; }
             juce::StringArray changed;
+            // 3.83.0 (asked on 29 November 2026 whether the first three seconds were still a little dry): the opening second by second in the
+            // log - what went into each plug-in, what came out of it in the render, and what came out when the opening was run again
+            {
+                auto row = [&] (const double* sl, juce::int64 samples)
+                {
+                    const juce::int64 sliceLen = counted.front().slot->countSliceLength();
+                    const int n = (int) juce::jmin ((juce::int64) 10, (samples + sliceLen - 1) / sliceLen);
+                    juce::StringArray a;
+                    for (int k = 0; k < n; ++k) { const double v = level (sl[k], sliceLen); a.add (v <= -119.0 ? juce::String ("--") : juce::String (v, 1)); }
+                    return a.joinIntoString ("  ");
+                };
+                for (size_t i = 0; i < counted.size(); ++i)
+                {
+                    const auto again = counted[i].slot->renderSums();
+                    juce::Logger::writeToLog ("Render: \"" + it.name + "\", " + counted[i].name + ", the opening second by second (dB): in " + row (atFirst[i].inSl, atFirst[i].samples)
+                                              + " | out in the render " + row (atFirst[i].outSl, atFirst[i].samples) + " | out when run again " + row (again.outSl, again.samples));
+                }
+            }
             for (size_t i = 0; i < counted.size(); ++i)
             {
                 const auto again = counted[i].slot->renderSums();

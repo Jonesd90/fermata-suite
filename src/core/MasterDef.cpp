@@ -50,6 +50,8 @@ var MasteringDef::toVar() const
 {
     var root = newObj();
     put (root, "mixer", idStr (mixerId)); put (root, "source", idStr (sourceId)); put (root, "tail", tailSeconds); put (root, "view", view);
+    if (prepareOn) put (root, "prepare", true);                                                                                   // (3.83.0; absent = off, and 5 s)
+    if (prepareSeconds != 5) put (root, "prepareSeconds", prepareSeconds);
     if (! stemIds.empty()) { juce::Array<var> st; for (auto& id : stemIds) st.add (id.toString()); put (root, "stems", st); }      // (3.26.0; absent = none)
     {
         var s = newObj();
@@ -108,6 +110,8 @@ void MasteringDef::fromVar (const var& root)
     *this = MasteringDef();
     if (! root.isObject()) return;
     mixerId = idOf (root["mixer"]); sourceId = idOf (root["source"]); tailSeconds = juce::jlimit (0.0, 30.0, (double) root["tail"]); view = juce::jlimit (0, 3, (int) root["view"]);
+    prepareOn = (bool) root["prepare"];
+    prepareSeconds = root.hasProperty ("prepareSeconds") ? juce::jlimit (1, 60, (int) root["prepareSeconds"]) : 5;
     if (auto* st = root["stems"].getArray())
         for (auto& v : *st) if (const auto id = idOf (v); ! id.isNull() && std::find (stemIds.begin(), stemIds.end(), id) == stemIds.end()) stemIds.push_back (id);
     const auto s = root["vm"];

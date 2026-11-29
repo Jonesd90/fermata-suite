@@ -84,6 +84,7 @@ struct RenderSums
     double inSq = 0.0, outSq = 0.0, diffSq = 0.0;             // the energy that went in, that came out, and of the difference between the two
     static constexpr int kSlices = 80;                        // the last two second by second (a block belongs to the second it starts in; all past the 80th in the last)
     double outSl[kSlices] = {}, diffSl[kSlices] = {};
+    double inSl[kSlices] = {};                                // (3.83.0: and what went in, for the log's second-by-second lines)
 };
 
 /** One insert slot. The audio thread only ever try-locks, so loading a plugin can never block audio. The message thread's own locks give up after
@@ -263,6 +264,7 @@ private:
     {
         auto& c = *count;
         const int nc = juce::jmin (2, b.getNumChannels()), n = juce::jmin (b.getNumSamples(), c.in.getNumSamples());
+        double i2 = 0.0;
         for (int ch = 0; ch < nc; ++ch)
         {
             c.in.copyFrom (ch, 0, b, ch, 0, n);
@@ -272,9 +274,11 @@ private:
                 const float a = std::abs (x[i]);
                 if (a > c.now.peakIn) c.now.peakIn = a;
                 if (a > 1.0e-4f && c.now.firstIn < 0) c.now.firstIn = c.now.samples + i;
-                c.now.inSq += (double) x[i] * x[i];
+                i2 += (double) x[i] * x[i];
             }
         }
+        c.now.inSq += i2;
+        c.now.inSl[(int) juce::jmin ((juce::int64) RenderSums::kSlices - 1, c.now.samples / c.sliceLen)] += i2;
     }
     void countOut (const juce::AudioBuffer<float>& b) noexcept
     {

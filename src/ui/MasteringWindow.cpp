@@ -591,6 +591,15 @@ MasteringComponent::MasteringComponent (AppContext& a)
     tailBox.setTooltip ("Silence added after the last audio, run through the mixer so reverb tails and effects can ring out.");
     for (int s = 0; s <= 10; ++s) tailBox.addItem (juce::String (s) + " s", s + 1);
     tailBox.onChange = [this] { if (updating) return; def().tailSeconds = tailBox.getSelectedId() - 1; touched(); refreshDdp(); scheduleRecheck(); };
+    // 3.83.0 (asked for on 29 November 2026): time for the plug-ins of a render's copy before anything is rendered through them
+    addAndMakeVisible (prepareToggle); addAndMakeVisible (prepareBox);
+    const juce::String prepareTip = "A render goes through a copy of the mixer with freshly started plug-ins, and some (a reverb loading its rooms) are not themselves for a moment. "
+                                    "Ticked: every render of this project waits until its plug-ins have been running this long, playing them the opening of the piece meanwhile. "
+                                    "Either way each render is checked afterwards, and rendered again if a plug-in was not ready.";
+    prepareToggle.setTooltip (prepareTip); prepareBox.setTooltip (prepareTip);
+    for (int s = 5; s <= 20; s += 5) prepareBox.addItem (juce::String (s) + " s", s);
+    prepareToggle.onClick = [this] { if (updating) return; def().prepareOn = prepareToggle.getToggleState(); prepareBox.setEnabled (def().prepareOn && prepareToggle.isEnabled()); touched(); };
+    prepareBox.onChange = [this] { if (updating) return; def().prepareSeconds = prepareBox.getSelectedId(); touched(); };
     mixerBox.onChange = [this] { if (updating) return; const int i = mixerBox.getSelectedId() - 1; if (juce::isPositiveAndBelow (i, (int) mixerIds.size())) { def().mixerId = mixerIds[(size_t) i]; touched(); scheduleRecheck(); } };
     sourceBox.onChange = [this] { if (updating) return; const int i = sourceBox.getSelectedId() - 1; if (juce::isPositiveAndBelow (i, (int) sourceIds.size())) { def().sourceId = sourceIds[(size_t) i]; touched(); scheduleRecheck(); refreshStemsButton(); } };
 
@@ -1056,6 +1065,9 @@ void MasteringComponent::refreshSource()
     for (auto& t : p.tracks) { sourceBox.addItem (t.name + "  (track)", ++k); sourceIds.push_back (t.id); if (t.id == def().sourceId) ssel = k; }
     sourceBox.setSelectedId (ssel > 0 ? ssel : firstExt, juce::dontSendNotification);
     tailBox.setSelectedId (juce::jlimit (0, 10, (int) std::lround (def().tailSeconds)) + 1, juce::dontSendNotification);
+    prepareToggle.setToggleState (def().prepareOn, juce::dontSendNotification);
+    prepareBox.setSelectedId (juce::jlimit (1, 4, (def().prepareSeconds + 2) / 5) * 5, juce::dontSendNotification);
+    prepareBox.setEnabled (def().prepareOn && prepareToggle.isEnabled());
     updating = false;
     refreshStemsButton();
 }
@@ -1448,9 +1460,10 @@ void LevelBox::resized()
 void MasteringComponent::setBusy (bool busy)
 {
     for (juce::Component* c : std::initializer_list<juce::Component*> { &formatBox, &rateBox, &bitsBox, &ditherBox, &qualityBox, &levelBox, &formLevelBox, &numberToggle, &formSingleBox, &formAudioBox, &formRateBox, &formBitsBox, &formFolderEditor, &formChoose, &alsoCaption, &alsoToggle[0], &alsoToggle[1], &alsoToggle[2], &alsoToggle[3], &alsoToggle[4],
-                                                                         &folderEditor, &chooseButton, &stemsButton, &mixerBox, &sourceBox, &tailBox, &vmAll, &vmNone, &vmUp, &vmDown, &autoPq, &allGapsBox, &ddpChoose,
+                                                                         &folderEditor, &chooseButton, &stemsButton, &mixerBox, &sourceBox, &tailBox, &prepareToggle, &vmAll, &vmNone, &vmUp, &vmDown, &autoPq, &allGapsBox, &ddpChoose,
                                                                          &ddpFolderEditor, &zipToggle, &cueToggle, &ddpNorm, &ddpTogether, &ddpPeakEditor, &ddpUp, &ddpDown, &gapEditor, &ddpCheck })
         c->setEnabled (! busy);
+    prepareBox.setEnabled (! busy && def().prepareOn);
     for (juce::Component* c : std::initializer_list<juce::Component*> { &atmosBusesButton, &atmosLfeToggle, &atmosLfeSlider, &atmosDitherToggle, &atmosFolderEditor, &atmosChoose }) c->setEnabled (! busy);
     atmosExport.setButtonText (busy && atmosJob != nullptr ? "Cancel" : "Export Atmos files");
     atmosExport.setEnabled (! busy || atmosJob != nullptr);
@@ -1836,7 +1849,12 @@ void MasteringComponent::resized()
         vmTab.setBounds (bar.removeFromLeft (150).withSizeKeepingCentre (146, grid::btnH + 4));
         ddpTab.setBounds (bar.removeFromLeft (110).withSizeKeepingCentre (106, grid::btnH + 4));
         atmosTab.setBounds (bar.removeFromLeft (110).withSizeKeepingCentre (106, grid::btnH + 4));
-        (void) bar;                                                                // (the top bar holds only the tabs, so the pin and moon buttons have the corner to themselves)
+        // 3.83.0: "Give plug-ins time to prepare" beside the tabs - it is for every page's renders, and the row below has no room on the DDP
+        // page (there it made the window scroll across at 1360 wide). The corner stays the pin and moon buttons' own: this ends 400 px short of it.
+        bar.removeFromLeft (26);
+        prepareToggle.setBounds (bar.removeFromLeft (208).withSizeKeepingCentre (208, grid::btnH)); bar.removeFromLeft (4);
+        prepareBox.setBounds (bar.removeFromLeft (66).withSizeKeepingCentre (66, grid::btnH));
+        (void) bar;                                                                // (the top bar holds the tabs and that, so the pin and moon buttons have the corner to themselves)
     }
     {
         auto strip = all.removeFromTop (34).reduced (8, 3);                        // the row below: what is rendered (from / source / tail), then the renders
@@ -2607,7 +2625,8 @@ bool MasteringComponent::checkRenders (bool force)
     }
     renderProgressValue = 0.0;
     renderStatus.setColour (juce::Label::textColourId, theme::text);
-    renderStatus.setText ("Rendering " + juce::String (batch->toRender()) + " of " + juce::String (batch->total()) + " pieces through their mixers...", juce::dontSendNotification);
+    renderStatus.setText ("Rendering " + juce::String (batch->toRender()) + " of " + juce::String (batch->total()) + " pieces through their mixers..."
+                          + (def().prepareOn ? " (plug-ins get " + juce::String (def().prepareSeconds) + " s to prepare first)" : juce::String()), juce::dontSendNotification);
     renderLight.set (juce::Colour (0xff3b8fe0)); renderNowNeeded = false;
     updateRenderButtons(); refreshVm(); refreshDdp (false);
     juce::Component::SafePointer<MasteringComponent> safe (this);

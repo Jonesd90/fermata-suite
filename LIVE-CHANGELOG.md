@@ -8,6 +8,13 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.26
+Built 29 November 2026 (the conversation for both programs), with fermata 3.83.0. Nothing of fermata:Live's own changed.
+- **Shared:** a project can ask its renders to give plug-ins time before anything is rendered through them (`MasteringDef::prepareOn`
+  / `prepareSeconds`, saved as `"prepare"` / `"prepareSeconds"` in the project's mastering settings only when set; the wait is in
+  `Bouncer::render`). fermata:Live hosts no plug-ins, so its own bounces never wait; it reads and writes the two keys through the
+  shared code and never looks at them.
+
 ## 0.10.25
 Built 29 November 2026 (the conversation for both programs), with fermata 3.82.0. Nothing of fermata:Live's own changed.
 - **Shared:** the mixer of every Edit is also written as a mixer file of its own in the project's Mixer Windows folder, listed in the

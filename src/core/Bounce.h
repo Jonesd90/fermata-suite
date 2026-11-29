@@ -76,6 +76,8 @@ private:
     std::unique_ptr<Project> shadow;
     std::unique_ptr<AudioEngine> engine;
     juce::String prepareError;
+    int prepareMs = 0;                       // 3.83.0: MasteringDef::prepareOn / prepareSeconds of the project as the render was made (0: off)
+    juce::uint32 startedMs = 0;              // when the copy's plug-ins had been started
     static constexpr int kBlock = 512;
 };
 

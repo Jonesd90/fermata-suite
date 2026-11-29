@@ -125,6 +125,8 @@ private:
     juce::TextButton vmTab { "Virtual Master" }, ddpTab { "DDP" }, formTab { "Listening copy" }, atmosTab { "Atmos" };
     juce::Label renderCaption, tailCaption, renderNote;
     juce::ComboBox mixerBox, sourceBox, tailBox;
+    juce::ToggleButton prepareToggle { "Give plug-ins time to prepare" };      // 3.83.0: MasteringDef::prepareOn / prepareSeconds
+    juce::ComboBox prepareBox;
     std::vector<juce::Uuid> mixerIds, sourceIds;
     juce::String lastSignature;
     bool updating = false;

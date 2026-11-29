@@ -114,6 +114,12 @@ struct MasteringDef
     juce::Uuid              mixerId = juce::Uuid::null();     // what is rendered: null = the processing mixer ...
     juce::Uuid              sourceId = juce::Uuid::null();    // ... and its first Ext bus
     double                  tailSeconds = 0.0;                // extra time after the last audio (reverb tails)
+    /** 3.83.0, "Give plug-ins time to prepare" (asked for on 29 November 2026): a render waits until its plug-ins have been running this long
+        before it renders through them (Bouncer::render: the opening of the piece is run through them meanwhile, and not kept). For every
+        render of the project that goes through plug-ins, not only the Mastering window's. Off unless ticked; saved as "prepare" (only when on)
+        and "prepareSeconds" (only when not 5). */
+    bool                    prepareOn = false;
+    int                     prepareSeconds = 5;               // 5, 10, 15 or 20 in the window
     std::vector<juce::Uuid> stemIds;                          // 3.26.0: Int / Ext buses also exported by the Virtual Master, each as its own stereo file per piece (stems)
     int                     view = 0;                         // 0 = Virtual Master, 1 = DDP builder, 2 = Listening copy, 3 = Atmos (3.40.0)
     juce::Uuid              selectedItem = juce::Uuid::null(), selectedClip = juce::Uuid::null();

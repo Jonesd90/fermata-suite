@@ -2620,6 +2620,40 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 3.83.0 - "Give plug-ins time to prepare" (29 November 2026; fermata:Live 0.10.26)
+
+**What the log of 3.82.0 settled** (the user's export of 10:35): `Seventh Heaven Professional on Reverb: sound in from 0.10 s ...; out
+from 3.75 s`, then `was rendered again: not ready when the render began ... different from second 1 of the piece`, then `out from
+0.32 s` and `the start run again came out the same`. Over the whole piece the two renders' reverb levels were -42.6 and -42.5 dB:
+the reverb was missing from the first 3.65 s only. The routing was as it should be (Spots -> Reverb at 0 dB, Reverb -> Main) and the
+copy's 68 settings were as in the mix. So 3.81.1's reading was right, and the plug-in does give silence, not the dry sound, until it
+is ready - but for less than the ten-second start, so it was the check that caught it and not the "given sound and gave none" wait.
+
+**The box.** `MasteringDef::prepareOn` (off) / `prepareSeconds` (5; the window offers 5, 10, 15, 20; read back within 1..60 so a test
+can use 1). The Bouncer's constructor takes them from the live project (`prepareMs`) and notes when the copy's plug-ins had been
+started (`startedMs`). In `render`, the first time a mixer is used and only when it has counted plug-ins: while less than `prepareMs`
+has passed since `startedMs`, `startAgain (the first ten seconds)` then `ringOut()`; then the readers are opened again and the piece
+is rendered as before. Read from the project and not from `BounceSettings`, so every maker of a Bouncer (the master renders, the
+exports' versions, the Bounce window, fermata:Live) has it without being changed. Not part of a render's fingerprint: ticking it
+makes no render out of date.
+
+**Why real sound and not silence while it waits:** it is not known whether this plug-in gets ready as time passes or only once it
+is given sound (its own notes speak of a silence detector that bypasses it). The opening of the piece covers both.
+
+**Where the box is:** beside the tabs. In the row below it made the DDP page 1452 wide (the fit check at 1360). Its width is 208:
+at 198 the fit check found the text 3 px short. The Listening copy page scrolls down on the two smallest screens (14 and 10 lines in
+the fit check's report) exactly as it did before this build - checked by running the check on the window as it was.
+
+**Asked while this was being built:** whether the first three seconds of the fixed export were still a little dry. Not answerable
+from that log. What the check cannot see by its nature: anything the plug-in does the same way every time it starts from silence (a
+slow start that is its own, or one that takes real time and is stretched by a render that runs faster than the music). The log now
+has the opening second by second (`RenderSums::inSl` beside `outSl`; "the opening second by second (dB): in ... | out in the render
+... | out when run again ..."). If the numbers show the reverb coming up over the first seconds while what goes in is steady, the next
+step is to keep the plug-ins from starting cold - not to let the mixer fall fully silent before the piece.
+
+**Still open:** the progress bar stands still while the plug-ins prepare (the Mastering renders' status line says why; the exports'
+does not). The Bounce window has no box of its own; it follows the project's.
+
 ## 3.82.0 - every mixer in a file of its own (29 November 2026; fermata:Live 0.10.25)
 
 **Asked for** after the dry-export report: the project's Mixer Windows folder held one file (the processing mixer) for six mixers,

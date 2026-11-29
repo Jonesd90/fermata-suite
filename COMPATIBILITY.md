@@ -336,3 +336,8 @@ copies it like everything else, which is fine.
     each file back under its name when it holds that mixer (`Project::refreshWindowFileHashes`) and writes it again. A project without the
     files gets them when it is opened (`Project::writeEditMixerFiles`: only those files, never the project file, never when
     `readOnlyLoads` - fermata:Live's Fixer). Also shared: `Project::mixerSheet` (a mixer in words, for the log).
+  - Still contract 3 (fermata 3.83.0, fermata:Live 0.10.26): in the project file's `"mastering"`, `"prepare": true` (only when ticked) and
+    `"prepareSeconds"` (only when not 5): "Give plug-ins time to prepare" (`MasteringDef::prepareOn` / `prepareSeconds`; the shared
+    `Bouncer` waits that long after starting its copy's plug-ins before it renders through them). Missing = off, so a project made
+    before reads as it did; an older program ignores the keys and drops them when it saves. fermata:Live reads and writes them through
+    the shared code and never looks at them.

@@ -6,6 +6,35 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 3.83.0
+Built 29 November 2026 (the conversation for both programs), with Claude Fable. The export of 10:35 that morning (3.82.0) had its
+reverb again, and its log showed why it had been missing: sound reached the reverb 0.10 s into the piece and nothing came out of
+it until 3.75 s; the check found it, and the piece was rendered a second time. Asked for then: "a tickbox option 'Give plugins time
+to prepare', default 5 seconds in 5 seconds increments up to 20 seconds".
+- **Give plug-ins time to prepare** - a tick box and a time (5, 10, 15 or 20 s; 5 unless changed) at the top of the Exports window,
+  beside the tabs. Ticked: no render goes through a mixer's plug-ins until they have been running for that long. While it waits,
+  fermata plays them the opening of the piece over and over and throws the result away - so a plug-in that needs time gets time,
+  and one that only gets going once it is given sound gets sound - and lets the mixer ring out before the real render starts. The
+  time is counted from when the render's plug-ins were started, so when several pieces are rendered only the first one waits.
+  It is for every render of the project that goes through plug-ins (the Exports window's, Bounce out), is saved with the project,
+  and is off until ticked. A render with no plug-ins never waits. The progress bar stands still while it waits (the DDP page's render line says why).
+- **Shared:** the wait itself is in the shared render (`src/core/Bounce.cpp`), the setting in the project's mastering settings
+  (`"prepare"` and `"prepareSeconds"`, written only when set).
+- **The check of 3.81.1 stays, ticked or not**: after each piece its opening is run again, and if a plug-in did something else the
+  piece is rendered again. So a time that is too short costs a second render, not a wrong file. With the box ticked and enough time,
+  the first render is right and nothing is rendered twice.
+- **Shared: the opening second by second in the log.** Asked that morning, after the fixed export: "Is it possible that I am still
+  missing some reverb at the very start? It 'just' sounds a little dry for the first sort of 3 seconds." The log of that export could
+  not say: it shows the reverb's first sound at 0.32 s and that two runs of the opening agreed, but both runs start with the reverb
+  cold, so a reverb that comes up to strength slowly every time it starts would pass. Each render now writes, for each plug-in, the
+  level of what went in and of what came out for each of the first ten seconds - in the render, and when the opening was run again.
+- What the box is really for, beyond saving the second render: a plug-in that takes longer to get ready than a whole short piece
+  takes to render. Both goes of the opening then agree (wrong both times) and the check has nothing to see. A test now has exactly
+  that plug-in: wrong without the box, right with it.
+- Checked here: the shared core's tests with the new ones; both programs built; the Exports window's fit check at four screen sizes
+  (the box first went in the row below the tabs, where it made the DDP page scroll sideways at 1360 wide - moved beside the tabs).
+  Not checked: the box with a real plug-in. The other five checks were not run (last on 3.78.0).
+
 ## 3.82.0
 Built 29 November 2026 (the conversation for both programs), with Claude Fable. Asked for that morning, after finding one file in a
 project's Mixer Windows folder where the project has six mixers: "Could we build in a function to save every mixer as a seperate file
