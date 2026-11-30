@@ -2620,6 +2620,74 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 3.87.0 - Section ReFinement says what it found and what it will do (30 November 2026)
+
+**fermata's own** (`src/reharmoniser/Engine.*`, `ReHarmoniserEditor.*`; nothing shared: fermata:Live is not rebuilt for this).
+`retuneVoices` gives the same samples as before (checked on the extract: the output's hash is unchanged); only its line-following
+moved into `voiceLines`, which the trial below shares.
+
+**The case it was made from.** One sustained G4, 42 tracks at 96 kHz, 3.2 s (5.2 s in the window). Voices found: a flute voice
+at +28.7 c from G4 at A = 440 (flutes, with oboes and clarinets beside them on the same pitch), and the violins at -0.3 c. The
+reference measured from the window (`refPoints` / `refStats`, the four loudest channels - the flute's spot is the loudest) came
+out at 446.4 Hz: +3.7 c and -25.3 c from the note at that A4. Ticks were "more than 6 c off": the violins. The real move of the
+violins by +25 c leaves 21 % of their band's power at the old pitch over all channels - 4 % at the 2nd overtone, 15 / 23 / 28 /
+33 % at the 3rd to 6th: `separateAndMove` fits one wave per voice and overtone in 0.2 s windows, about +-7.5 Hz round the line
+whatever the overtone, so +-33 c at the 1st but only +-5 c at the 6th, and a section +-13 c wide falls outside it higher up.
+The same move of the flute leaves 4 % on its own track (7 % over all channels, where its band also holds the violins' edges).
+
+**`detectVoices (..., describe = true)` fills `VoiceSet::info`** (one `VoiceInfo` per voice; `describeVoices` in Engine.cpp):
+1. `bandPowers` for EVERY channel not hidden in the See mixer (decimated to 24 kHz; the frames the voices were found with, at
+   most sixteen of them): the power within each voice's own band (+-0.45 of the gap to the next voice, 4 to 18 c, as
+   `trackVoices` takes it), overtones 1 to 8, round the voice's line in that frame.
+2. The voice's channel: the greatest `share^3 * sqrt (level)` - `share` = this voice's part of the voices' power on the channel,
+   `level` against the channel where the voice is loudest. Share first, because on a main pair every voice is loud and none
+   stands out; the level only keeps a nearly silent channel from winning by chance. `named`: share >= 0.6 and no other voice has
+   the same channel (always, when there is one voice).
+3. The voice's own tracks: that channel and up to three more where the share is within 0.85 of it and the level within 12 dB
+   (the spots beside its own).
+4. On those: `width` (`voiceWidth`: the middle 80 % of the power round the line, from the 2nd overtone up, the frame's own blur -
+   1.5 / frame length in Hz for a Hann window - taken off; a neighbouring voice hides one side, so the look-out stops half way to
+   it and the open side is mirrored), `wobble` (how far the followed line swings round the slow one), and `left`: the move itself,
+   as a trial - `voiceLines` then `separateAndMove` with only this voice marked to move, on its own tracks at 24 kHz, and
+   `bandPowers` again on what remains. `left` = after / before. It does not depend on which voices are ticked or how far they go:
+   the fit is of all the voices together either way, and what is taken out of one is its fitted wave.
+   A note over 4 s is tried on its middle 4 s (following the voices is the slow part: about 1 s a voice for 2.6 s of note on the
+   two-core rig).
+`VoiceInfo::partly()`: `left >= 0.08`. Single lines measure 0.00 to 0.05 (made-up ones, and the flute: 0.01 to 0.03); the violins
+0.13 to 0.19 depending on the box; made-up sections with every overtone as loud as the first 0.18 to 0.30, with overtones falling
+2 dB each 0.06 to 0.10 - a dull section really does go nearly whole, and reads so. A made-up section often comes out as two or
+three voices on one channel (several peaks in the histogram): then none of them is `named`, and each is `partly`.
+A single line with a vibrato of +-25 c beside another voice measured 0.15: `refineVoice` cannot follow it there (its band is 0.6
+of the gap to the neighbour). True of the move, so said; the words do not claim "section" for it (see the row's words below).
+`describeVoices` cannot fail a search: anything it throws (but Cancelled) leaves the voices undescribed.
+
+**The rules of the panel are in the core** (Engine.h, tested without the window): `VoiceTarget` (a voice, or the written note at
+an A4), `voiceTargetCents`, `voiceCentsFromTarget`, `voiceDefaultTicks` (> 6 c), `voiceOffsets`, `referenceIsWeak` (music round
+the note < max (4 s, the note)), `voiceStartA4` (weak, and a voice is nearer the note at 440 by more than 1 c -> 440),
+`voiceSteer` (a voice about to move is `partly`, another moves whole and is more than 6 c from it -> that wide voice; the
+strongest of several), `fractionWords`. The VoiceSet itself is never re-based: a target is a place on its scale.
+
+**The editor.** `NoteEdit::vtarget` (0 / 1) is now `vto` (a `VoiceTarget`) with `vref` (was the A4 measured, from how much).
+`refMeasured` / `refSpan` / `refNote` are set where the A4 is (measure(), Detect, typing, an edit taken back out). The list is
+rebuilt per search (`rebuildVoiceTargets`): 440; the A4 the voices were found with when it is not 440 (", measured" / ", as
+set"); an A4 typed after the search; each voice. Rows (`VoiceRowC`, 38 px, in a viewport that scrolls when they do not fit):
+name, cents from the target ("target" for the voice the others go to: its tick is off and greyed), strength bar; under it "a
+single line" when `sqrt (width^2 - wobble^2) < 8` else "about N c wide", then ": moves whole" or ": a move leaves ... behind".
+The help text gives way to all this once voices are found (there is not room for both at 800 px). The tags on the picture are
+spread apart in order (two voices 29 c apart are 5 px apart there).
+`checkStep ("voices" | "voices-steer")` is for the fit check only: two made-up voices on the first two tracks
+(`reharmoniser-voices`, `reharmoniser-voices-steer` in FitCheckDriver.h).
+
+**Tests** (`tests/reharmoniser_voices_test.cpp`, made-up players only; `tools/reharmoniser-check.sh <golden folder>`): a single
+line on one spot, twelve drifting players on another, a main pair with both - names, shares, `left` of each, and the real
+`retuneVoices` measured another way (a flat band, overtones 2 to 8, the moved sound 40 c away): 0.245 against the trial's
+0.196. One voice; a hidden channel. The rules, on the case's own numbers.
+
+**Next (not built): a section moved whole.** What the measurements say it needs: (a) the line of a voice followed on its OWN
+track, where no neighbour narrows the band (the +-25 c vibrato case, and the winds here); (b) for a wide voice, more than one
+wave per overtone - or a band that is as wide in cents at every overtone - with the other voices' edges kept out by what the
+spot tracks say is whose; (c) the move ended where the voice ends (here the flute stops at 1.7 s in a box to 2.8 s).
+
 ## 3.86.0 - several tracks deleted at once in the Project Designer (30 November 2026)
 
 `GridEditor` (`src/ui/GridEditor.h`, used only by the designer) gains `setMultipleSelection`, `getSelectedRows`, `onDeleteRows`,

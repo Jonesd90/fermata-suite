@@ -2,6 +2,8 @@
 //   - the timecode detector: finds an LTC-like channel, and does not take singing for it
 //   - measuring a boxed note beside a louder voice: the line is the boxed voice's, and the neighbour is found
 //   - retuning it (30 cents down, away from the voice beside it, so the levels can be told apart): the note lands where it was told to, the old pitch is gone, and the voice beside it keeps its sound
+//   - 3.87.0, Section ReFinement: the voices found on a note are named by the channel each stands out on, a single line is told from a section of players a
+//     little apart by what a trial move leaves behind (and the real move leaves what the trial said), and the rules for what the ticked voices are moved to
 // Build and run with tools/reharmoniser-check.sh (or: g++ -std=c++17 -O2 -pthread tests/reharmoniser_voices_test.cpp src/reharmoniser/Engine.cpp src/reharmoniser/Dsp.cpp).
 #include "../src/reharmoniser/Engine.h"
 #include <cmath>
@@ -360,6 +362,170 @@ int main()
             }
             if (pass == 2) expect ("(with the piano not found, its overtones are moved with the voice)", pianoMoved < -3.0, pianoMoved, "dB");
         }
+    }
+
+    // ------------------------------------------------------------------ 3.87.0, Section ReFinement: what the voices are, and what a move leaves of them
+    {
+        // three channels: a spot on one player (a single line with a little vibrato, 30 cents sharp), a spot on a section (twelve players spread over
+        // +-12 cents, most of them near the middle, each drifting a few cents at a pace of its own as real players do, a bright sound: every overtone
+        // nine tenths of the one below), and a main pair that hears both alike
+        const double fG = 392.0; const size_t n3 = (size_t) (3.4 * kSr); const double b0 = 0.3, b1 = 3.1;
+        auto addPlayer = [&] (Block& b, const double* gains, double cents0, double vibCents, double vibHz, double phase, double level, double tilt, double drift, double driftHz)
+        {
+            double ph = 0.0;
+            for (size_t i = 0; i < n3; ++i)
+            {
+                const double t = (double) i / kSr;
+                const double c = cents0 + vibCents * std::sin (2.0 * kPi * vibHz * t + phase) + drift * std::sin (2.0 * kPi * driftHz * t + 1.7 * phase) + 0.6 * drift * std::sin (2.0 * kPi * 2.3 * driftHz * t + 2.9 * phase);
+                ph += 2.0 * kPi * fG * std::pow (2.0, c / 1200.0) / kSr;
+                double sum = 0, amp = 1.0; for (int h = 1; h <= 10; ++h) { sum += amp * std::sin ((double) h * ph + 0.9 * h * phase); amp *= tilt; }
+                for (size_t ch = 0; ch < b.size(); ++ch) b[ch][i] += (float) (gains[ch] * level * sum);
+            }
+        };
+        Lcg r; r.s = 6u * 7919u;
+        Block b (3, std::vector<float> (n3, 0.0f));
+        const double gLine[3] = { 1.0, 0.12, 0.7 }, gSect[3] = { 0.12, 1.0, 0.7 };
+        addPlayer (b, gLine, 30.0, 6.0, 5.3, 0.4, 0.05, 0.6, 2.0, 0.6);
+        const double spread[12] = { -12.0, -8.0, -5.6, -3.8, -2.2, -0.7, 0.7, 2.2, 3.8, 5.6, 8.0, 12.0 };
+        for (int i = 0; i < 12; ++i)
+        {
+            const double vib = 2.0 + 3.0 * (r.next() + 0.5); const double hz = 4.5 + 2.0 * (r.next() + 0.5); const double ph = 6.0 * r.next(); const double dh = 0.35 + 0.9 * (r.next() + 0.5);
+            addPlayer (b, gSect, spread[i], vib, hz, ph, 0.05 / std::sqrt (12.0), 0.9, 3.0, dh);
+        }
+        for (auto& ch : b) for (auto& v : ch) v += (float) (0.0004 * r.next());
+
+        const VoiceSet plain = detectVoices (spansOf (b), kSr, 0.0, b0, b1, 67, 440.0, {}, {}, false);
+        expect ("voices: without the description there is none", plain.info.empty(), (double) plain.info.size());
+        const VoiceSet vs = detectVoices (spansOf (b), kSr, 0.0, b0, b1, 67, 440.0);
+        const Vec mean = vs.means();
+        expect ("voices: the section and the single line are found (two voices)", mean.size() == 2 && vs.info.size() == 2, (double) mean.size());
+        if (mean.size() == 2 && vs.info.size() == 2)
+        {
+            const size_t sect = mean[0] < mean[1] ? 0 : 1, line = 1 - sect;
+            expect ("voices: the describing changes nothing that was found (the lines are the same)", plain.C == vs.C && plain.strength == vs.strength, 0);
+            expect ("voices: the single line is 30 cents above the note", std::abs (mean[line] - 30.0) < 3.0, mean[line], "c");
+            expect ("voices: the single line stands out on its own spot", vs.info[line].channel == 0 && vs.info[line].named, vs.info[line].channel);
+            expect ("voices: the section stands out on its own spot", vs.info[sect].channel == 1 && vs.info[sect].named, vs.info[sect].channel);
+            expect ("voices: each is most of the sound on its spot", vs.info[line].share > 0.8 && vs.info[sect].share > 0.8, std::min (vs.info[line].share, vs.info[sect].share));
+            expect ("voices: a trial move leaves next to nothing of the single line", vs.info[line].left >= 0.0 && vs.info[line].left < 0.04, vs.info[line].left);
+            expect ("voices: ... and a good part of the section", vs.info[sect].left > 0.12, vs.info[sect].left);
+            expect ("voices: so the section cannot be moved whole, the line can", vs.info[sect].partly() && ! vs.info[line].partly(), 0);
+            expect ("voices: the section is the wider of the two", vs.info[sect].width > vs.info[line].width + 4.0, vs.info[sect].width - vs.info[line].width, "c");
+            expect ("voices: the line's width is its own swing (a vibrato that is followed)", vs.info[line].width * vs.info[line].width - vs.info[line].wobble * vs.info[line].wobble < 64.0, vs.info[line].width, "c");
+
+            // the real move, on every channel: what it leaves at the old pitch on a voice's own spot is what the trial said (the same lines, the same fit)
+            const VoiceInputs trk = voiceInputs (spansOf (b), kSr, vs.fT);
+            auto leftAfter = [&] (size_t j, double cents, size_t spot)
+            {
+                Vec offs (2, 0.0); offs[j] = cents;
+                const Block out = retuneVoices (b, kSr, 0.0, vs.fT, vs.ts, vs.C, offs, vs.t0, vs.t1, trk);
+                const size_t a = (size_t) ((b0 + 0.3) * kSr), e = (size_t) ((b1 - 0.3) * kSr);
+                Vec f (n3, vs.fT * std::pow (2.0, mean[j] / 1200.0));
+                const Block before1 (1, b[spot]), after1 (1, out[spot]);
+                double sb = 0, sa = 0;
+                // (overtones 2 to 8, each through a flat band 12 cents either side of the old line - measured another way than the trial measures it, and
+                // with the moved sound, 40 cents away, well outside the band)
+                for (int h = 2; h <= 8; ++h)
+                {
+                    const size_t m3 = e - a; CVec zb (m3), za (m3); double ph = 0;
+                    for (size_t i = 0; i < m3; ++i) { ph += 2.0 * kPi * f[a + i] / kSr; const cplx w = std::polar (1.0, -(double) h * ph); zb[i] = (double) before1[0][a + i] * w; za[i] = (double) after1[0][a + i] * w; }
+                    const double perCent = h * vs.fT * (std::pow (2.0, 1.0 / 1200.0) - 1.0);
+                    const CVec lb = lowpassFlat (zb, kSr, 12.0 * perCent, 3.0 * perCent), la = lowpassFlat (za, kSr, 12.0 * perCent, 3.0 * perCent);
+                    for (size_t i = 0; i < m3; ++i) { sb += std::norm (lb[i]); sa += std::norm (la[i]); }
+                }
+                return sa / sb;
+            };
+            const double realSect = leftAfter (sect, -40.0, 1), realLine = leftAfter (line, 40.0, 0);
+            std::printf ("  the section: the trial said %.3f is left, the real move leaves %.3f; the single line: %.3f and %.3f\n", vs.info[sect].left, realSect, vs.info[line].left, realLine);
+            expect ("voices: the real move leaves a good part of the section too", realSect > 0.08, realSect);
+            expect ("voices: ... as much as the trial said (within a factor of 1.6)", realSect < 1.6 * vs.info[sect].left && realSect > vs.info[sect].left / 1.6, realSect / vs.info[sect].left, "x");
+            expect ("voices: the real move takes the single line whole", realLine < 0.04, realLine);
+        }
+        // a note with one voice only is still described (and named: there is no other voice to share the channel with)
+        {
+            Block one (2, std::vector<float> (n3, 0.0f)); const double g1[2] = { 0.2, 1.0 };
+            addPlayer (one, g1, -12.0, 8.0, 5.6, 0.3, 0.05, 0.6, 2.0, 0.6);
+            { Lcg r2; for (auto& ch : one) for (auto& v : ch) v += (float) (0.0004 * r2.next()); }
+            const VoiceSet v1 = detectVoices (spansOf (one), kSr, 0.0, b0, b1, 67, 440.0);
+            expect ("one voice: found and described", v1.C.size() == 1 && v1.info.size() == 1, (double) v1.C.size());
+            if (v1.info.size() == 1)
+            {
+                expect ("one voice: on the channel where it is loudest", v1.info[0].channel == 1 && v1.info[0].named, v1.info[0].channel);
+                expect ("one voice: it moves whole", v1.info[0].left >= 0.0 && ! v1.info[0].partly(), v1.info[0].left);
+            }
+            // a channel hidden in the visual mixer is not looked at: the voice is then named by the other one
+            const VoiceSet v2 = detectVoices (spansOf (one), kSr, 0.0, b0, b1, 67, 440.0, { 0.0, -100.0 });
+            expect ("one voice: a hidden channel does not name it", v2.info.size() == 1 && v2.info[0].channel == 0, v2.info.empty() ? -1.0 : v2.info[0].channel);
+        }
+    }
+
+    // ------------------------------------------------------------------ 3.87.0: what the ticked voices are moved to (the rules of the Section ReFinement panel)
+    {
+        // the user's first note in numbers: voices found from a written note counted at a measured A4 of 446.4 Hz (5 seconds of music, mostly that note):
+        // a wide section 25.3 cents under it (at A = 440 it is 0.3 under: where the orchestra really is), a single line 3.7 above (28.7 above at A = 440)
+        VoiceSet vs; vs.a4 = 446.4; vs.midi = 67; vs.fT = 446.4 * std::pow (2.0, (67 - 69) / 12.0); vs.ts = { 0.5, 1.0, 1.5 };
+        vs.C = { Vec (3, -25.3), Vec (3, 3.7) }; vs.strength = { 0.89, 1.0 };
+        VoiceInfo wide; wide.channel = 0; wide.named = true; wide.share = 0.83; wide.width = 22.5; wide.wobble = 6.9; wide.left = 0.18;
+        VoiceInfo thin; thin.channel = 1; thin.named = true; thin.share = 0.94; thin.width = 15.8; thin.wobble = 8.4; thin.left = 0.033;
+        vs.info = { wide, thin };
+        VoiceTarget found; found.a4 = 446.4;
+        VoiceTarget concert; concert.a4 = 440.0;
+        VoiceTarget toWide; toWide.voice = 0;
+        const double shift = 1200.0 * std::log2 (446.4 / 440.0);                     // 25.0: how much higher the written note is at the measured A4
+        expect ("target: the written note at the A4 the voices were found with is where they are counted from", std::abs (voiceTargetCents (vs, found)) < 1e-9, voiceTargetCents (vs, found));
+        expect ("target: the written note at A = 440 is lower by the difference of the two A4s", std::abs (voiceTargetCents (vs, concert) + shift) < 1e-9, voiceTargetCents (vs, concert), "c");
+        expect ("target: a voice is where that voice is", std::abs (voiceTargetCents (vs, toWide) + 25.3) < 1e-9, voiceTargetCents (vs, toWide), "c");
+        {
+            const Vec c = voiceCentsFromTarget (vs, concert);
+            expect ("from A = 440: the section is on the note", std::abs (c[0] - (-25.3 + shift)) < 1e-9 && std::abs (c[0]) < 1.0, c[0], "c");
+            expect ("from A = 440: the single line is 29 cents sharp", std::abs (c[1] - (3.7 + shift)) < 1e-9 && c[1] > 28.0, c[1], "c");
+            const auto t = voiceDefaultTicks (vs, concert);
+            expect ("from A = 440: only the single line is ticked", ! t[0] && t[1], 0);
+            const Vec o = voiceOffsets (vs, concert, t);
+            expect ("from A = 440: it moves down to the note, the section stays", o[0] == 0.0 && std::abs (o[1] + c[1]) < 1e-9, o[1], "c");
+            expect ("from A = 440: nothing wide is moved, so no advice", voiceSteer (vs, concert, t) == -1, voiceSteer (vs, concert, t));
+        }
+        {
+            const auto t = voiceDefaultTicks (vs, found);
+            expect ("from the measured A4: the section is ticked, the line (3.7 c off) is not", t[0] && ! t[1], 0);
+            const Vec o = voiceOffsets (vs, found, t);
+            expect ("from the measured A4: the section would be moved up 25 cents", std::abs (o[0] - 25.3) < 1e-9 && o[1] == 0.0, o[0], "c");
+            expect ("from the measured A4: the advice is to move the line to the section instead", voiceSteer (vs, found, t) == 0, voiceSteer (vs, found, t));
+            std::vector<bool> none (2, false);
+            expect ("... but not while the section is not ticked", voiceSteer (vs, found, none) == -1, voiceSteer (vs, found, none));
+        }
+        {
+            const Vec c = voiceCentsFromTarget (vs, toWide);
+            const auto t = voiceDefaultTicks (vs, toWide);
+            expect ("to the section: it is the target (0, never ticked), the line is 29 cents above it and ticked", c[0] == 0.0 && ! t[0] && t[1] && std::abs (c[1] - 29.0) < 1e-9, c[1], "c");
+            std::vector<bool> both (2, true);
+            const Vec o = voiceOffsets (vs, toWide, both);
+            expect ("to the section: ticking the target itself moves nothing of it", o[0] == 0.0 && std::abs (o[1] + 29.0) < 1e-9, o[1], "c");
+            expect ("to the section: no advice (what moves, moves whole)", voiceSteer (vs, toWide, both) == -1, voiceSteer (vs, toWide, both));
+        }
+        // the A4 a search starts on: the measured one - unless it was measured from too little music and somebody sits on the note at A = 440
+        expect ("5.2 s measured for a 2.7 s note is too little", referenceIsWeak (5.2, 2.7), 1);
+        expect ("3.2 s is too little whatever the note", referenceIsWeak (3.2, 0.5), 1);
+        expect ("13 s measured for a 2.7 s note is enough", ! referenceIsWeak (13.0, 2.7), 0);
+        expect ("22 s for a 6 s note is enough; 10 s for a 6 s note is not", ! referenceIsWeak (22.0, 6.0) && referenceIsWeak (10.0, 6.0), 0);
+        expect ("start: a thin measurement gives way to A = 440 when a voice sits on it there", voiceStartA4 (vs, true) == 440.0, voiceStartA4 (vs, true), "Hz");
+        expect ("start: a sound measurement is kept", voiceStartA4 (vs, false) == 446.4, voiceStartA4 (vs, false), "Hz");
+        {
+            VoiceSet choir = vs; choir.a4 = 432.0; choir.C = { Vec (3, -13.0), Vec (3, -3.0), Vec (3, 7.0) }; choir.strength = { 0.5, 1.0, 0.7 }; choir.info.clear();
+            expect ("start: a thin measurement is kept when nobody is nearer the note at A = 440 (a choir a third of a semitone flat)", voiceStartA4 (choir, true) == 432.0, voiceStartA4 (choir, true), "Hz");
+            expect ("no description, no advice", voiceSteer (choir, found, { true, true, true }) == -1, 0);
+        }
+        {   // two wide voices and one single line: the advice names the stronger wide voice; with no single line there is none
+            VoiceSet three = vs; three.C = { Vec (3, -25.0), Vec (3, 0.0), Vec (3, 20.0) }; three.strength = { 0.6, 1.0, 0.8 };
+            VoiceInfo w2 = wide; w2.left = 0.3; three.info = { wide, thin, w2 };
+            expect ("advice: of two wide voices being moved, the stronger", voiceSteer (three, found, { true, false, true }) == 2, voiceSteer (three, found, { true, false, true }));
+            three.info = { wide, w2, w2 };
+            expect ("advice: none when nothing moves whole", voiceSteer (three, found, { true, false, true }) == -1, 0);
+        }
+        expect ("words: 3 % is hardly any", fractionWords (0.03) == "hardly any", 0);
+        expect ("words: 18 % is about a fifth", fractionWords (0.18) == "about a fifth", 0);
+        expect ("words: 25 % is about a quarter", fractionWords (0.25) == "about a quarter", 0);
+        expect ("words: 90 % is most", fractionWords (0.9) == "most", 0);
     }
     std::printf (failures == 0 ? "ALL OK\n" : "%d FAILED\n", failures);
     return failures == 0 ? 0 : 1;

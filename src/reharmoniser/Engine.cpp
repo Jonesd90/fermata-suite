@@ -1803,7 +1803,334 @@ std::vector<Vec> trackVoices (const Vec& ts, const std::vector<std::vector<Voice
 
 Vec VoiceSet::means() const { Vec m; for (auto& c : C) m.push_back (meanOf (c)); return m; }
 
-VoiceSet detectVoices (const std::vector<Span>& seg, int sr, double tSeg0, double t0, double t1, int midi, double a4, const Vec& visGainDb, const Hooks& hooks)
+double voiceTargetCents (const VoiceSet& vs, const VoiceTarget& t)
+{
+    if (t.voice >= 0) { const Vec m = vs.means(); return (size_t) t.voice < m.size() ? m[(size_t) t.voice] : 0.0; }
+    return vs.a4 > 0.0 && t.a4 > 0.0 ? 1200.0 * std::log2 (t.a4 / vs.a4) : 0.0;       // (a higher A4 = a higher written note)
+}
+
+Vec voiceCentsFromTarget (const VoiceSet& vs, const VoiceTarget& t)
+{
+    Vec m = vs.means(); const double at = voiceTargetCents (vs, t);
+    for (size_t j = 0; j < m.size(); ++j) m[j] = (int) j == t.voice ? 0.0 : m[j] - at;
+    return m;
+}
+
+std::vector<bool> voiceDefaultTicks (const VoiceSet& vs, const VoiceTarget& t)
+{
+    const Vec c = voiceCentsFromTarget (vs, t);
+    std::vector<bool> ticks (c.size(), false);
+    for (size_t j = 0; j < c.size(); ++j) ticks[j] = (int) j != t.voice && std::abs (c[j]) > 6.0;
+    return ticks;
+}
+
+Vec voiceOffsets (const VoiceSet& vs, const VoiceTarget& t, const std::vector<bool>& ticks)
+{
+    const Vec c = voiceCentsFromTarget (vs, t);
+    Vec offs (c.size(), 0.0);
+    for (size_t j = 0; j < c.size() && j < ticks.size(); ++j) if (ticks[j] && (int) j != t.voice) offs[j] = -c[j];
+    return offs;
+}
+
+bool referenceIsWeak (double measuredSeconds, double noteSeconds)
+{
+    return measuredSeconds - std::max (0.0, noteSeconds) < std::max (4.0, noteSeconds);
+}
+
+double voiceStartA4 (const VoiceSet& vs, bool weak)
+{
+    if (! weak || std::abs (vs.a4 - 440.0) < 0.05 || vs.C.empty()) return vs.a4;
+    VoiceTarget std440; std440.a4 = 440.0;
+    VoiceTarget found; found.a4 = vs.a4;
+    auto nearest = [&] (const VoiceTarget& t) { double best = 1e300; for (double c : voiceCentsFromTarget (vs, t)) best = std::min (best, std::abs (c)); return best; };
+    return nearest (std440) + 1.0 < nearest (found) ? 440.0 : vs.a4;
+}
+
+int voiceSteer (const VoiceSet& vs, const VoiceTarget& t, const std::vector<bool>& ticks)
+{
+    const Vec offs = voiceOffsets (vs, t, ticks), m = vs.means();
+    int best = -1;
+    for (size_t p = 0; p < m.size() && p < vs.info.size(); ++p)
+    {
+        if (std::abs (offs[p]) < 0.5 || ! vs.info[p].partly()) continue;
+        bool others = false;                                               // a voice that moves whole and is not already where this one is
+        for (size_t q = 0; q < m.size() && q < vs.info.size(); ++q)
+            if (q != p && vs.info[q].left >= 0.0 && ! vs.info[q].partly() && std::abs (m[q] - m[p]) > 6.0) others = true;
+        if (! others) continue;
+        if (best < 0 || (p < vs.strength.size() && (size_t) best < vs.strength.size() && vs.strength[p] > vs.strength[(size_t) best])) best = (int) p;
+    }
+    return best;
+}
+
+std::string fractionWords (double f)
+{
+    if (f < 0.035) return "hardly any";
+    if (f < 0.075) return "about a twentieth";
+    if (f < 0.125) return "about a tenth";
+    if (f < 0.175) return "about a sixth";
+    if (f < 0.225) return "about a fifth";
+    if (f < 0.29)  return "about a quarter";
+    if (f < 0.42)  return "about a third";
+    if (f < 0.58)  return "about half";
+    if (f < 0.80)  return "about two thirds";
+    return "most";
+}
+
+namespace
+{
+constexpr int kRelCents = 40;                  // how far either side of a voice's line its width is looked for
+
+/** How the sound of ONE channel lies round each voice's line on a note. x: the channel at the rate sr2 (its sample 0 at tSeg0). In every stride-th frame
+    ('win' long, centred on ts[k]) and for every overtone h (1..H) of the note fT, the power within half[j] cents of voice j's line there (C[j][k]) is added
+    to power[j]. With rel given, the power at every whole cent from -kRelCents to +kRelCents from that line is added to (*rel)[j] - from the 2nd overtone
+    up, where a cent is wide enough for the frame to tell it from the next (the 1st only when it is all there is) - and blur[j] gets how wide the frame
+    itself draws a perfectly steady line there (cents: the middle 80 % of it, weighted like rel). */
+void bandPowers (const float* x, size_t nx, int sr2, double tSeg0, const Vec& ts, double win, double fT, int H, const std::vector<Vec>& C, const Vec& half, size_t stride,
+                 Vec& power, std::vector<Vec>* rel = nullptr, Vec* blur = nullptr)
+{
+    const size_t nv = C.size(), n = (size_t) (win * sr2), nfft = n * 8;
+    power.assign (nv, 0.0);
+    if (rel != nullptr) rel->assign (nv, Vec ((size_t) (2 * kRelCents + 1), 0.0));
+    Vec blurNum (nv, 0.0), blurDen (nv, 0.0);
+    if (n < 16 || nv == 0) return;
+    const Vec w = hanning (n);
+    const double dfr = (double) sr2 / (double) nfft;
+    Vec ratio ((size_t) (2 * kRelCents + 1)); for (int cc = -kRelCents; cc <= kRelCents; ++cc) ratio[(size_t) (cc + kRelCents)] = std::pow (2.0, cc / 1200.0);
+    const bool onlyFirst = 2.0 * fT * 1.05 > 0.45 * sr2;
+    // a steady line seen through a Hann window 'win' long: the middle 80 % of its power is 1.5 / win Hz wide (worked out from the window's own spectrum)
+    const double blurHz = 1.5 / win;
+    Vec buf (n), mag;
+    for (size_t k = 0; k < ts.size(); k += std::max<size_t> (1, stride))
+    {
+        const long i = (long) ((ts[k] - win / 2 - tSeg0) * sr2);
+        if (i < 0 || (size_t) i + n > nx) continue;
+        for (size_t q = 0; q < n; ++q) buf[q] = (double) x[(size_t) i + q] * w[q];
+        rfftMagnitude (buf.data(), n, nfft, mag);
+        auto at = [&] (double f)                // the power per cent at f Hz (a cent is wider in Hz higher up)
+        {
+            const double q = f / dfr; const size_t q0 = (size_t) q;
+            if (q0 + 1 >= mag.size()) return 0.0;
+            const double v = mag[q0] + (q - (double) q0) * (mag[q0 + 1] - mag[q0]);
+            return v * v * f;
+        };
+        for (int h = 1; h <= H; ++h)
+        {
+            if (h * fT * 1.05 > 0.45 * sr2) break;
+            for (size_t j = 0; j < nv; ++j)
+            {
+                if (k >= C[j].size()) continue;
+                const double fc = h * fT * std::pow (2.0, C[j][k] / 1200.0);
+                const int hw = std::min (kRelCents, (int) std::floor (half[j]));
+                double inBand = 0.0;
+                for (int cc = -hw; cc <= hw; ++cc) inBand += at (fc * ratio[(size_t) (cc + kRelCents)]);
+                power[j] += inBand;
+                if (rel != nullptr && (h >= 2 || onlyFirst))
+                {
+                    for (int cc = -kRelCents; cc <= kRelCents; ++cc) (*rel)[j][(size_t) (cc + kRelCents)] += at (fc * ratio[(size_t) (cc + kRelCents)]);
+                    blurNum[j] += inBand * 1200.0 * std::log2 (1.0 + blurHz / fc); blurDen[j] += inBand;
+                }
+            }
+        }
+    }
+    if (blur != nullptr) { blur->assign (nv, 0.0); for (size_t j = 0; j < nv; ++j) if (blurDen[j] > 0.0) (*blur)[j] = blurNum[j] / blurDen[j]; }
+}
+
+/** Every voice's line (Hz) at the times tt: the line that follows its vibrato where an overtone is clear of the other voices, else its slow line. */
+std::vector<Vec> voiceLines (const VoiceInputs& trk, double tSeg0, double fT, const Vec& ts, const std::vector<Vec>& C, double tA, double tB, const Vec& tt, const Hooks& hooks,
+                             double prog0, double prog1)
+{
+    std::vector<Vec> lines (C.size());
+    for (size_t j = 0; j < C.size(); ++j)
+    {
+        hooks.check();
+        hooks.report ("Following the voices", prog0 + (prog1 - prog0) * (double) j / (double) C.size());
+        Vec fj, ttj, f0 (tt.size());
+        if (! refineVoice (trk, tSeg0, fT, ts, C, j, tA, tB, fj, ttj)) { const Vec cj = interp (tt, ts, C[j]); for (size_t k = 0; k < tt.size(); ++k) f0[k] = fT * std::pow (2.0, cj[k] / 1200.0); }
+        else f0 = interp (tt, ttj, fj);
+        lines[j] = std::move (f0);
+    }
+    return lines;
+}
+
+/** How wide a voice is, in cents: the middle 80 % of its sound round its own line (rel: the power at every whole cent from -kRelCents to +kRelCents), with the frame's own
+    blur taken off. Another voice close by hides one side of it (the sound there is the other voice's), so the look-out stops half way to it and the open side is
+    taken to be mirrored. */
+double voiceWidth (const Vec& rel, double blur, const Vec& mean, size_t j)
+{
+    double lo = -(double) kRelCents, hi = (double) kRelCents; bool loOpen = true, hiOpen = true;
+    for (size_t i = 0; i < mean.size(); ++i)
+        if (i != j) { const double d = mean[i] - mean[j]; if (d < 0 && 0.5 * d > lo) { lo = 0.5 * d; loOpen = false; } else if (d >= 0 && 0.5 * d < hi) { hi = 0.5 * d; hiOpen = false; } }
+    const int a = (int) std::ceil (lo), b = (int) std::floor (hi);
+    auto at = [&] (int cc) { return rel[(size_t) (cc + kRelCents)]; };
+    // each side on its own: how far from the line the sound on that side reaches before 80 % of it is passed
+    auto reach = [&] (int from, int to)
+    {
+        const int step = to >= from ? 1 : -1; double tot = 0.0;
+        for (int cc = from; cc != to + step; cc += step) tot += at (cc) * (cc == 0 ? 0.5 : 1.0);
+        if (! (tot > 0.0)) return 0.0;
+        double acc = 0.0;
+        for (int cc = from; cc != to + step; cc += step)
+        {
+            const double v = at (cc) * (cc == 0 ? 0.5 : 1.0);
+            if (acc + v >= 0.8 * tot) return std::abs ((double) cc) - 0.5 + (0.8 * tot - acc) / (v + 1e-300) * (cc == 0 ? 0.5 : 1.0);
+            acc += v;
+        }
+        return std::abs ((double) to);
+    };
+    const double below = reach (0, a), above = reach (0, b);
+    double raw = below + above;
+    if (loOpen && ! hiOpen) raw = 2.0 * below; else if (hiOpen && ! loOpen) raw = 2.0 * above;
+    return std::sqrt (std::max (0.0, raw * raw - blur * blur));
+}
+
+constexpr double kVoiceFade = 0.15;            // seconds: how a voice move comes in before the note and goes out after it (retuneVoices' own default)
+constexpr int kVoiceMoveH = 12;                // the overtones a voice move takes (retuneVoices' own default)
+
+/** Fills vs.info: see VoiceInfo. in: the channels the voices were found with; win: the frame they were found with. */
+void describeVoices (const std::vector<Span>& seg, int sr, double tSeg0, const VoiceInputs& in, double win, const Vec& visGainDb, VoiceSet& vs, const Hooks& hooks)
+{
+    const size_t nch = seg.size(), nv = vs.C.size();
+    vs.info.assign (nv, VoiceInfo());
+    if (nv == 0 || nch == 0 || vs.ts.empty()) return;
+    const Vec mean = vs.means();
+    Vec half (nv, 18.0);                                                   // each voice's own band, cents either side of its line (as trackVoices takes it)
+    for (size_t j = 0; j < nv; ++j)
+    {
+        double sep = 40.0; for (size_t i = 0; i < nv; ++i) if (i != j) sep = std::min (sep, std::abs (mean[i] - mean[j]));
+        half[j] = std::min (std::max (4.0, 0.45 * sep), 18.0);
+    }
+    const int H = 8;
+    const size_t stride = std::max<size_t> (1, (vs.ts.size() + 15) / 16);  // (a long note: sixteen frames are plenty to tell where a voice is)
+    // 1. every channel that is looked at: how much of each voice it holds
+    hooks.report ("Finding which track each voice is on", 0.35);
+    std::vector<Vec> P (nch);
+    parallelFor (nch, [&] (size_t c)
+    {
+        if (c < visGainDb.size() && dbLin (visGainDb[c]) <= 0.0) return;   // hidden in the visual mixer (a timecode channel always is)
+        if (seg[c].n < 64) return;
+        std::vector<float> x2; const int sr2 = decimateTo (seg[c].p, seg[c].n, sr, x2);
+        bandPowers (x2.data(), x2.size(), sr2, tSeg0, vs.ts, win, vs.fT, H, vs.C, half, stride, P[c]);
+    });
+    hooks.check();
+    // 2. the channel a voice is named by: the one where it is most of the sound, and not faint. (Most of the sound first: on the main pair every voice is loud and
+    //    none stands out. The level only keeps a channel that is nearly silent from winning by chance.)
+    Vec pmax (nv, 0.0);
+    for (size_t c = 0; c < nch; ++c) for (size_t j = 0; j < nv && j < P[c].size(); ++j) pmax[j] = std::max (pmax[j], P[c][j]);
+    for (size_t j = 0; j < nv; ++j)
+    {
+        double best = 0.0;
+        for (size_t c = 0; c < nch; ++c)
+        {
+            if (P[c].size() != nv || ! (pmax[j] > 0.0)) continue;
+            double all = 0.0; for (double v : P[c]) all += v;
+            if (! (all > 0.0)) continue;
+            const double share = P[c][j] / all, score = share * share * share * std::sqrt (P[c][j] / pmax[j]);
+            if (score > best) { best = score; vs.info[j].channel = (int) c; vs.info[j].share = share; }
+        }
+    }
+    for (size_t j = 0; j < nv; ++j)
+    {
+        bool alone = vs.info[j].channel >= 0;
+        for (size_t i = 0; i < nv; ++i) if (i != j && vs.info[i].channel == vs.info[j].channel) alone = false;
+        vs.info[j].named = alone && (nv == 1 || vs.info[j].share >= 0.6);
+    }
+    // 3. the tracks a voice is judged on: those where it is most of the sound (its own spot, and the spots beside it that hear it as clearly), the loudest four.
+    //    (Not simply the loudest: on the main pair the band round one voice also holds the edges of the others, which no move of this voice touches.)
+    std::vector<std::vector<size_t>> own (nv);
+    for (size_t j = 0; j < nv; ++j)
+    {
+        const auto& inf = vs.info[j];
+        if (inf.channel < 0) continue;
+        std::vector<size_t> cand;
+        for (size_t c = 0; c < nch; ++c)
+        {
+            if (P[c].size() != nv || (int) c == inf.channel) continue;
+            double all = 0.0; for (double v : P[c]) all += v;
+            if (all > 0.0 && P[c][j] / all >= 0.85 * inf.share && P[c][j] >= 0.0631 * pmax[j]) cand.push_back (c);          // (within 12 dB of where it is loudest)
+        }
+        std::stable_sort (cand.begin(), cand.end(), [&] (size_t a, size_t b) { return P[a][j] > P[b][j]; });
+        own[j].push_back ((size_t) inf.channel);
+        for (size_t i = 0; i < cand.size() && own[j].size() < 4; ++i) own[j].push_back (cand[i]);
+    }
+    // 4. on those tracks: how wide each voice is, and how much of it a move would leave where it was. The move is the one retuneVoices makes (the same lines, the
+    //    same fit of all the voices together), done on those few channels only, so the answer is what the real move does there.
+    //    A long note is tried over its middle four seconds only: following every voice is the slow part of a move, and how much a move leaves behind is the
+    //    same along the note.
+    double tA = vs.t0, tB = vs.t1;
+    Vec tsTry = vs.ts; std::vector<Vec> cTry = vs.C;
+    if (tB - tA > 4.0 + 1e-9)
+    {
+        const double mid = 0.5 * (tA + tB); tA = mid - 2.0; tB = mid + 2.0;
+        tsTry.clear(); for (auto& c : cTry) c.clear();
+        for (size_t k = 0; k < vs.ts.size(); ++k)
+            if (vs.ts[k] - win / 2 >= tA - 1e-9 && vs.ts[k] + win / 2 <= tB + 1e-9) { tsTry.push_back (vs.ts[k]); for (size_t i = 0; i < nv; ++i) cTry[i].push_back (k < vs.C[i].size() ? vs.C[i][k] : mean[i]); }
+        if (tsTry.empty()) { tA = vs.t0; tB = vs.t1; tsTry = vs.ts; cTry = vs.C; }
+    }
+    const size_t strideTry = std::max<size_t> (1, (tsTry.size() + 15) / 16);
+    std::vector<Vec> lines; Vec tt, fadeW; size_t i0 = 0, i1 = 0;
+    for (size_t j = 0; j < nv; ++j)
+    {
+        hooks.check();
+        auto& inf = vs.info[j];
+        if (own[j].empty()) continue;
+        std::vector<std::vector<float>> xs (own[j].size()); int sr2 = 0;
+        Vec relSum ((size_t) (2 * kRelCents + 1), 0.0); double before = 0.0, blurNum = 0.0;
+        for (size_t q = 0; q < own[j].size(); ++q)
+        {
+            sr2 = decimateTo (seg[own[j][q]].p, seg[own[j][q]].n, sr, xs[q]);
+            Vec pw; std::vector<Vec> rel; Vec blur;
+            bandPowers (xs[q].data(), xs[q].size(), sr2, tSeg0, vs.ts, win, vs.fT, H, vs.C, half, stride, pw, &rel, &blur);
+            for (size_t i = 0; i < relSum.size(); ++i) relSum[i] += rel[j][i];
+            before += pw[j]; blurNum += pw[j] * blur[j];
+        }
+        if (! (before > 0.0)) continue;
+        inf.width = voiceWidth (relSum, blurNum / before, mean, j);
+        if (in.chans.empty() || sr2 != in.sr) continue;
+        double beforeTry = 0.0;                                            // (the same sum over the frames the move is tried on)
+        for (size_t q = 0; q < xs.size(); ++q) { Vec pw; bandPowers (xs[q].data(), xs[q].size(), sr2, tSeg0, tsTry, win, vs.fT, H, cTry, half, strideTry, pw); beforeTry += pw[j]; }
+        if (! (beforeTry > 0.0)) continue;
+        const size_t n = xs[0].size();
+        if (lines.empty())
+        {
+            i0 = (size_t) std::max<long> (0, (long) std::floor ((tA - kVoiceFade - tSeg0) * sr2)); i1 = (size_t) std::min<long> ((long) n, (long) std::ceil ((tB + kVoiceFade - tSeg0) * sr2));
+            if (i1 <= i0 + 64) return;
+            tt.resize (i1 - i0); fadeW.resize (i1 - i0);
+            for (size_t k = 0; k < tt.size(); ++k)
+            {
+                tt[k] = tSeg0 + (double) (i0 + k) / sr2;
+                const double v = clip ((tt[k] - (tA - kVoiceFade)) / kVoiceFade, 0, 1) * clip (((tB + kVoiceFade) - tt[k]) / kVoiceFade, 0, 1), sn = std::sin (0.5 * kPi * v);
+                fadeW[k] = sn * sn;
+            }
+            lines = voiceLines (in, tSeg0, vs.fT, vs.ts, vs.C, tA, tB, tt, hooks, 0.45, 0.8);
+        }
+        {   // how far the line itself swings round its slow path (a vibrato)
+            const Vec slow = interp (tt, vs.ts, vs.C[j]);
+            Vec dev; for (size_t k = 0; k < tt.size(); ++k) if (tt[k] >= tA && tt[k] <= tB && lines[j][k] > 0.0) dev.push_back (1200.0 * std::log2 (lines[j][k] / vs.fT) - slow[k]);
+            if (dev.size() > 8) inf.wobble = percentile (dev, 90.0) - percentile (dev, 10.0);
+        }
+        hooks.report ("Trying the move on each voice's own tracks", 0.8 + 0.2 * (double) j / (double) nv);
+        const size_t len = i1 - i0;
+        std::vector<Vec> x (xs.size(), Vec (len)), rem (xs.size(), Vec (len, 0.0)), add (xs.size(), Vec (len, 0.0));
+        bool sizesOk = true;
+        for (size_t q = 0; q < xs.size(); ++q) { if (xs[q].size() < i1) { sizesOk = false; break; } for (size_t k = 0; k < len; ++k) x[q][k] = (double) xs[q][i0 + k]; }
+        if (! sizesOk) continue;
+        std::vector<const Vec*> fp, fn;
+        for (size_t i = 0; i < nv; ++i) { fp.push_back (&lines[i]); fn.push_back (i == j ? &lines[i] : nullptr); }
+        separateAndMove (x, sr2, fp, fn, kVoiceMoveH, 0.2, rem, add, hooks);
+        double after = 0.0;
+        for (size_t q = 0; q < xs.size(); ++q)
+        {
+            for (size_t k = 0; k < len; ++k) xs[q][i0 + k] = (float) (x[q][k] - rem[q][k] * fadeW[k]);
+            Vec pw;
+            bandPowers (xs[q].data(), xs[q].size(), sr2, tSeg0, tsTry, win, vs.fT, H, cTry, half, strideTry, pw);
+            after += pw[j];
+        }
+        inf.left = clip (after / beforeTry, 0.0, 1.0);
+    }
+}
+} // namespace
+
+VoiceSet detectVoices (const std::vector<Span>& seg, int sr, double tSeg0, double t0, double t1, int midi, double a4, const Vec& visGainDb, const Hooks& hooks, bool describe)
 {
     VoiceSet vs; vs.t0 = t0; vs.t1 = t1; vs.midi = midi; vs.a4 = a4; vs.fT = a4 * std::pow (2.0, (midi - 69) / 12.0);
     const double win = std::min (0.6, std::max (0.3, (t1 - t0) / 3.0));
@@ -1820,6 +2147,13 @@ VoiceSet detectVoices (const std::vector<Span>& seg, int sr, double tSeg0, doubl
         size_t best = 0; double bd = 1e300;
         for (size_t g = 0; g < sc.grid.size(); ++g) if (std::abs (sc.grid[g] - c) < bd) { bd = std::abs (sc.grid[g] - c); best = g; }
         vs.strength.push_back (sc.hist[best] / hmax);
+    }
+    if (describe)
+    {
+        try { describeVoices (seg, sr, tSeg0, in, win, visGainDb, vs, hooks); }
+        catch (const Cancelled&) { throw; }
+        catch (const std::exception&) {}                                   // (the voices themselves are good: they are just not all described)
+        vs.info.resize (vs.C.size());
     }
     return vs;
 }
@@ -1844,17 +2178,10 @@ Block retuneVoices (const Block& seg, int sr, double tSeg0, double fT, const Vec
         // every voice's line (refined where it can be), then one fit of ALL the voices together, window by window: the moved voices' own sound is taken
         // out and put back at the new pitch, the others' is left exactly as it was (the same fit the note correction uses when voices are found beside the note).
         // A narrow band per voice (the old way) could not hold a voice's vibrato without catching the voice beside it.
-        std::vector<Vec> lines (C.size()), newLines (C.size());
+        const std::vector<Vec> lines = voiceLines (trk, tSeg0, fT, ts, C, tA, tB, tt, hooks, 0.05, 0.3);
+        std::vector<Vec> newLines (C.size());
         for (size_t j = 0; j < C.size(); ++j)
-        {
-            hooks.check();
-            hooks.report ("Following the voices", 0.05 + 0.25 * (double) j / (double) C.size());
-            Vec fj, ttj, f0 (len);
-            if (! refineVoice (trk, tSeg0, fT, ts, C, j, tA, tB, fj, ttj)) { const Vec cj = interp (tt, ts, C[j]); for (size_t k = 0; k < len; ++k) f0[k] = fT * std::pow (2.0, cj[k] / 1200.0); }
-            else f0 = interp (tt, ttj, fj);
-            lines[j] = f0;
-            if (std::abs (offs[j]) >= 0.5) { newLines[j].resize (len); for (size_t k = 0; k < len; ++k) newLines[j][k] = f0[k] * std::pow (2.0, offs[j] / 1200.0); }
-        }
+            if (std::abs (offs[j]) >= 0.5) { newLines[j].resize (len); for (size_t k = 0; k < len; ++k) newLines[j][k] = lines[j][k] * std::pow (2.0, offs[j] / 1200.0); }
         std::vector<const Vec*> fp, fn;
         for (size_t j = 0; j < C.size(); ++j) { fp.push_back (&lines[j]); fn.push_back (newLines[j].empty() ? nullptr : &newLines[j]); }
         hooks.report ("Moving the voices", 0.3);

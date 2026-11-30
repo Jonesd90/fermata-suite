@@ -119,14 +119,59 @@ VoiceInputs voiceInputs (const std::vector<Span>& seg, int sr, double fT, const 
 VoiceScan findVoices (const VoiceInputs& in, double tSeg0, double t0, double t1, double fT, int H = 8, double span = 60.0, double win = 0.6, double hop = 0.15);
 /** C[voice][time]: each voice's cents from the written note over the grid ts. */
 std::vector<Vec> trackVoices (const Vec& ts, const std::vector<std::vector<VoicePeak>>& peaks, const Vec& centres, double minsep = 4.0);
+/** 3.87.0: what a voice found on a note is, for the person deciding what to move (the user, 30 November 2026: "the windows specifies 'voices' so it's
+    tricky to define it. Maybe when it finds the instruments or voices that have the spot mics where the tuning is most obvious (e.g. the flute spot
+    for the flute tuning) it can write the name of the track"). Everything here is measured on the note; none of it changes what a move does. */
+struct VoiceInfo
+{
+    int channel = -1;        // the channel (an index into the audio given to detectVoices) on which this voice stands out most; -1 = none could be told
+    double share = 0.0;      // 0..1: how much of the voices' sound on that channel is this voice (1 = it has the channel to itself)
+    bool named = false;      // that channel is a fair name for the voice: the voice is most of the sound there, and no other voice has the same channel
+    double width = 0.0;      // cents: how wide the voice is on its own tracks (the middle 80 % of its sound round its slow line; a steady single line is a few cents)
+    double wobble = 0.0;     // cents: how far the line a move follows swings round that slow line (a vibrato it follows). A width no bigger than this is one line moving
+    double left = -1.0;      // 0..1: how much of its sound a move leaves at the old pitch, found by making the move on its own tracks (-1 = not measured)
+    /** A move takes only part of this voice (a twelfth of it or more stays where it was): it is too wide to move whole - players a little apart, or a vibrato
+        too wide to follow beside another voice. What stays sounds beside what moved: a hollow, doubled note. (Single lines measure under 0.06, the
+        violin section this was made for 0.13 to 0.19; a section with a dull sound can come out under the line, and then it does move nearly whole.) */
+    bool partly() const { return left >= 0.08; }
+};
 struct VoiceSet
 {
     double t0 = 0, t1 = 0, a4 = 440.0, fT = 0; int midi = 0;
     Vec ts; std::vector<Vec> C; Vec strength;
+    std::vector<VoiceInfo> info;               // 3.87.0: one per voice (empty in a set made before it, or when describe was false)
     Vec means() const;
 };
-/** What the Find voices button does. Throws std::runtime_error (words for the user) when nothing is found. */
-VoiceSet detectVoices (const std::vector<Span>& seg, int sr, double tSeg0, double t0, double t1, int midi, double a4, const Vec& visGainDb = {}, const Hooks& hooks = {});
+/** What the Find voices button does. Throws std::runtime_error (words for the user) when nothing is found.
+    describe (3.87.0): also fills VoiceSet::info - every channel is looked at for where each voice stands out, and each voice is moved on its own channel
+    to see how much a move would leave behind. It takes about as long again as finding the voices. */
+VoiceSet detectVoices (const std::vector<Span>& seg, int sr, double tSeg0, double t0, double t1, int midi, double a4, const Vec& visGainDb = {}, const Hooks& hooks = {},
+                       bool describe = true);
+// ---- 3.87.0: what the ticked voices are moved to. Plain rules, kept in the core so they can be tested without the window.
+/** A thing voices can be moved to: where one of them is now (voice >= 0), or the written note counted from a4 (voice < 0). */
+struct VoiceTarget { int voice = -1; double a4 = 440.0; };
+/** Where the target is, in cents on the VoiceSet's own scale (0 = the written note at the A4 the voices were found with). */
+double voiceTargetCents (const VoiceSet&, const VoiceTarget&);
+/** How far each voice is from the target (cents; what the rows show). Its move, when ticked, is minus this. */
+Vec voiceCentsFromTarget (const VoiceSet&, const VoiceTarget&);
+/** The ticks a target starts with: every voice more than 6 cents from it. */
+std::vector<bool> voiceDefaultTicks (const VoiceSet&, const VoiceTarget&);
+/** The move of every voice for a target and a tick list (cents; 0 = it stays: not ticked, or it is where the target is). */
+Vec voiceOffsets (const VoiceSet&, const VoiceTarget&, const std::vector<bool>& ticks);
+/** Is a reference A4 that was measured from 'measuredSeconds' of music, for a note 'noteSeconds' long inside it, too thin to trust? It is when there
+    is less music round the note than the note itself, or under 4 seconds of it: then the note - with whatever is out of tune on it - is most of
+    what was measured, and the "reference" is a blend of the very voices it is meant to judge (the user's first note, 30 November 2026: a flute
+    28 cents above the violins, the reference measured from 5 seconds came out 25 cents sharp, and the violins were moved up to it). */
+bool referenceIsWeak (double measuredSeconds, double noteSeconds);
+/** The A4 the written note is counted from when voices are first shown: the one they were found with - unless that was measured from too little
+    music (weak) and a voice sits closer to the written note at A = 440, which is then the better guess of what "in tune" means there. */
+double voiceStartA4 (const VoiceSet&, bool weak);
+/** The steer: when a voice that is about to be moved cannot be moved whole (VoiceInfo::partly) while another voice can, the wide voice the others
+    could be moved to instead (the strongest such voice). -1 = no such advice. */
+int voiceSteer (const VoiceSet&, const VoiceTarget&, const std::vector<bool>& ticks);
+/** A share (0..1) in words: "hardly any", "about a tenth", "about a fifth" ... "most". */
+std::string fractionWords (double share);
+
 /** Moves each voice j by offs[j] cents (0 = leave alone), in every channel the same way. */
 Block retuneVoices (const Block& seg, int sr, double tSeg0, double fT, const Vec& ts, const std::vector<Vec>& C, const Vec& offs, double tA, double tB, const VoiceInputs& trk,
                     const Hooks& hooks = {}, int H = 12, double bwMax = 45.0, double fade = 0.15, double bwLow = 0.8, bool jointFit = true);

@@ -16,6 +16,7 @@
 #include "../../src/core/MasterRender.h"
 #include "../../src/ui/SpecEditWindow.h"                                   // 3.75.0 (specedit-box: its check steps)
 #include "../../src/ui/GridEditor.h"                                       // 3.86.0 (designer-tracks: several rows selected)
+#include "../../src/reharmoniser/ReHarmoniserEditor.h"                     // 3.87.0 (reharmoniser-voices: its check steps)
 #include <set>
 
 namespace td::fitcheck
@@ -124,6 +125,19 @@ public:
             // cut the edit's longest piece in three.
             add ("editwindow-fx", [this, edit] { fxJoins (edit, true); if (app.showEdit) app.showEdit (edit); });
             add ("editwindow-fx-hidden", [this, edit] { fxJoins (edit, false); if (app.showEdit) app.showEdit (edit); });
+            // 3.87.0: the ReHarmoniSer's Section ReFinement with two made-up voices found - named by their tracks, the target said in full - and then
+            // with the wide one ticked, so the warning and its button show (the Loop button is pressed only to have the window looked at again, once
+            // the audio is in)
+            add ("reharmoniser-voices", [this, edit, M]
+                 {
+                     mark (edit); fixtools::reharmoniserEdit (app, edit, M);
+                     juce::Timer::callAfterDelay (1200, [] { if (auto* c = findReharmoniser()) c->checkStep ("voices"); });
+                 }, { "Loop" });
+            add ("reharmoniser-voices-steer", [this, edit, M]
+                 {
+                     mark (edit); fixtools::reharmoniserEdit (app, edit, M);
+                     juce::Timer::callAfterDelay (1200, [] { if (auto* c = findReharmoniser()) c->checkStep ("voices-steer"); });
+                 }, { "Loop" });
             // 3.85.0: "Import a take list", with the made-up list of the tests. So that the picture has rows of every kind, the first take
             // window is given the name of one of the list's pieces and bars for one of its takes that the list would replace. Last of all.
             add ("takelist", [this]
@@ -169,6 +183,17 @@ private:
     static SpecEditComponent* findSpecEdit()
     {
         for (auto* w : windowsNow()) if (auto* s = findIn (*w)) return s;
+        return nullptr;
+    }
+    static rehar::ReHarmoniserEditor* findReharmoniser()
+    {
+        std::function<rehar::ReHarmoniserEditor* (juce::Component&)> in = [&] (juce::Component& c) -> rehar::ReHarmoniserEditor*
+        {
+            if (auto* e = dynamic_cast<rehar::ReHarmoniserEditor*> (&c)) return e;
+            for (auto* k : c.getChildren()) if (auto* e = in (*k)) return e;
+            return nullptr;
+        };
+        for (auto* w : windowsNow()) if (auto* e = in (*w)) return e;
         return nullptr;
     }
     /** 3.74.0: the piece's render (made by the scene before) filled with a sound to measure - notes that swell and die away, different on the

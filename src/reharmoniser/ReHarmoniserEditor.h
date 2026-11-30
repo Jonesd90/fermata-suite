@@ -21,7 +21,10 @@ struct NoteEdit
     std::vector<Vec> nbActive;                     // per line of nb: empty = there all through the note, else when it sounds (0..1 on the same grid): a piano note struck inside the box
     bool enabled = true;
     juce::String label;
-    bool isVoices = false; VoiceSet vs; Vec offs, vis; int vtarget = 0; std::vector<bool> vticks;     // a Section ReFinement move: the voices found, how far each moved, the See gains used
+    bool isVoices = false; VoiceSet vs; Vec offs, vis; std::vector<bool> vticks;     // a Section ReFinement move: the voices found, how far each moved, the See gains used
+    VoiceTarget vto;                               // 3.87.0: what the ticked voices were moved to (the written note at an A4, or where one of the voices is)
+    /** 3.87.0: where the A4 the voices were found with came from - measured from the music (how many seconds of it, and how long the note inside is), or not. */
+    struct VoiceRef { bool measured = false, weak = false; double span = 0.0, note = 0.0; } vref;
     bool isBrush = false; Brush brush;             // an Erase ReBrush stroke instead of a note (ts / f0 / off are empty then)
 };
 
@@ -84,6 +87,9 @@ public:
     void setStatus (const juce::String&, bool error = false);
     /** Shows the progress bar while the host is working (writing the corrected audio, say): fraction 0..1, or below -1 to hide it again (text is then shown on the status line). */
     void setProgress (double fraction, const juce::String& text = {});
+    /** For tools/fit-check only (never used by the program): "voices" opens Section ReFinement on two made-up voices (one of them too wide to move
+        whole), "voices-steer" the same with the wide one ticked, so the warning and its button show. */
+    void checkStep (const juce::String& what);
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -96,7 +102,7 @@ private:
     struct Cand { bool has = false; double t0 = 0, t1 = 0, fLo = 0, fHi = 0; Vec ts, f0; std::vector<Vec> nb, nbActive; int hint = 1, midi = 57; Plan plan; } cand;
     struct Hist { Params p; };
     struct BCand { bool has = false; Brush b; } bcand;
-    struct VCand { bool has = false, preview = false; VoiceSet vs; } vcand;
+    struct VCand { bool has = false, preview = false; VoiceSet vs; std::vector<VoiceTarget> targets; NoteEdit::VoiceRef ref; } vcand;
     struct VoiceRowC; class ChartPanel;
     std::unique_ptr<ChartPanel> chartPanel; juce::TextButton chartBtn { "Pitch over time..." };
     void showChart(); void closeChart(); void closeChartSoon();
@@ -147,6 +153,13 @@ private:
     bool brushMode() const { return openIdx == 3; }
     void findVoices();
     void rebuildVoiceRows();
+    void rebuildVoiceTargets (const VoiceTarget* select);        // 3.87.0: the "Move to" list for the voices found (select: the line to start on; null = the usual start)
+    VoiceTarget voiceTargetNow() const;                          // the line of "Move to" that is picked
+    void voiceTargetChanged();                                   // another line was picked: the ticks start again for it
+    void updateVoiceTexts();                                     // the rows' cents and words, the line under "Move to", the warning and its button
+    juce::String channelName (int channel) const;
+    juce::String voiceName (const VoiceSet&, size_t j) const;    // the track a voice stands out on ("Flute 2"), or "Voice 2" when no track is its own
+    juce::String voiceReport (const NoteEdit&) const;            // what a move leaves behind, in a sentence (empty: nothing measured)
     bool makeVoiceEdit (NoteEdit&) const;
     void previewVoices();
     void applyVoices();
@@ -163,6 +176,7 @@ private:
     std::shared_ptr<Spectrogram> spec;               // the per-channel pictures (the See mixer adds them again with new gains)
     bool seeDirty = false; juce::uint32 seeDirtyAt = 0; juce::StringArray chanNames;
     double a4 = 440.0; bool midiLocked = false;
+    bool refMeasured = false; double refSpan = 0.0, refNote = 0.0;      // 3.87.0: was the A4 above measured from the music, from how many seconds of it, and how long was the note in it
     Params params; int partial = 1;
     std::vector<NoteEdit> edits, undone; int nextId = 1;
     bool busy = false; int refModeId = 1;
@@ -189,6 +203,8 @@ private:
     struct Row { juce::Label cap; juce::Slider s; };
     Row moveRow, snapRow, strengthRow, keepRow, smoothRow, easeRow, holdRow, bwRow, linesRow, gainRow, keyRow;
     juce::Label voiceHelp; juce::ComboBox voiceTarget; juce::TextButton voiceFindBtn { "Find voices" }, voicePreviewBtn { "Preview move" }, voiceApplyBtn { "Apply correction" }, voiceDiscardBtn { "Deselect" };
+    juce::Label voiceInfo, voiceWarn; juce::TextButton voiceSteerBtn; int voiceSteerTo = -1;      // 3.87.0: the target said in full; the warning when a ticked voice cannot be moved whole, and its way out
+    juce::Component voiceRowsHolder; juce::Viewport voiceRowsView;       // (3.87.0: the rows scroll when there are more voices than there is room for)
     std::vector<std::unique_ptr<VoiceRowC>> voiceRows;
     Row brushTRow, brushCRow, brushAmtRow; juce::Label brushHelp; juce::ToggleButton brushHarm { "Also the overtones above" };
     juce::TextButton brushAuditionBtn { "Audition" }, brushApplyBtn { "Erase (apply)" }, brushDiscardBtn { "Discard stroke" };

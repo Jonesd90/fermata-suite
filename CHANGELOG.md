@@ -6,6 +6,63 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 3.87.0
+Built 30 November 2026 (the conversation for both programs), with Claude Fable. Asked for that evening, with the audio of one note
+before and after a correction: "In the original the Flute is sharp against the violins. I tried to use Selection Refinement to centre
+the selected note which seems to have done the job BUT it has left an odd sound in the instruments. Can we use this extract to improve
+and refine the ability of the ReHarmoniSer?" - and, once it was clear what had happened: "I think I just asked them all to be tuned to
+concert pitch ... At the moment the windows specifies 'voices' so it's tricky to define it. Maybe when it finds the instruments or
+voices that have the spot mics where the tuning is most obvious (e.g. the flute spot for the flute tuning) it can write the name of
+the track where it asks you how you want to retune things."
+
+What had happened on that note (measured from the two sets of files):
+- The flute, 29 cents above the violins, **had not moved. The violins had been moved up to it**, about 24 cents. "The written note"
+  was counted from a reference A4 that the ReHarmoniSer had measured itself, from the five seconds of audio it was given - nearly
+  all of them this one chord with the sharp flute in it - and that came out at about 446 Hz. Against that, the flute was "in tune"
+  and the violins a quarter of a semitone flat. Nothing on the screen said which A4 was meant, or which voice was which: there
+  were two rows, each a number of cents.
+- **Only the middle of the violins moved.** A move follows one line per voice. A flute is one line; a violin section is many
+  players a few cents apart, and only what lies on the line goes with it. About a fifth of the violins' sound stayed at the old
+  pitch, beside the four fifths that moved: the odd, hollow sound.
+
+**Section ReFinement now says what it found and what it will do** (the move itself is unchanged, sample for sample):
+- **Voices have names.** Each voice found is named by the track it stands out on - "Flute 2", "Vln1 F" - in its row, at the end of
+  its line on the picture and in the status line. Every track that is shown in the See mixer is looked at; the name is the track
+  where that voice is most of the sound. When no track is a voice's own (two voices share one, or it is half of what is there) it
+  is "Voice 2 (Decca L)".
+- **Under each name: what the voice is, and what a move leaves of it** - "a single line: moves whole", or "about 22 c wide: a move
+  leaves about a fifth behind". This is measured, not guessed: Find voices makes the move as a trial on each voice's own tracks
+  and looks at what is left at the old pitch. Hover over a row for the figures.
+- **"Move to" says what the voices are moved to, in full**: "To G4 at A = 440.0 Hz", "To G4 at A = 446.4 Hz, measured" (or
+  ", as set" when the A4 was typed in Ensemble ReCentre), and "To where Vln1 F is now" for each voice. (It was "the written
+  note" or "the strongest voice".) The cents in the rows are counted from what is picked, and the ticks start again when it
+  changes: every voice more than 6 cents from it. A line under the list gives the target in Hz and where its A4 came from.
+- **A measured A4 is no longer trusted blindly.** When it was measured from too little music - less music round the note than
+  the note itself, or under four seconds of it - the line says so ("measured from only 5.2 s of music, most of it this note"),
+  and the list starts on A = 440 instead when a voice is nearer the note there. When a measured A4 leaves no voice on the note, with
+  voices either side of it, the line says that it may be a blend of the voices. The same warning is in the Note Selection box
+  ("A4 measured from only 5.2 s: check it") and in Ensemble ReCentre, for note corrections too.
+- **A warning before a wide voice is moved, with a way out.** If a ticked voice cannot be moved whole, it says so in red - "Vln1 F
+  is too wide to move whole: about a fifth of it would stay at the old pitch and sound hollow beside the rest" - and a button
+  offers the clean way round: **Move Flute 2 to Vln1 F instead**. The single line moves, whole; the section is left alone.
+- **After Audition and after Apply correction, the status line says what the move left**: "Flute 2 moved whole", or "About a
+  fifth of Vln1 F is still at its old pitch (too wide to move whole)". The log gets the figures (which track, how wide, what the
+  trial left) for every voice found, and what was moved to what.
+- Corrected Notes names a single moved voice: "Flute 2 -29 c at 0.15 s".
+- On the user's note this now starts on "To G4 at A = 440.0 Hz" with only the flute ticked, 29 cents down, and "moves whole"
+  beside it. Tried here on the 42 tracks: the flute's sound arrives at the violins' pitch at the level it had (0.1 dB under on
+  its own track), with 4 % of it left behind there.
+- Find voices takes a few seconds longer than it did (it follows every voice and tries the move): about 3 seconds more for
+  this note on a slow two-core machine, less on a real one. A long note is tried over its middle four seconds only.
+- **Not in this build:** moving a whole section cleanly (using the spot tracks to take each instrument apart from the others),
+  and keeping a move inside the note - on this note the flute stops well before the box ends. That is the next, larger piece
+  of work. Until then a section is best left where it is, with the single lines moved to it.
+- Checked here: the ReHarmoniSer's own tests, with new ones for all of this (made-up players: a single line beside a section
+  of twelve; the trial's answer is compared with what the real move leaves); the move's output on the extract is the same
+  samples as before this build; the panel in the fit check at four screen sizes, with two new pictures. Not checked: by ear
+  (nothing can be listened to here), and the clicks (no mouse here). The extract's audio was used here only: it is not in the
+  repository or the tests.
+
 ## 3.86.0
 Built 30 November 2026 (the conversation for both programs), with Claude Opus. Asked for that afternoon: "In the project designer I'd
 like to be able to delete multiple audio files at once by shift clicking them or ctrl clicking them in the usual way to select
