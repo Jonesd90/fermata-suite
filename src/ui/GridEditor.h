@@ -1,5 +1,6 @@
 #pragma once
 #include "Uikit.h"
+#include <vector>
 
 namespace td
 {
@@ -33,7 +34,21 @@ public:
     std::function<void (int row, juce::PopupMenu&)> addContextItems;
     /** Called when the Delete / Backspace key is pressed with a row selected. */
     std::function<void (int row)> onDeleteKey;
+    /** 3.86.0: several rows can be selected - Ctrl+click adds or takes away one, Shift+click selects everything from the last row clicked to this one.
+        With this on, the Delete key calls onDeleteRows (when set) with every selected row instead of onDeleteKey with one. Off by default. */
+    void setMultipleSelection (bool on) { multi = on; table.setMultipleSelectionEnabled (on); }
+    std::function<void (std::vector<int> rows)> onDeleteRows;
+    /** The selected rows, top to bottom. */
+    std::vector<int> getSelectedRows() const
+    {
+        std::vector<int> out;
+        const auto set = table.getSelectedRows();
+        for (int i = 0; i < set.size(); ++i) if (juce::isPositiveAndBelow (set[i], rowCount ? rowCount() : 0)) out.push_back (set[i]);
+        return out;
+    }
     void selectRow (int r) { table.selectRow (r); }
+    void deselectAll() { table.deselectAllRows(); }
+    void addToSelection (int r) { table.selectRow (r, true, false); }
     void setRowCountProvider (std::function<int()> f) { rowCount = std::move (f); }
     void addColumn (Column c)
     {
@@ -63,7 +78,13 @@ private:
         void mouseDown (const juce::MouseEvent& e) override
         {
             if (! juce::isPositiveAndBelow (row, owner.getNumRows())) return;     // (3.46.1: see commit)
-            owner.table.selectRow (row);
+            // 3.86.0: with several rows allowed, Ctrl / Shift + click select as everywhere else; a right-click on a row that is already one of the
+            // selected ones keeps them all (its menu can then act on them all); a click on a row's own button acts on that row alone (button.onClick)
+            if (! owner.multi) owner.table.selectRow (row);
+            else if (e.mods.isPopupMenu()) { if (! owner.table.isRowSelected (row)) owner.table.selectRow (row); }
+            else if (e.eventComponent == &button || button.isParentOf (e.eventComponent)) {}
+            else if (e.mods.isCommandDown() || e.mods.isShiftDown()) owner.table.selectRowsBasedOnModifierKeys (row, e.mods, false);
+            else owner.table.selectRow (row);                                                // (a plain click: this row alone)
             if (e.mods.isPopupMenu() && owner.addContextItems)
             {
                 juce::PopupMenu m;
@@ -115,7 +136,11 @@ private:
         g.fillAll (selected ? theme::selected : (row & 1) ? theme::rowAlt : theme::window);
     }
     void paintCell (juce::Graphics&, int, int, int, int, bool) override {}
-    void deleteKeyPressed (int lastRowSelected) override { if (onDeleteKey && lastRowSelected >= 0) onDeleteKey (lastRowSelected); }
+    void deleteKeyPressed (int lastRowSelected) override
+    {
+        if (multi && onDeleteRows) { auto rows = getSelectedRows(); if (! rows.empty()) onDeleteRows (std::move (rows)); return; }
+        if (onDeleteKey && lastRowSelected >= 0) onDeleteKey (lastRowSelected);
+    }
     juce::Component* refreshComponentForCell (int row, int columnId, bool, juce::Component* existing) override
     {
         auto* c = dynamic_cast<Cell*> (existing);
@@ -127,5 +152,6 @@ private:
     juce::TableListBox table;
     std::vector<Column> cols;
     std::function<int()> rowCount;
+    bool multi = false;                 // (setMultipleSelection: JUCE's list box does not say)
 };
 } // namespace td

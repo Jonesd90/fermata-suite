@@ -6,6 +6,21 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 3.86.0
+Built 30 November 2026 (the conversation for both programs), with Claude Opus. Asked for that afternoon: "In the project designer I'd
+like to be able to delete multiple audio files at once by shift clicking them or ctrl clicking them in the usual way to select
+multiple files and then press the delete button and it confirms to delete however many tracks are selected".
+- **Project Designer, Audio tracks: several tracks at once.** Click a row to select it; **Ctrl+click** adds a row or takes it away;
+  **Shift+click** selects every row from the last one clicked to this one. **Delete selected** (or the Delete key, or the right-click
+  menu's "Delete the N selected tracks") then asks once - "Delete these 5 tracks?" with their names (the first twelve, then how many
+  more) - and **Delete 5 tracks** removes them all. As before, files already recorded stay on the disk.
+- The Delete button on a row still deletes that row alone, whatever else is selected. A right-click on one of the selected rows keeps
+  the selection, so its menu acts on all of them.
+- Only the Audio tracks page selects several rows; the other pages of the designer are as they were.
+- Checked here: fermata built; the designer in the fit check at two screen sizes, with a new picture of the tracks page with rows
+  selected at once; the six pre-delivery checks (they include the take list import of 3.85.0). Not checked: the clicks themselves
+  (no mouse here).
+
 ## 3.85.0
 Built 30 November 2026 (the conversation for both programs), with Claude Fable. Asked for that day, with a two-day session's take list
 (a spreadsheet saved as a PDF: eight pages, 284 takes of nine pieces): "It contains all the pieces we recorded ... with the names on,

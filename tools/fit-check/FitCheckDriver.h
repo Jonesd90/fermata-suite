@@ -15,6 +15,7 @@
 #include "../../src/core/EditVersions.h"
 #include "../../src/core/MasterRender.h"
 #include "../../src/ui/SpecEditWindow.h"                                   // 3.75.0 (specedit-box: its check steps)
+#include "../../src/ui/GridEditor.h"                                       // 3.86.0 (designer-tracks: several rows selected)
 #include <set>
 
 namespace td::fitcheck
@@ -37,6 +38,29 @@ public:
         add ("audio-settings", [this] { if (app.showAudioSettings) app.showAudioSettings(); });
         add ("preamps", [this] { showPreampSetup (app); });
         add ("designer", [this] { if (app.showDesign) app.showDesign(); });
+        // 3.86.0: the Audio tracks page with three tracks selected at once (Ctrl / Shift + click), as Delete selected then sees them
+        add ("designer-tracks", [this]
+        {
+            if (app.showDesign) app.showDesign();
+            auto& desk = juce::Desktop::getInstance();
+            for (int i = 0; i < desk.getNumComponents(); ++i)
+                if (auto* top = desk.getComponent (i); top != nullptr && top->getName() == "Project Designer")
+                {
+                    std::function<void (juce::Component&)> walk = [&] (juce::Component& c)
+                    {
+                        if (auto* t = dynamic_cast<juce::TabbedComponent*> (&c)) t->setCurrentTabIndex (1);
+                        for (auto* k : c.getChildren()) walk (*k);
+                    };
+                    walk (*top);
+                    std::function<void (juce::Component&)> pick = [&] (juce::Component& c)
+                    {
+                        if (auto* g = dynamic_cast<GridEditor*> (&c); g != nullptr && g->isShowing())
+                        { g->deselectAll(); for (int r : { 0, 2, 3 }) g->addToSelection (r); }
+                        for (auto* k : c.getChildren()) pick (*k);
+                    };
+                    pick (*top);
+                }
+        });
         add ("media", [this] { if (app.showMedia) app.showMedia(); });
         add ("mastering", [this] { if (app.showMastering) app.showMastering(); }, { "Listening copy", "Virtual Master", "DDP", "Atmos" });
         add ("organiser", [this] { if (app.showOrganiser) app.showOrganiser(); });

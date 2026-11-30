@@ -2620,6 +2620,19 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 3.86.0 - several tracks deleted at once in the Project Designer (30 November 2026)
+
+`GridEditor` (`src/ui/GridEditor.h`, used only by the designer) gains `setMultipleSelection`, `getSelectedRows`, `onDeleteRows`,
+`deselectAll` and `addToSelection`. With it on, a cell's `mouseDown` selects the row alone on a plain click, hands Ctrl / Shift clicks
+to JUCE's `selectRowsBasedOnModifierKeys`, keeps the selection on a right-click over a selected row, and leaves the selection alone
+when the click is on the row's own button (whose `onClick` still selects and acts on that row). JUCE's list box does not say whether
+multiple selection is on, hence the grid's own `multi`.
+`DesignComponent::buildTracksPage`: `removeRows` takes rows, turns them into track ids before asking (the list may change behind the
+question), and removes them one by one with `Project::removeTrack` - each its own `structureChanged`, which the undo timer and the
+change messages fold into one. Nothing shared changed: a single `Project::removeTracks` would have made fermata:Live rebuild for it.
+Fit scene `designer-tracks` (`tools/fit-check/FitCheckDriver.h`): the tracks page with rows 1 and 3 (and a fourth, when the project
+has one) selected.
+
 ## 3.85.0 - importing a take list from a PDF (30 November 2026)
 
 **Three files, fermata's own** (nothing shared: fermata:Live is not rebuilt for this):

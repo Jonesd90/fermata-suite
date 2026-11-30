@@ -231,35 +231,53 @@ void DesignComponent::buildTracksPage()
         p.moveTrack (row, to);
         tracksPage.grid.selectRow (to);
     };
-    auto remove = [this, &p] (int row)
+    // 3.86.0 (asked for on 30 November 2026: "delete multiple audio files at once by shift clicking them or ctrl clicking them in the usual way ... and
+    // then press the delete button and it confirms to delete however many tracks are selected"): any number of rows at once, asked once for all
+    auto removeRows = [this, &p] (std::vector<int> rows)
     {
-        if (row < 0 || row >= (int) p.tracks.size()) return;
+        std::vector<juce::Uuid> ids; juce::StringArray names;
+        for (int row : rows) if (juce::isPositiveAndBelow (row, (int) p.tracks.size())) { ids.push_back (p.tracks[(size_t) row].id); names.add (p.tracks[(size_t) row].name); }
+        if (ids.empty()) return;
         if (locked()) { showError ("Recording", "The project design is locked while recording."); return; }
-        const auto id = p.tracks[(size_t) row].id;
-        confirmAsync ("Delete track", "Delete the track '" + p.tracks[(size_t) row].name + "'?\n\nFiles already recorded stay on the disk; only the track is removed from the project.", "Delete",
-                      [this, &p, id]
+        const int n = (int) ids.size();
+        juce::String list;
+        for (int i = 0; i < names.size() && i < 12; ++i) list << "\n    " << names[i];
+        if (names.size() > 12) list << "\n    ... and " << (names.size() - 12) << " more";
+        const auto title = n == 1 ? juce::String ("Delete track") : "Delete " + juce::String (n) + " tracks";
+        const auto question = n == 1 ? "Delete the track '" + names[0] + "'?" : "Delete these " + juce::String (n) + " tracks?" + list;
+        confirmAsync (title, question + "\n\nFiles already recorded stay on the disk; only the " + (n == 1 ? "track is" : "tracks are") + " removed from the project.",
+                      n == 1 ? juce::String ("Delete") : "Delete " + juce::String (n) + " tracks",
+                      [this, &p, ids]
                       {
-                          for (size_t i = 0; i < p.tracks.size(); ++i) if (p.tracks[i].id == id) { p.removeTrack ((int) i); break; }
+                          for (auto& id : ids)
+                              for (size_t i = 0; i < p.tracks.size(); ++i) if (p.tracks[i].id == id) { p.removeTrack ((int) i); break; }
+                          tracksPage.grid.refresh();
+                          tracksPage.grid.deselectAll();
                           refreshAll();
                       });
     };
+    auto remove = [removeRows] (int row) { removeRows ({ row }); };
     tracksPage.addButton ("Move up",   [this, move] { move (tracksPage.grid.getSelectedRow(), -1); });
     tracksPage.addButton ("Move down", [this, move] { move (tracksPage.grid.getSelectedRow(), 1); });
-    tracksPage.addButton ("Delete selected", [this, remove] { remove (tracksPage.grid.getSelectedRow()); });
+    tracksPage.addButton ("Delete selected", [this, removeRows] { removeRows (tracksPage.grid.getSelectedRows()); });
     g.addColumn ({ "", 52, GridEditor::Type::Button, [] (int) { return juce::String ("Up"); },   [move] (int r, const juce::String&) { move (r, -1); }, {}, {} });
     g.addColumn ({ "", 60, GridEditor::Type::Button, [] (int) { return juce::String ("Down"); }, [move] (int r, const juce::String&) { move (r, 1); }, {}, {} });
     g.addColumn ({ "", 80, GridEditor::Type::Button, [] (int) { return juce::String ("Delete"); }, [remove] (int r, const juce::String&) { remove (r); }, {}, {} });
+    g.setMultipleSelection (true);
     g.onDeleteKey = remove;
-    g.addContextItems = [move, remove, &p] (int row, juce::PopupMenu& m)
+    g.onDeleteRows = removeRows;
+    g.addContextItems = [this, move, remove, removeRows, &p] (int row, juce::PopupMenu& m)
     {
         if (! juce::isPositiveAndBelow (row, (int) p.tracks.size())) return;
+        const auto sel = tracksPage.grid.getSelectedRows();
         m.addItem ("Move up",   row > 0, false, [move, row] { move (row, -1); });
         m.addItem ("Move down", row + 1 < (int) p.tracks.size(), false, [move, row] { move (row, 1); });
         m.addSeparator();
-        m.addItem ("Delete track '" + p.tracks[(size_t) row].name + "'", [remove, row] { remove (row); });
+        if (sel.size() > 1) m.addItem ("Delete the " + juce::String ((int) sel.size()) + " selected tracks", [removeRows, sel] { removeRows (sel); });
+        else m.addItem ("Delete track '" + p.tracks[(size_t) row].name + "'", [remove, row] { remove (row); });
     };
     tracksPage.note.setText ("Pick the input (or inputs) of each track here. Choosing a stereo track's first input fills in the next one too - change the second if you need to. "
-                             "Click a row to select it; the Delete button on the row (or the Delete key, or right-click) removes it. Each armed track creates its own file: 005 - Take - violin.wav", juce::dontSendNotification);
+                             "Click a row to select it - Ctrl+click to add more, Shift+click for a run of them; Delete selected (or the Delete key, or right-click) removes them all after one question, and the Delete button on a row removes that one. Each armed track creates its own file: 005 - Take - violin.wav", juce::dontSendNotification);
     tracksPage.note.setJustificationType (juce::Justification::topLeft);
 }
 
