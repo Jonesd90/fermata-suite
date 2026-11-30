@@ -341,3 +341,6 @@ copies it like everything else, which is fine.
     `Bouncer` waits that long after starting its copy's plug-ins before it renders through them). Missing = off, so a project made
     before reads as it did; an older program ignores the keys and drops them when it saves. fermata:Live reads and writes them through
     the shared code and never looks at them.
+  - Still contract 3 (fermata 3.84.0, fermata:Live 0.10.27): in an edit, `"showFxJoins": false` (only when off) - fermata's edit window
+    hides the joins offline fixes made (`EditDef::showFxJoins`, `isHiddenJoin`). A view key like `"showMarkers"`: in `kEditViewKeys`
+    (saved, never an undo step). Missing = shown, as before; an older program ignores it and drops it when it saves.

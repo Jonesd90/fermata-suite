@@ -2004,6 +2004,7 @@ var Project::editToVarIn (const EditDef& eref, const juce::File& base, bool with
     if (! e->feedback.empty()) put (o, "feedback", feedbackToVar (e->feedback));
     if (! e->showFeedback) put (o, "showFeedback", false);
     if (! e->showMarkers) put (o, "showMarkers", false);
+    if (! e->showFxJoins) put (o, "showFxJoins", false);                                // (3.84.0)
     if (e->score.isNotEmpty())                                                         // 3.51.0: the edit's score (a PDF in the project's PDFs folder), written only when there is one
     {
         put (o, "score", e->score);
@@ -2465,7 +2466,7 @@ static std::unique_ptr<EditDef> editFromVarIn (const var& v, const juce::File& b
     if (auto* os = v["overdubs"].getArray()) for (auto& rv : *os) e->overdubs.push_back (regionFromVar (rv));
     if (auto* ta = v["trackIds"].getArray()) for (auto& tv : *ta) { juce::Uuid u (tv.toString()); if (! u.isNull()) e->trackIds.push_back (u); }
     if (v.hasProperty ("playhead")) e->playheadSeconds = juce::jmax (0.0, (double) v["playhead"]);
-    e->automationOn = (bool) v["automationOn"]; e->showLtc = v.hasProperty ("showLtc") && (bool) v["showLtc"]; markersFromVar (v["markers"], e->markers); feedbackFromVar (v["feedback"], e->feedback); e->showFeedback = v["showFeedback"].isVoid() ? true : (bool) v["showFeedback"]; e->showMarkers = v["showMarkers"].isVoid() ? true : (bool) v["showMarkers"];
+    e->automationOn = (bool) v["automationOn"]; e->showLtc = v.hasProperty ("showLtc") && (bool) v["showLtc"]; markersFromVar (v["markers"], e->markers); feedbackFromVar (v["feedback"], e->feedback); e->showFeedback = v["showFeedback"].isVoid() ? true : (bool) v["showFeedback"]; e->showMarkers = v["showMarkers"].isVoid() ? true : (bool) v["showMarkers"]; e->showFxJoins = v["showFxJoins"].isVoid() ? true : (bool) v["showFxJoins"];
     if (auto* sgs = v["specGains"].getArray())                                 // 3.76.0
         for (auto& gv : *sgs)
         {
@@ -3057,7 +3058,7 @@ juce::uint64 Project::saveHash (const EditDef& e)
 {
     UndoHasher h; h.mix (undoHash (e));
     h.add (e.fixIn); h.add (e.fixOut); h.count (e.fixTracks.size()); for (auto& t : e.fixTracks) h.add (t);
-    h.add (e.playheadSeconds); h.add (e.insertIndex); h.add (e.showFeedback); h.add (e.showMarkers); h.add (e.showGuide);
+    h.add (e.playheadSeconds); h.add (e.insertIndex); h.add (e.showFeedback); h.add (e.showMarkers); h.add (e.showFxJoins); h.add (e.showGuide);
     h.count (e.markers.size()); for (auto& m : e.markers) { h.add (m.id); h.add (m.name); h.add (m.seconds); hashFlag (h, m); }
     for (auto& kv : e.laneRows)                                                      // (an entry that only says "one fader row" is the same as none)
         if (! EditDef::isDefaultRows (kv.second)) { h.add (kv.first); h.count (kv.second.size()); for (auto& sh : kv.second) { h.add (sh.param); h.add (sh.mixer); } }
@@ -3085,7 +3086,7 @@ void strip (const var& o, std::initializer_list<const char*> keys)
 }
 const std::initializer_list<const char*> kTakeViewKeys = { "editTake", "editIn", "editOut", "editTracks", "cursorTake", "cursorSeconds", "playhead", "hiddenTracks", "overdub", "markers", "showMarkers", "takeMatching", "fixVersions" };   // (fixVersions: fermata:Live's, made outside - saved, never undone)
 const std::initializer_list<const char*> kTakeMachineKeys = { "length", "overruns", "lost", "writeFailed", "verified" };     // per take: the recorder's, not the person's (3.1.4)
-const std::initializer_list<const char*> kEditViewKeys = { "markIn", "markOut", "fixIn", "fixOut", "fixTracks", "playhead", "insertIndex", "markers", "feedback", "showFeedback", "showMarkers", "laneRows", "showGuide", "autoBefore",
+const std::initializer_list<const char*> kEditViewKeys = { "markIn", "markOut", "fixIn", "fixOut", "fixTracks", "playhead", "insertIndex", "markers", "feedback", "showFeedback", "showMarkers", "showFxJoins", "laneRows", "showGuide", "autoBefore",
                                                            "versions", "subheading", "compareWith",
                                                            "score", "scoreTop", "scoreZoom", "scoreFirstPage", "scoreLastPage",          // (3.42.0: the frozen versions are saved, never undone)
                                                            "videoSound", "showVideo" };                                                 // (3.68.0)
@@ -3262,7 +3263,7 @@ bool restorePiece (Project& p, const Project::UndoPiece& piece, const juce::Uuid
             if (te->guide.active() && ! te->guide.file.existsAsFile() && live->guide.file.existsAsFile() && live->guide.takeId == te->guide.takeId && live->guide.trackId == te->guide.trackId)
                 te->guide.file = live->guide.file;
             te->fixIn = live->fixIn; te->fixOut = live->fixOut; te->fixTracks = live->fixTracks;
-            te->playheadSeconds = live->playheadSeconds; te->insertIndex = live->insertIndex; te->markers = live->markers; te->feedback = live->feedback; te->showFeedback = live->showFeedback; te->showMarkers = live->showMarkers;
+            te->playheadSeconds = live->playheadSeconds; te->insertIndex = live->insertIndex; te->markers = live->markers; te->feedback = live->feedback; te->showFxJoins = live->showFxJoins; te->showFeedback = live->showFeedback; te->showMarkers = live->showMarkers;
             if (live->insertIndex >= 0 && live->insertIndex < (int) live->regions.size())      // the insert point stays in front of the same piece (2.103: undoing a retime or a snip
                 if (const int k = te->indexOf (live->regions[(size_t) live->insertIndex].id); k >= 0) te->insertIndex = k;     //  changes how many pieces there are before it)
             te->laneRows = live->laneRows;                                // (the automation rows shown: a view setting, like the ones above)

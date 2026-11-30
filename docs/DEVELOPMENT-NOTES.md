@@ -2620,6 +2620,38 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 3.84.0 - the edit window's "fx joins" tick box (30 November 2026; fermata:Live 0.10.27)
+
+**The model** (`src/core/Edit.h`): `EditDef::showFxJoins` (true) and `isHiddenJoin (k)` = `! showFxJoins && isFixJoin (k) && !
+isSnipJoin (k)`. A snip that a fix has also marked still shows (asked for: "keep the sn joins visible like the take changes"). Saved,
+hashed and carried across undo with the other view keys (`"showFxJoins"` in `kEditViewKeys`).
+
+**The drawing** (`EditTimeline::paint`, `src/ui/EditWindow.cpp`), all behind `isHiddenJoin`:
+- the banners: with the box off, a pass before the pieces draws one banner per RUN of pieces joined by hidden joins (culled by the
+  run's extent, not by its first piece's - the first piece may be off the screen while the run is not). A run of one is drawn exactly
+  as before. The name is the longest piece's; the times are `first.srcIn - last.srcOut` only when the run begins and ends in the same
+  take. A selected piece's stretch of the banner is filled orange (clipped to its own extent, so the banner's rounded ends stay);
+- the pieces: `hidL` / `hidR` per piece. A piece whose end is hidden is as wide as up to the next piece's first pixel (`xOf (next
+  start) - x0`; the usual width is rounded down and could leave a pixel). `openBox` draws its fill and frame 14 px wider on a hidden
+  side, clipped to the piece: no corner, no frame end. The wave's room (`wr`) goes right up to a hidden end - a pixel short of it, as
+  everywhere else, left a 2 px gap in the wave at each join (seen in the first picture). A SELECTED piece gets its whole frame;
+- the fades' tints (`shade`), the crossfades' hatching and tints, the file name of a piece that starts at a hidden join, the join's
+  line / triangle / tag, and the tuning lane's "where the piece starts" line: skipped. The crossfade's mixed wave is still drawn;
+- the click: the search for the nearest join skips hidden ones; unticking drops a selected join that is no longer shown.
+
+**The tick box** is painted and clicked in the timeline's names column (`fxTickBox`, `paintFxTick`, `foldClick`, `getTooltip`), like
+the LANES key beside it: "fx joins", "fx" when the column is under 166 px, the box alone under 124 (the column goes down to 110).
+**Why not a key at the top:** a 34 px key there took the head's buttons from two lines to three at 1280 x 680 (found by running the
+fit check on the window as it was and as it became). In the line under them, 120 px more would have sent the hint text to a line of
+its own in the same window.
+
+**Fit check:** `editwindow-fx` and `editwindow-fx-hidden` (`tools/fit-check/FitCheckDriver.h`: `fxJoins` cuts the longest piece in
+three and marks the two joins as a fix does). The only lines the report has for the edit window are the hint text being cut short
+("2 Takes, 00:28 - click a join..."), which it had before.
+
+**Left as it was:** T on a selected piece trims the join before it, hidden or not. The Trim window, the Changes lane and the frozen
+versions' piece lanes draw joins their own way and do not follow the box.
+
 ## 3.83.0 - "Give plug-ins time to prepare" (29 November 2026; fermata:Live 0.10.26)
 
 **What the log of 3.82.0 settled** (the user's export of 10:35): `Seventh Heaven Professional on Reverb: sound in from 0.10 s ...; out

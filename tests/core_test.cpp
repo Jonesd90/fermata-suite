@@ -4296,6 +4296,7 @@ int main()
         expectE ("markers", [&] { Marker m; m.id = juce::Uuid(); m.name = "Verse"; e.markers.push_back (m); }, false);
         expectE ("feedback", [&] { FeedbackNote n; n.key = "k"; n.text = "late"; e.feedback.push_back (n); }, false);
         expectE ("show feedback / markers", [&] { e.showFeedback = false; e.showMarkers = false; }, false);
+        expectE ("show fx joins (3.84.0: a view)", [&] { e.showFxJoins = false; }, false);
         expectE ("lane rows (a view)", [&] { e.addLaneRow (q.tracks[0].id, true, true); }, false);
         expectE ("what a lane row shows (a view)", [&] { EditDef::LaneShown ls; ls.param = autoparam::gain; e.setLaneShown (q.tracks[0].id, 1, ls); }, false);
         // the mastering list
@@ -6669,9 +6670,12 @@ int main()
         {
             Project pj; auto ed = std::make_unique<EditDef>(); ed->id = juce::Uuid(); ed->name = "Piece"; ed->feedback = list; ed->showFeedback = false; ed->showMarkers = false;
             const auto id = ed->id; pj.edits.push_back (std::move (ed));
+            CHECK (pj.findEdit (id)->showFxJoins && ! juce::JSON::toString (pj.toVar()).contains ("showFxJoins"));       // 3.84.0: shown unless switched off, and written only then
+            pj.findEdit (id)->showFxJoins = false;
             Project pj2; CHECK (pj2.fromVar (pj.toVar()));
             auto* e2 = pj2.findEdit (id);
             CHECK (e2 != nullptr && e2->feedback.size() == 16 && ! e2->showFeedback && ! e2->showMarkers && e2->feedback[0].done && e2->feedback[0].who == "Jo T");
+            CHECK (e2 != nullptr && ! e2->showFxJoins);
         }
         // the listening copy: audio goes inside one html, base64 in whole pieces
         {
@@ -9213,6 +9217,26 @@ int main()
         CHECK (! e->isSnipJoin (2) && ! e->isUnnumberedJoin (2));
         // the offline fixes count a snip as a real join (two streams), unlike their own joins: isFixJoin stays false
         CHECK (! e->isFixJoin (1) && ! e->isFixJoin (2));
+        // 3.84.0, the edit window's "fx" key: off, only a fix's own join is hidden - never a snip, a numbered edit, or the edit's two ends
+        {
+            const int snip = e->splitRegion (0, 24000);                                             // a snip, as F1 marks it
+            CHECK (snip == 1);
+            e->regions[1].snipIn = true; e->regions[0].snipOut = true;
+            int plain = -1;
+            for (int j = 1; j < (int) e->regions.size(); ++j) if (! e->isUnnumberedJoin (j)) plain = j;
+            CHECK (e->isSnipJoin (snip) && plain > 0);
+            const int at = e->splitRegion ((int) e->regions.size() - 1, 48000);                    // a cut as a fix makes it, marked as one
+            CHECK (at == (int) e->regions.size() - 1);
+            e->regions[(size_t) at].fixIn = true; e->regions[(size_t) at - 1].fixOut = true;
+            CHECK (e->isFixJoin (at) && e->showFxJoins);
+            for (int j = 0; j <= (int) e->regions.size(); ++j) CHECK (! e->isHiddenJoin (j));       // lit: everything shows
+            e->showFxJoins = false;
+            for (int j = 0; j <= (int) e->regions.size(); ++j) CHECK (e->isHiddenJoin (j) == (j == at));
+            CHECK (! e->isHiddenJoin (snip) && ! e->isHiddenJoin (plain) && e->editNumberAt (plain) > 0);
+            // a snip that a fix also marked is still a snip: it shows
+            e->regions[(size_t) snip].fixIn = true; CHECK (e->isFixJoin (snip) && ! e->isHiddenJoin (snip)); e->regions[(size_t) snip].fixIn = false;
+            e->showFxJoins = true;
+        }
     }
 
     SECTION ("3.35.0 glue: a snip taken away as though it had never been made - the moment rolled out comes back, the volume, fades and the next join kept");

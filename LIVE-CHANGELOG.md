@@ -8,6 +8,12 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.27
+Built 30 November 2026 (the conversation for both programs), with fermata 3.84.0. Nothing of fermata:Live's own changed.
+- **Shared:** an edit carries one more view setting, `EditDef::showFxJoins` (fermata's edit window: show or hide the joins offline
+  fixes made), saved with the edit as `"showFxJoins": false` only when it is off. fermata:Live reads and writes it through the shared
+  code and never looks at it.
+
 ## 0.10.26
 Built 29 November 2026 (the conversation for both programs), with fermata 3.83.0. Nothing of fermata:Live's own changed.
 - **Shared:** a project can ask its renders to give plug-ins time before anything is rendered through them (`MasteringDef::prepareOn`

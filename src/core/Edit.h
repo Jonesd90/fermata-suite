@@ -509,6 +509,12 @@ struct EditDef
         are counted from the first bar of scoreFirstPage (unless a bar is marked "This edit's music begins at this bar"). A view, like the two above. */
     int                  scoreFirstPage = 0, scoreLastPage = 0;
     bool                 showMarkers = true;          // the Markers tick box in the edit window
+    /** 3.84.0 (asked for on 29 November 2026: "a show/hide fx crossfades ... we end up with lots of fx crossfades. That tick box will make the
+        vertical line disappear and the fx box at the top be hidden from view so it looks like just one clip of audio. The actual take
+        crossfades etc would always be visible"): the "fx" key of the edit window. Off: the joins an offline fix made (isHiddenJoin) are
+        not drawn and cannot be clicked - the pieces either side look like one clip. Snips and the numbered edits always show. A view, like
+        the one above: saved with the edit ("showFxJoins", only when off), never part of undo; nothing of the sound or of the edit changes. */
+    bool                 showFxJoins = true;
     EditGuide            guide;                       // the visual guide above the tracks (see EditGuide); part of undo
     bool                 showGuide = true;            // the Guide button at the top of the edit window: the guide's lane is shown (a view: not part of undo)
     std::vector<EditVideo> videos;                    // 3.68.0: the clips of the video lane (see EditVideo), in the order they were added; part of undo
@@ -898,6 +904,8 @@ struct EditDef
     bool isSnipJoin (int k) const noexcept { return k > 0 && k < (int) regions.size() && regions[(size_t) k].snipIn && regions[(size_t) k - 1].snipOut; }
     /** Joins that are not edit points: no number, not counted, skipped by next / previous in the Trim window (offline fixes' joins and snips). */
     bool isUnnumberedJoin (int k) const noexcept { return isFixJoin (k) || isSnipJoin (k); }
+    /** 3.84.0: a join the edit window does not show while showFxJoins is off - an offline fix's join that is not also a snip. */
+    bool isHiddenJoin (int k) const noexcept { return ! showFxJoins && isFixJoin (k) && ! isSnipJoin (k); }
     EditRegion* find (const juce::Uuid& rid) { for (auto& r : regions) if (r.id == rid) return &r; return nullptr; }
     /** A piece of the main track OR an overdub. */
     EditRegion* findAny (const juce::Uuid& rid) { if (auto* r = find (rid)) return r; for (auto& o : overdubs) if (o.id == rid) return &o; return nullptr; }

@@ -6,6 +6,35 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 3.84.0
+Built 30 November 2026 (the conversation for both programs), with Claude Fable. Asked for on 29 November: "Maybe we could get a
+show/hide fx crossfades. Just because of the sheer amount of little audio edits we make at the final stages of noise reduction etc...
+we end up with lots of fx crossfades. That tick box will make the vertical line dissappear and th fx box at the top be hidden from
+view so it looks like just one clip of audio. The actual take crossfades etc would always be visible", then: keep the "sn" joins
+visible like the take changes; one setting for the whole edit window, not join by join.
+- **"fx joins" - a tick box in the edit window, beside the LANES key** (at the left, level with the time ruler). Ticked, as it
+  always was: every join shows. Not ticked: the joins that ReTouch, Noise mode, a pitch correction, a gain box of the Mastering
+  window or an Export for Processing left in the edit are hidden, and the pieces either side of each look like **one clip**:
+  - no vertical line and no grey "fx" tag;
+  - one banner over the run of pieces at the top (the name of the take the fixes were made in, and its times when the run begins
+    and ends in the same take), one file name on each track;
+  - no frame ends or rounded corners where the pieces meet, no fade tints, no hatching - the wave runs straight through, and it is
+    still each piece's own sound, so what you see is what plays;
+  - no line there in the tuning lane either;
+  - a hidden join cannot be clicked.
+- **Always shown, whatever the box says:** your edits (the numbered flags), snips ("sn"), and the two ends of the edit.
+- **A piece you click still shows as itself**: its own orange frame on every track and its own stretch of the banner in orange. What
+  you take hold of is the real piece, so you can see what a move, a trim or Delete will act on.
+- The box belongs to the edit: it is saved with it, each edit keeps its own, and it is not an undo step. Nothing of the sound or of
+  the edit changes - T on a selected piece still trims its join, the fixes still treat their own joins as they did.
+- **Shared:** the setting is in the edit (`EditDef::showFxJoins`, saved as `"showFxJoins": false` only when off) -
+  fermata:Live needs a rebuild.
+- It was first built as a key ("fx") in the row of keys at the top; the fit check showed that row going onto a third line in a
+  1280-wide window, so it became a tick box in the names column, where it takes no room from anything.
+- Checked here: the shared core's tests with the new ones; both programs built; the edit window's fit check at four screen sizes,
+  with two new pictures (the same edit with its fx joins shown and hidden). Not checked: clicking it - there is no mouse here - and
+  an edit with hundreds of fx joins. The other five checks were last run on 3.83.0, one build ago.
+
 ## 3.83.0
 Built 29 November 2026 (the conversation for both programs), with Claude Fable. The export of 10:35 that morning (3.82.0) had its
 reverb again, and its log showed why it had been missing: sound reached the reverb 0.10 s into the piece and nothing came out of

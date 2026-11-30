@@ -204,6 +204,37 @@ public:
     std::function<int()> lanesFolded;                               // how many of the window's lanes are folded (lights the LANES key)
     std::function<void (juce::Rectangle<int>)> onLanesKey;         // the LANES key clicked: the window shows its menu (by this area, on the screen)
     juce::Rectangle<int> lanesKeyBox (int sx) const { return lanefold::keyBox (sx, rulerTop + 7); }      // (in the names column, beside the ruler)
+    /** 3.84.0 (asked for on 29 November 2026: "a show/hide fx crossfades ... That tick box will make the vertical line disappear and the fx
+        box at the top be hidden from view so it looks like just one clip of audio"): the "fx joins" tick box, beside the LANES key - painted
+        and clicked like it, so it takes no room from the window's keys (as a key up there it pushed them onto a third line at 1280 wide).
+        Ticked (EditDef::showFxJoins): the joins offline fixes made are shown. In a narrow names column it is "fx", then the box alone. */
+    juce::Rectangle<int> fxTickBox (int sx) const
+    {
+        const auto k = lanesKeyBox (sx);
+        const int room = sx + kNameW - 4 - k.getRight();
+        const int w = room >= 8 + 76 ? 76 : room >= 8 + 36 ? 36 : 14;
+        return { k.getRight() + (w == 14 ? 5 : 8), k.getY(), w, k.getHeight() };
+    }
+    void paintFxTick (juce::Graphics& g, juce::Rectangle<int> b, bool on) const
+    {
+        const auto box = b.withWidth (14).withSizeKeepingCentre (13, 13).toFloat();
+        g.setColour (juce::Colour (0xff2a2f36)); g.fillRoundedRectangle (box, 2.5f);
+        g.setColour (on ? theme::accent.brighter (0.3f) : theme::border); g.drawRoundedRectangle (box.reduced (0.5f), 2.5f, 1.0f);
+        if (on)
+        {
+            juce::Path tick; tick.startNewSubPath (box.getX() + 3.0f, box.getCentreY()); tick.lineTo (box.getX() + 5.6f, box.getBottom() - 3.4f); tick.lineTo (box.getRight() - 2.8f, box.getY() + 3.2f);
+            g.setColour (theme::accent.brighter (0.5f)); g.strokePath (tick, juce::PathStrokeType (1.8f));
+        }
+        if (b.getWidth() <= 14) return;
+        g.setColour (on ? theme::text : theme::dimText); g.setFont (juce::FontOptions (10.5f, juce::Font::bold));
+        g.drawText (b.getWidth() >= 76 ? "fx joins" : "fx", b.withTrimmedLeft (18), juce::Justification::centredLeft, false);
+    }
+    static juce::String fxTickTip()
+    {
+        return "Show or hide the \"fx\" joins: the little crossfades that ReTouch, Noise mode, a pitch correction or a gain box leave in the edit. "
+               "Not ticked: their lines and \"fx\" tags are gone and the pieces either side look like one clip (a piece you click still shows its own orange frame). "
+               "Your edits (the numbered flags) and snips (\"sn\") always show. Nothing of the sound changes.";
+    }
     bool foldGesture = false;                                       // the mouse went down on a triangle, a folded lane or the LANES key
     // ---- 3.79.0: a lane's height, by dragging the line under it (LaneFold.h: onJoin) - the guide, the tuning lane, the video lane
     int laneHeight (const char* lane, int usual) const { return folds != nullptr ? folds->height (lane, usual) : usual; }
@@ -245,6 +276,13 @@ public:
         if (inNames && lanesKeyBox (sx).contains (p))
         {
             if (onLanesKey) onLanesKey (localAreaToGlobal (lanesKeyBox (sx).translated (0, shift)));
+            return true;
+        }
+        if (inNames && ! e.mods.isPopupMenu() && fxTickBox (sx).expanded (2, 3).contains (p))       // 3.84.0: the "fx joins" tick box
+        {
+            ed->showFxJoins = ! ed->showFxJoins;
+            if (selectedJoin >= 0 && ed->isHiddenJoin (selectedJoin)) selectedJoin = -1;              // (a selected join that is no longer shown)
+            app.project.markDirty(); repaint();
             return true;
         }
         auto tri = [&] (int top, int h) { return inNames && lanefold::triangleBox (sx, kNameW, top).withHeight (juce::jmin (h, 16)).expanded (3, 0).contains (p); };
@@ -416,11 +454,16 @@ public:
         const auto segs = tuningSegs (e, &clip);                          // (3.67.0: only what this repaint shows)
         const int visibleLeft = viewport.getViewPositionX() + kNameW;
         const juce::String arrow (juce::CharPointer_UTF8 (" \xe2\x86\x92 "));
+        std::vector<int> hiddenX;                                         // (3.84.0: where pieces start at a join the "fx" key hides - no line there)
+        if (! e.showFxJoins && e.sampleRate > 0.0)
+            for (int k = 1; k < (int) e.regions.size(); ++k)
+                if (e.isHiddenJoin (k)) hiddenX.push_back (xOf ((double) e.regions[(size_t) k].startSample / e.sampleRate));
         for (auto& s : segs)
         {
             if (s.x0 > clip.getRight() || s.x1 < clip.getX()) continue;
             g.setColour (juce::Colours::white.withAlpha (0.05f)); g.fillRect (s.x0, plot.getY(), juce::jmax (1, s.x1 - s.x0), plot.getHeight());
-            g.setColour (juce::Colours::white.withAlpha (0.18f)); g.fillRect (s.x0, plot.getY(), 1, plot.getHeight());      // (where the piece starts)
+            if (std::none_of (hiddenX.begin(), hiddenX.end(), [&] (int hx) { return std::abs (hx - s.x0) <= 1; }))
+            { g.setColour (juce::Colours::white.withAlpha (0.18f)); g.fillRect (s.x0, plot.getY(), 1, plot.getHeight()); }      // (where the piece starts)
             if (s.line == nullptr || s.line->pts.empty()) continue;
             const auto value = tuningValue (segs, s);
             const double off = s.offset;
@@ -443,6 +486,7 @@ public:
             if (p.y < bandH() && p.x >= sx && p.x < sx + kNameW)
             {
                 if (lanesKeyBox (sx).contains (p)) return lanefold::keyTip();
+                if (fxTickBox (sx).expanded (2, 3).contains (p)) return fxTickTip();
                 auto over = [&] (int top, int h) { return h > 0 && p.y >= top && p.y < top + h; };
                 for (auto [id, top, h] : { std::tuple<const char*, int, int> { "guide", guideTop, guideH() }, { "tuning", tuneTop(), tuneH() }, { "video", videoTop(), videoH() } })
                     if (over (top, h) && isFolded (id)) return "Folded: click to open this lane again (the LANES key, beside the ruler, opens them all).";
@@ -1298,17 +1342,69 @@ public:
         const bool lanesVisible = clip.getY() < top;
         std::vector<juce::Colour> rowColour; for (auto& t : tracks) rowColour.push_back (chan::of (app.project, t.id));
         paintprof::Scope profPieces ("edit window", "pieces");
+        // 3.84.0, the "fx" key off (EditDef::showFxJoins): the joins an offline fix made are not shown, and the pieces either side of one are
+        // drawn as one clip - one banner over the run of them, no frame ends or rounded corners where they meet, no fade tints, hatching,
+        // line or "fx" tag (below). Each piece still draws its own file's wave, so what is seen is what plays. A SELECTED piece keeps its own
+        // orange frame and its own stretch of the banner: what a click took hold of is the real piece, and it shows.
+        const bool hidingFx = ! e->showFxJoins;
+        if (hidingFx && lanesVisible)
+            for (size_t k = 0; k < e->regions.size();)
+            {
+                size_t j = k;
+                while (j + 1 < e->regions.size() && e->isHiddenJoin ((int) j + 1)) ++j;          // the run k..j is one clip to the eye
+                const auto& first = e->regions[k]; const auto& last = e->regions[j];
+                const int x0 = xOf ((double) first.startSample / rate);
+                const int x1 = xOf ((double) last.startSample / rate) + juce::jmax (3, (int) ((double) last.length() / rate * pixelsPerSecond));
+                const auto lane = juce::Rectangle<int> (x0, rulerH + 11, juce::jmax (3, x1 - x0), kLaneH - 13);
+                if (lane.getX() - 60 <= clip.getRight() && lane.getRight() + 60 >= clip.getX())
+                {
+                    const bool one = j == k, selOne = one && isSelected (first.id);
+                    const auto plate = selOne ? juce::Colour (0xffc26500) : theme::accent;
+                    g.setColour (plate); theme::fillBox (g, lane);
+                    const EditRegion* longest = &first;
+                    for (size_t i = k; i <= j; ++i)
+                    {
+                        const auto& ri = e->regions[i];
+                        if (ri.length() > longest->length()) longest = &ri;
+                        if (one || ! isSelected (ri.id)) continue;
+                        juce::Graphics::ScopedSaveState ss (g);                                    // the selected piece's own stretch of the banner
+                        const int sx = xOf ((double) ri.startSample / rate);
+                        const int sr = i < j ? xOf ((double) e->regions[i + 1].startSample / rate) : lane.getRight();
+                        g.reduceClipRegion (juce::Rectangle<int>::leftTopRightBottom (sx, lane.getY(), juce::jmax (sx + 2, sr), lane.getBottom()));
+                        g.setColour (juce::Colour (0xffc26500)); theme::fillBox (g, lane);
+                    }
+                    g.setColour (theme::manuscript() ? theme::inkOn (plate) : juce::Colours::white); g.setFont (juce::FontOptions (12.5f, juce::Font::bold));
+                    // the name: of the longest piece of the run (the take the fixes were made in). The times in the take only when the run
+                    // begins and ends in the same take - otherwise they would be of two different files
+                    const auto title = one ? first.takeName + "   " + formatTimeShort ((double) first.srcIn / rate, 2) + " - " + formatTimeShort ((double) first.srcOut / rate, 2)
+                                           : longest->takeName + (first.takeName == last.takeName ? "   " + formatTimeShort ((double) first.srcIn / rate, 2) + " - " + formatTimeShort ((double) last.srcOut / rate, 2) : juce::String());
+                    g.drawText (title, lane.reduced (6, 0), juce::Justification::centredLeft, true);
+                    drawFadeHandles (g, lane, first, rate, k == 0, false);
+                    drawFadeHandles (g, lane, last, rate, false, j + 1 == e->regions.size());
+                }
+                k = j + 1;
+            }
         for (size_t k = 0; k < e->regions.size(); ++k)
         {
             const auto& r = e->regions[k];
+            const bool hidL = e->isHiddenJoin ((int) k), hidR = e->isHiddenJoin ((int) k + 1);    // (3.84.0: this piece's start / end is a join that is not shown)
             const int x0 = xOf ((double) r.startSample / rate);
-            const int wpx = juce::jmax (3, (int) ((double) r.length() / rate * pixelsPerSecond));
+            const int wpx = hidR ? juce::jmax (1, xOf ((double) e->regions[k + 1].startSample / rate) - x0)       // (it meets the next piece to the pixel)
+                                 : juce::jmax (3, (int) ((double) r.length() / rate * pixelsPerSecond));
             const int fadeReach = (int) (juce::jmax (r.inEnd - r.inStart, r.outEnd - r.outStart) * pixelsPerSecond) + 60;      // (the fades and handles reach outside the piece)
             if (x0 - fadeReach > clip.getRight() || x0 + wpx + fadeReach < clip.getX()) continue;
             const bool selected = isSelected (r.id);
+            // a box of this piece, open at the ends that are not shown: drawn wider there and cut off at the piece's own edge
+            auto openBox = [&] (juce::Rectangle<int> rr, bool frame, float thickness)
+            {
+                if (! hidL && ! hidR) { if (frame) theme::drawBox (g, rr, thickness); else theme::fillBox (g, rr); return; }
+                juce::Graphics::ScopedSaveState ss (g); g.reduceClipRegion (rr);
+                const auto wide = rr.withLeft (rr.getX() - (hidL ? 14 : 0)).withRight (rr.getRight() + (hidR ? 14 : 0));
+                if (frame) theme::drawBox (g, wide, thickness); else theme::fillBox (g, wide);
+            };
 
             auto lane = juce::Rectangle<int> (x0, rulerH + 11, wpx, kLaneH - 13);   // below the flags, so the title has a line to itself
-            if (lanesVisible)
+            if (lanesVisible && ! hidingFx)
             {
                 const auto plate = selected ? juce::Colour (0xffc26500) : theme::accent;
                 g.setColour (plate);
@@ -1338,19 +1434,22 @@ public:
                 }
                 const auto tc = rowColour[ti];
                 g.setColour (selected ? chan::clipFill (tc, true) : chan::clipFill (tc));
-                theme::fillBox (g, rr);                                                      // (3.73.0: rounded)
+                openBox (rr, false, 0.0f);                                                   // (3.73.0: rounded)
+                // the wave's room: a pixel inside the box - but right up to an end that is not shown (3.84.0), or the wave would have a gap there
+                const auto wr = rr.reduced (0, 1).withLeft (rr.getX() + (hidL ? 0 : 1)).withRight (rr.getRight() - (hidR ? 0 : 1));
                 if (r.waiting.active() && (r.waiting.tracks.empty() || std::find (r.waiting.tracks.begin(), r.waiting.tracks.end(), rf->trackId) != r.waiting.tracks.end()))
                     drawWaitingBlock (g, rr.reduced (1), r.waiting.name, theme::text, r.waiting.rx);
                 else
                 {
                     setWaveColour (g, chan::waveColour (tc));
-                    juce::Graphics::ScopedSaveState ss (g); g.reduceClipRegion (rr.reduced (1));
+                    juce::Graphics::ScopedSaveState ss (g); g.reduceClipRegion (wr);
                     const auto wcd = app.waveColourOf (rf->file);
-                    if (! directWave.draw (g, rr.reduced (1), rf->file, (double) (srcA - rf->fileStart) / rate, (double) (srcB - rf->fileStart) / rate, app.waveZoom, wcd.get(), rate, app.waveShape()))
-                        if (auto* th = thumbnailFor (rf->file)) drawThumbnailEnvelope (g, rr.reduced (1), *th, (double) (srcA - rf->fileStart) / rate, (double) (srcB - rf->fileStart) / rate, app.waveZoom, wcd.get(), app.waveShape());
+                    if (! directWave.draw (g, wr, rf->file, (double) (srcA - rf->fileStart) / rate, (double) (srcB - rf->fileStart) / rate, app.waveZoom, wcd.get(), rate, app.waveShape()))
+                        if (auto* th = thumbnailFor (rf->file)) drawThumbnailEnvelope (g, wr, *th, (double) (srcA - rf->fileStart) / rate, (double) (srcB - rf->fileStart) / rate, app.waveZoom, wcd.get(), app.waveShape());
                 }
                 g.setColour (selected ? juce::Colour (0xffc26500) : tc.withAlpha (0.9f));         // the selected piece gets an orange frame
-                theme::drawBox (g, rr, selected ? 2.0f : 1.0f);
+                if (selected) theme::drawBox (g, rr, 2.0f);                                       // (all round it, whatever is hidden: the real piece)
+                else openBox (rr, true, 1.0f);
             }
 
             // this piece's fades: fade-in (yellow) and fade-out (orange)
@@ -1360,8 +1459,8 @@ public:
                 g.setColour (c);
                 g.fillRect (juce::Rectangle<int> (xOf ((double) a / rate), top, juce::jmax (2, xOf ((double) b / rate) - xOf ((double) a / rate)), rowsEnd - top));
             };
-            shade (r.fadeInBegin(), r.fadeInFinish(), selectedJoin == (int) k ? juce::Colour (0x77ffd24a) : juce::Colour (0x44ffd24a));
-            shade (r.fadeOutBegin(), r.fadeOutFinish(), selectedJoin == (int) k + 1 ? juce::Colour (0x77ff9d2e) : juce::Colour (0x44ff9d2e));
+            if (! hidL) shade (r.fadeInBegin(), r.fadeInFinish(), selectedJoin == (int) k ? juce::Colour (0x77ffd24a) : juce::Colour (0x44ffd24a));
+            if (! hidR) shade (r.fadeOutBegin(), r.fadeOutFinish(), selectedJoin == (int) k + 1 ? juce::Colour (0x77ff9d2e) : juce::Colour (0x44ff9d2e));
         }
 
         // 3.45.0: through every crossfade, the sound it makes on each track - both pieces' audio through their fades, added (XfadeWaveCache) - instead of
@@ -1406,12 +1505,13 @@ public:
                     setWaveColour (g, chan::waveColour (tc));
                     const auto wcA = fa != nullptr ? app.waveColourOf (fa->file) : nullptr, wcB = fb != nullptr ? app.waveColourOf (fb->file) : nullptr;
                     drawXfadeMix (g, inner, *mix, rate, wcA.get(), wcB.get(), sa, sb);
+                    const bool hid = e->isHiddenJoin ((int) k);                          // (3.84.0: the sound through it still, but not marked as a crossfade)
                     g.setColour (theme::text.withAlpha (0.14f));                         // the hatching: a crossfade, not one take
-                    for (int hx = inner.getX() - inner.getHeight(); hx < inner.getRight(); hx += 7)
+                    for (int hx = inner.getX() - inner.getHeight(); hx < inner.getRight() && ! hid; hx += 7)
                         g.drawLine ((float) hx, (float) inner.getBottom(), (float) (hx + inner.getHeight()), (float) inner.getY(), 1.0f);
                     auto tint = [&] (juce::int64 s0, juce::int64 s1, juce::Colour col)
                     {
-                        if (s1 <= s0) return;
+                        if (s1 <= s0 || hid) return;
                         g.setColour (col); g.fillRect (juce::Rectangle<int>::leftTopRightBottom (xOf ((double) s0 / rate), inner.getY(), juce::jmax (xOf ((double) s0 / rate) + 2, xOf ((double) s1 / rate)), inner.getBottom()));
                     };
                     tint (a.fadeOutBegin(), a.fadeOutFinish(), selectedJoin == (int) k ? juce::Colour (0x77ff9d2e) : juce::Colour (0x44ff9d2e));
@@ -1426,8 +1526,10 @@ public:
         profPieces.next ("file names");
         {
             const int visibleLeft = viewport.getViewPositionX() + kNameW;
-            for (auto& r : e->regions)
+            for (size_t k = 0; k < e->regions.size(); ++k)
             {
+                const auto& r = e->regions[k];
+                if (e->isHiddenJoin ((int) k)) continue;                                           // (3.84.0: one name for what looks like one clip - its first piece's)
                 const int x0 = xOf ((double) r.startSample / rate);
                 const int wpx = juce::jmax (3, (int) ((double) r.length() / rate * pixelsPerSecond));
                 if (x0 > clip.getRight() || x0 + wpx < clip.getX()) continue;
@@ -1449,6 +1551,7 @@ public:
         int editNumber = 0;                                                                     // joins made by an offline fix (pitch, repair, de-click, export for processing) are not edits: no number
         for (int k = 0; k <= (int) e->regions.size() && ! e->regions.empty(); ++k)
         {
+            if (e->isHiddenJoin (k)) continue;                                                  // (3.84.0: the "fx" key is off - no line, no tag; it never had a number)
             const int x = xOf ((double) editPointSample (*e, k) / rate);
             const bool js = selectedJoin == k;
             if (x + 12 < clip.getX() || x - 12 > clip.getRight())                                // (3.27.1: a flag off the clip is not drawn - every one used to be, at every playhead frame; the numbers still count)
@@ -1774,6 +1877,7 @@ public:
             lanefold::paintTriangle (g, lanefold::triangleBox (sx, kNameW, markH).withHeight (fbH), true, c);
         }
         if (folds != nullptr) lanefold::paintKey (g, lanesKeyBox (sx), lanesFolded ? lanesFolded() : 0);          // 3.72.0: the LANES key
+        if (folds != nullptr) paintFxTick (g, fxTickBox (sx), e->showFxJoins);                                    // 3.84.0: the "fx joins" tick box
         if (shownMods != 0 && (headerPass || viewport.getViewPositionY() == 0))         // the keys being held: what they do here (under those two lines)
             modhint::paint (g, { sx, markH + fbH, kNameW, guideTop - markH - fbH }, shownMods, modifierHints (shownMods));
     }
@@ -2000,6 +2104,7 @@ public:
         if (e.y < rulerH + 14)                                     // the flags are at the top (and their numbers just above)
             for (int k = 0; k <= (int) ed->regions.size() && ! ed->regions.empty(); ++k)
             {
+                if (ed->isHiddenJoin (k)) continue;                // (3.84.0: a join that is not shown cannot be taken hold of)
                 const double d = std::abs (xOf ((double) editPointSample (*ed, k) / rate) - e.x);
                 if (d < bestDist) { bestDist = d; bestJoin = k; }
             }

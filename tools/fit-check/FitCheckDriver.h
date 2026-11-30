@@ -96,6 +96,10 @@ public:
                      soundInRender (edit); if (app.showSpecEdit) app.showSpecEdit (edit);
                      juce::Timer::callAfterDelay (3600, [] { if (auto* c = findSpecEdit()) c->checkStep ("pick"); });       // (once the render has been measured: well before Box it is clicked)
                  }, { "Peaks and gain", "Plug-in", "Figures", "Peaks and gain", "Box it", "Reduce", "Figures", "Plug-in", "Changes", "Change it...", "Reduce", "Figures", "Plug-in", "Changes", "Take it off", "Peaks and gain", "Redo", "Changes", "Peaks and gain", "Undo (1)", "Changes" });     // (the pages in between give the picture, then the gain, time to be made; then its Undo - 3.81.0: Redo puts it back, Undo takes it off again)
+            // 3.84.0: the edit window with joins an offline fix made, shown ("fx" lit) and hidden (the pieces either side as one clip). Last: they
+            // cut the edit's longest piece in three.
+            add ("editwindow-fx", [this, edit] { fxJoins (edit, true); if (app.showEdit) app.showEdit (edit); });
+            add ("editwindow-fx-hidden", [this, edit] { fxJoins (edit, false); if (app.showEdit) app.showEdit (edit); });
         }
         begin();
     }
@@ -172,6 +176,28 @@ private:
         app.project.refreshCommentsCopy (*e);
     }
     /** Marks 1 and 2 on a part of the edit's first piece (the tools work on the marked part). */
+    /** 3.84.0: two joins as an offline fix leaves them - the edit's longest piece cut a third and two thirds along, the middle named as a fix
+        names it - and the edit's "fx" key lit or not. */
+    void fxJoins (const juce::Uuid& edit, bool show)
+    {
+        auto* e = app.project.findEdit (edit);
+        if (e == nullptr || e->regions.empty()) return;
+        bool has = false;
+        for (int k = 1; k < (int) e->regions.size(); ++k) has = has || (e->isFixJoin (k) && ! e->isSnipJoin (k));
+        if (! has)
+        {
+            int i = 0;
+            for (int k = 1; k < (int) e->regions.size(); ++k) if (e->regions[(size_t) k].length() > e->regions[(size_t) i].length()) i = k;
+            const auto len = e->regions[(size_t) i].length();
+            if (e->splitRegion (i, len * 2 / 3) == i + 1 && e->splitRegion (i, len / 3) == i + 1)
+            {
+                auto& a = e->regions[(size_t) i]; auto& b = e->regions[(size_t) i + 1]; auto& c = e->regions[(size_t) i + 2];
+                a.fixOut = b.fixIn = b.fixOut = c.fixIn = true;
+                b.takeName << " (ReTouch)";
+            }
+        }
+        e->showFxJoins = show;
+    }
     void mark (const juce::Uuid& edit)
     {
         if (auto* e = app.project.findEdit (edit); e != nullptr && ! e->regions.empty() && e->sampleRate > 0.0)
