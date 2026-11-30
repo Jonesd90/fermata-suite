@@ -10,6 +10,7 @@
 #include "ui/TakeDisplay.h"
 #include "ui/EditWindow.h"
 #include "ui/TrimWindow.h"
+#include "ui/TakeListWindow.h"
 #include "ui/MeterBridge.h"
 #include "ui/BounceWindow.h"
 #include "ui/MediaWindow.h"
@@ -222,6 +223,11 @@ public:
         ctx->showVideoExport = [this] (const juce::Uuid& editId, juce::Component* parent) { td::showVideoExport (*ctx, editId, parent); };
         ctx->showAafExport = [this] (const juce::Uuid& editId, juce::Component* parent) { td::showAafExport (*ctx, editId, parent); };
         ctx->showVersions = [this] (const juce::Uuid& editId, juce::Component* parent) { td::showVersions (*ctx, editId, parent); };
+        ctx->showTakeList = [this] (const juce::File& pdf)                    // 3.85.0: a new list opens a new window (one left open from another list goes)
+        {
+            windows.erase ("takelist");
+            showWindow ("takelist", "Import a take list", [this, pdf] { return new td::TakeListComponent (*ctx, pdf, td::takelist::parse (td::pdftext::read (pdf))); });
+        };
         ctx->showScore = [this] (const juce::Uuid& editId)                 // 3.51.0: the edit's score
         {
             auto* e = ctx->project.findEdit (editId);

@@ -59,6 +59,11 @@ $CXX "$OUT/timeformat_test.o.x" "$OUT/Ltc.o" "$OUT"/juce_*.o "$OUT/ct.o" -o "$OU
 $CXX -c "$HERE/tests/remote_hub_test.cpp" -o "$OUT/remote_hub_test.o.x"
 $CXX "$OUT/remote_hub_test.o.x" "$OUT/CrashReport.o" "$OUT/juce_core.o" "$OUT/ct.o" -o "$OUT/remote_hub_test" -lpthread -ldl -lrt
 "$OUT/remote_hub_test"
+# fermata 3.85.0: the take list import - a PDF's text with where it stands, the list's table, the bars the takes get (src/ui/PdfText.h and
+# src/ui/TakeListImport.h; only needs juce_core). Run from the top folder: its two made-up lists are in tests/data
+$CXX -c "$HERE/tests/takelist_test.cpp" -o "$OUT/takelist_test.o.x"
+$CXX "$OUT/takelist_test.o.x" "$OUT/juce_core.o" "$OUT/ct.o" -o "$OUT/takelist_test" -lpthread -ldl -lrt
+(cd "$HERE" && "$OUT/takelist_test")
 # fermata 3.74.0: the Spectrogram Editing window's figures (src/core/WaveStats.h: true peak, RMS, clipped samples, loudness, loudness range) - plain C++, no JUCE
 g++ -std=c++17 -O2 "$HERE/tests/wavestats_test.cpp" -o "$OUT/wavestats_test"
 "$OUT/wavestats_test"

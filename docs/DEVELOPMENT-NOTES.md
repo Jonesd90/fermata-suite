@@ -2620,6 +2620,54 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 3.85.0 - importing a take list from a PDF (30 November 2026)
+
+**Three files, fermata's own** (nothing shared: fermata:Live is not rebuilt for this):
+- `src/ui/PdfText.h` - `pdftext::read`: the text of a PDF as `Run`s (page, x, baseline from the page's top, width, type size, text).
+- `src/ui/TakeListImport.h` - `takelist::parse` (runs -> the list's parts and rows), `plan` (a part against a take window: a `Change`
+  per row), `apply`, `guessWindows` / `alike`.
+- `src/ui/TakeListWindow.h` - the window (`TakeListComponent`) and the menu's dialog (`importTakeListDialog`). Opened through
+  `AppContext::showTakeList` (set in `src/Main.cpp`; window key `"takelist"`).
+
+**The PDF reader.** Written here, not brought in: fermata had a PDF WRITER (`src/core/Pdf.h`) and Windows' own renderer for the
+score's pages (pictures, no text). What it does:
+- finds objects by going through the file for "N G obj" (not by the file's own table: a damaged table is no loss), stepping over
+  each stream in one go; unpacks object streams; a later object of a number replaces an earlier one;
+- the tokens may be separated by anything (the list this was built for has every token on its own line: "3\n0\nobj");
+- streams: plain or Flate (`juce::GZIPDecompressorInputStream`, zlib format), the length from `/Length` when it is a plain number
+  followed by "endstream", else up to the next "endstream" (in that list every `/Length` is an object that comes after its stream);
+- fonts: Type0 (two-byte codes) and simple ones; `ToUnicode` tables (`bfchar`, `bfrange` in both forms, surrogates); widths from
+  `/W` (both forms) and `/Widths`; a simple font with no table is read as WinAnsi (fermata's own PDFs);
+- the drawing commands: `q Q cm BT ET Tf Tm Td TD T* TL Tc Tw Tz Ts Tj TJ ' "`, `Do` for forms (six deep at most), inline
+  pictures stepped over. A run ends at ET and wherever the text is placed anew. A `TJ` gap of a fifth of the type's size or more
+  is a blank;
+- the page's `MediaBox` and `/Rotate` turn the PDF's co-ordinates into "from the top left".
+Not done: predictors (only needed for the file's own tables, which are not read), encryption (said in words), fonts with neither a
+table nor a standard encoding (counted in `Document::unreadable`).
+Everything read is bounded - depths, counts, sizes, the hops of a reference - and `load` never trusts a length it has not checked.
+
+**The table.** Lines are runs on one baseline. Runs that stand close are joined (touching: the same word; up to 0.45 of the type's
+size apart: the next word), because a browser draws letter by letter where a spreadsheet draws a cell at once. The titles' row is the
+first line with a "take" title and a "from" or "to" title. **Column edges** (`findBounds`): between two titles, the middle of the
+widest strip that no take's row has anything in; half way between the titles only when there is no such strip. Half way was the
+first version, and it was wrong in the very list this was built for: its later pages write the notes from the LEFT of their column,
+and "fs" there stood nearer "Master". A piece of text belongs to the column its middle is in.
+A row is a take when its take cell is a number. A line without one, close under a take, with words only in the other columns, is
+the rest of that take's note; a date is not. A new part starts where the take number does not go up.
+
+**The rules** are in `plan()` and in the header's comment, with the person's own words. `Change::id` must start as the null Uuid
+(a default `juce::Uuid` is a random one: the test for "no such take" caught that).
+
+**Checked against the real list** (kept out of the repository): `pdftotext -bbox` gave the words with their boxes; the takes' rows
+were put together from those by the columns' x ranges and compared - 284 of 284 the same in take, FROM and TO.
+
+**The samples** in `tests/data` are made up: `take_list_sample.pdf` is written by `tools/take-list/make_sample.py` in the real
+list's construction (tokens on lines of their own, Type0 fonts whose codes are scrambled, `/Length` after the stream, a second page
+without titles); `take_list_browser.pdf` is `tools/take-list/browser_sample.html` printed by Chromium.
+
+**Not done:** the list's time of day is read and shown nowhere (it could confirm that a take of the list IS the take of that number,
+against the take's own recording time); a CSV of the same list would be a few lines more (`parse` only needs cells).
+
 ## 3.84.0 - the edit window's "fx joins" tick box (30 November 2026; fermata:Live 0.10.27)
 
 **The model** (`src/core/Edit.h`): `EditDef::showFxJoins` (true) and `isHiddenJoin (k)` = `! showFxJoins && isFixJoin (k) && !

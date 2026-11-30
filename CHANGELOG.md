@@ -6,6 +6,51 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 3.85.0
+Built 30 November 2026 (the conversation for both programs), with Claude Fable. Asked for that day, with a two-day session's take list
+(a spreadsheet saved as a PDF: eight pages, 284 takes of nine pieces): "It contains all the pieces we recorded ... with the names on,
+what range of bars were recorded in each take. I'd like fermata to be able to import this PDF and intelligently understand which takes
+contain which bars based on this list and which piece (take window) it all belongs to, so I don't have to go in an manually insert all
+the data", and "this is a decisive list and I'd want it to overright what I already have in (or give me the option to overright or not)".
+- **Import a take list** - in the Take Windows menu: "Import a take list (PDF): the takes' bars and notes...". Choose the PDF, and a
+  window shows what the list would do before anything is done:
+  - the list in its **parts** - a part is a run of takes that counts up from a low number, with the name written beside its first
+    take - each with a box for **the take window it belongs to**. fermata sets the box where the names are alike ("Night Ferry - 2
+    Crossing" is "Night Ferry 2 Crossing"); you set it where it could not (a part with no name in the list, or a piece recorded in two
+    sittings: fermata gives a take window to one part only, the one it fits best);
+  - under each part a row for every take: what the list says, **the bars the take has now, the bars it would get**, and the list's
+    note. A take whose bars the list would replace shows both, in amber; a take of the list that the take window does not have is
+    said so;
+  - **Replace bars that are already entered** (ticked: the list is the truth; not ticked: only takes with no bars get them) and
+    **Add the list's notes to the takes' notes**;
+  - **Import** (on the left) does it all as **one step of undo**; **Cancel** does nothing.
+- **The rules**, as given: the list's take 7 is that take window's take 7. FROM is a number, or "Top" (bar 1). TO is a number; "End"
+  is the piece's last bar - the take window's "bars in the piece" when that is entered, else the highest bar the list names for the
+  piece. **An empty TO cell: the bar the take already ends in, when one was entered - else the FROM bar.** A number in the list always
+  wins. "fs" (a false start) is a note, never a dud. Notes are added to what a take already has, never instead of it, and never
+  twice: importing the same list again changes nothing.
+- The pieces of the edits that came from those takes get the bars too (the score's marks and the take chart read them there), as
+  when bars are typed in the take window.
+- **How it reads the PDF.** fermata now reads a PDF's text together with where each piece of it stands on the page
+  (`src/ui/PdfText.h`: the file's objects, fonts and their letter tables, and the pages' drawing commands - nothing but what JUCE
+  already has). A table can only be read back that way: a row with an empty cell has nothing where the cell is, and only where the
+  rest stands says which cell it was. The row of titles is found by its words ("Take", "From", "To"; whatever is above it - the
+  session's details - is left alone), and where one column ends and the next begins is taken from the takes' rows themselves.
+- **What it cannot read:** a scan or a photograph of a list (there is no text in those, only a picture) and a PDF locked with a
+  password - each is said in words. A list whose table has no "Take" and "From"/"To" titles is said so too.
+- **Checked here** with the list this was built for (it stays out of the repository: it is a person's own): all 284 rows, their
+  take numbers, FROM and TO cells came out the same as from an independent reader of the same file (pdftotext), including the 19
+  rows with an empty TO. Working on the columns' edges also showed 8 notes on the later pages that a first version had filed under
+  "Master" - they are written from the left edge of the notes column there, and are now notes.
+- Tests (`tests/takelist_test.cpp`, run by the core test script): two made-up lists - one built like a spreadsheet's PDF
+  (`tools/take-list/make_sample.py`), one printed from a browser, which draws letter by letter - the rules above one by one, and
+  files that are not what they should be: cut short at 65 lengths, 400 with bytes changed at random, a locked one, an empty page,
+  objects that point at each other for ever. Run as well under the address and undefined-behaviour checks, and 4,500 damaged
+  copies of three PDFs put through the reader there: no fault, nothing that does not come back.
+- Also checked: fermata built here; the new window in the fit check at two screen sizes; the check for names that Windows' headers
+  break. Not checked: the file chooser and the clicks (no mouse here), and a take list from another program than these two.
+- fermata:Live is not changed by this build (nothing shared changed).
+
 ## 3.84.0
 Built 30 November 2026 (the conversation for both programs), with Claude Fable. Asked for on 29 November: "Maybe we could get a
 show/hide fx crossfades. Just because of the sheer amount of little audio edits we make at the final stages of noise reduction etc...

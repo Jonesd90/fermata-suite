@@ -100,6 +100,16 @@ public:
             // cut the edit's longest piece in three.
             add ("editwindow-fx", [this, edit] { fxJoins (edit, true); if (app.showEdit) app.showEdit (edit); });
             add ("editwindow-fx-hidden", [this, edit] { fxJoins (edit, false); if (app.showEdit) app.showEdit (edit); });
+            // 3.85.0: "Import a take list", with the made-up list of the tests. So that the picture has rows of every kind, the first take
+            // window is given the name of one of the list's pieces and bars for one of its takes that the list would replace. Last of all.
+            add ("takelist", [this]
+            {
+                if (app.project.takeWindows.empty() || ! app.showTakeList) return;
+                auto& w = *app.project.takeWindows.front();
+                w.name = "Harbour Lights";
+                for (auto& g : w.groups) if (g.number == 2) { g.barIn = 3; g.barOut = 60; }
+                app.showTakeList (juce::File (__FILE__).getParentDirectory().getParentDirectory().getParentDirectory().getChildFile ("tests/data/take_list_sample.pdf"));
+            });
         }
         begin();
     }

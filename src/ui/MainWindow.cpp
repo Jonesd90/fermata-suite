@@ -13,6 +13,7 @@
 #include "HelpMenu.h"
 #include "RecPrePanel.h"
 #include "TakeMatchPanel.h"
+#include "TakeListWindow.h"
 
 namespace td
 {
@@ -1598,6 +1599,7 @@ void MainComponent::showTakesMenu()
     m.addItem (1000, "New take window...");
     m.addItem (1001, "Import a take window file (.fmtake, or its .bak)...");
     m.addItem (1002, "Find missing audio files...");
+    m.addItem (1003, "Import a take list (PDF): the takes' bars and notes...", i > 1);          // 3.85.0 (TakeListWindow.h)
     if (i > 1) { m.addSeparator(); m.addSubMenu ("Delete a take window", del); }
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&takesButton), [this] (int r)
     {
@@ -1609,6 +1611,7 @@ void MainComponent::showTakesMenu()
         }
         else if (r == 1001) importWindowFileDialog (false);
         else if (r == 1002) relinkAudioDialog (false, juce::Uuid::null());
+        else if (r == 1003) importTakeListDialog (app);
         else if (r > 2000 && (size_t) (r - 2000) <= app.project.takeWindows.size())
         {
             const auto id = app.project.takeWindows[(size_t) r - 2001]->id; const auto nm = app.project.takeWindows[(size_t) r - 2001]->name;

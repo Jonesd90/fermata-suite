@@ -288,6 +288,7 @@ struct AppContext : private juce::Timer, private juce::ChangeListener
     std::function<void (const juce::Uuid& editId)> showVideo;                                    // 3.68.0: the edit's video picture in a window of its own (Video.h; key "video:<edit id>")
     std::function<void (const juce::String& key, juce::Component* over)> bringWindowOver;        // 3.68.0: an open window of this key moved over the window 'over' is in (and to the front)
     std::function<void (const juce::Uuid& editId, juce::Component* parent)> showVersions;        // Find other versions (3.5.0): the window, from the edit window's right-click menu
+    std::function<void (const juce::File& pdf)> showTakeList;                                    // 3.85.0: the "Import a take list" window for this PDF (TakeListWindow.h; the file has been read once already and found to hold a list)
     std::function<bool (const juce::String& key)> windowIsOpen;       // is the program window with this key open ("trim:<edit id>", "bounce:<edit id>")? The edit window lights its Trim and Bounce Out buttons from it
     /** "Find missing audio files": the folder chooser and the search (the main window). Set by the main window. */
     std::function<void()> findMissingAudio;
