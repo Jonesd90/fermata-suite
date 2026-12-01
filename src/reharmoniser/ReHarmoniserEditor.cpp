@@ -206,13 +206,34 @@ private:
 const juce::uint32 kVoiceCols[] = { 0xffff6b6b, 0xffffd166, 0xff06d6a0, 0xff4cc9f0, 0xffc77dff, 0xfff4a261, 0xffa8dadc, 0xffe5989b };
 
 /** One voice found on the note (3.87.0: two lines - the track it stands out on and how far it is from the target; then what it is and what a move
-    leaves of it). */
+    leaves of it. 3.88.0: a ticked voice has a third - how far it goes and how much of its wobble it keeps). */
 struct ReHarmoniserEditor::VoiceRowC : public juce::Component, public juce::SettableTooltipClient
 {
-    static constexpr int kHeight = 36;
-    juce::ToggleButton tick; juce::Colour col; juce::String name, text, desc; double strength = 0.0; bool warn = false;
-    VoiceRowC() { tick.setWantsKeyboardFocus (false); tick.setColour (juce::ToggleButton::tickColourId, cAmber); addAndMakeVisible (tick); }
-    void resized() override { tick.setBounds (0, 0, 26, 22); }
+    static constexpr int kHeight = 36, kOpenHeight = 58;
+    juce::ToggleButton tick; juce::Slider far, wob; juce::Colour col; juce::String name, text, desc; double strength = 0.0; bool warn = false, open = false;
+    VoiceRowC()
+    {
+        tick.setWantsKeyboardFocus (false); tick.setColour (juce::ToggleButton::tickColourId, cAmber); addAndMakeVisible (tick);
+        auto bar = [this] (juce::Slider& sl, double hi, const char* word, const juce::String& tip)
+        {
+            sl.setSliderStyle (juce::Slider::LinearBar); sl.setRange (0.0, hi, 5.0); sl.setValue (100.0, juce::dontSendNotification);
+            sl.setScrollWheelEnabled (false); sl.setWantsKeyboardFocus (false); sl.setTextBoxIsEditable (false); sl.setDoubleClickReturnValue (true, 100.0);
+            sl.textFromValueFunction = [word] (double v) { return juce::String (word) + " " + juce::String ((int) std::lround (v)) + " %"; };
+            sl.setColour (juce::Slider::backgroundColourId, cBg); sl.setColour (juce::Slider::trackColourId, cAmberDim); sl.setColour (juce::Slider::textBoxTextColourId, cLight);
+            sl.setColour (juce::Slider::textBoxOutlineColourId, cLine);
+            sl.setTooltip (tip); sl.updateText(); addChildComponent (sl);
+        };
+        bar (far, 100.0, "How far", "How much of the way to the target this voice is moved. 100 % puts it dead on the target; a little less (85 to 95 %) leaves it a few cents off, as a player would be. Drag; double-click for 100 %.");
+        bar (wob, 200.0, "Wobble", "How much of this voice's own pitch wobble (its vibrato) the moved voice keeps: 100 % as played, 0 % a straight line, 200 % twice as wide. Its loudness wobble always stays as played. Drag; double-click for 100 %.");
+    }
+    int height() const { return open ? kOpenHeight : kHeight; }
+    void setOpen (bool o) { open = o; far.setVisible (o); wob.setVisible (o); }
+    void resized() override
+    {
+        tick.setBounds (0, 0, 26, 22);
+        const int w2 = juce::jmax (40, (getWidth() - 50 - 6 - 2) / 2);
+        far.setBounds (50, kHeight, w2, 18); wob.setBounds (50 + w2 + 6, kHeight, w2, 18);
+    }
     void paint (juce::Graphics& g) override
     {
         const int w = getWidth(), barW = 40, centsW = 58;
@@ -1197,9 +1218,9 @@ ReHarmoniserEditor::ReHarmoniserEditor() : bar (progressValue)
     addChildComponent (voiceTarget);
     styleLabel (voiceInfo, cText, 11.5f); voiceInfo.setMinimumHorizontalScale (1.0f); voiceInfo.setJustificationType (juce::Justification::topLeft); addChildComponent (voiceInfo);
     styleLabel (voiceWarn, cWarn, 11.5f); voiceWarn.setMinimumHorizontalScale (1.0f); voiceWarn.setJustificationType (juce::Justification::topLeft); addChildComponent (voiceWarn);
-    voiceWarn.setTooltip ("A move follows one line per voice. A voice that is wide - a section of players a little apart, or a vibrato too wide to follow beside another voice - is only partly on that line: the part on it moves, the rest stays where it was, and the two are heard together. Moving the voices that are single lines to the wide one avoids it.");
+    voiceWarn.setTooltip ("A move follows one line per voice and takes what lies on it. A voice that is too close to the voice beside it to be told from it (under about 20 cents), or whose vibrato is too wide to follow there, is only partly on its line: that part moves, the rest stays where it was, and the two are heard together. Moving the voices that do move whole to it avoids that.");
     styleButton (voiceSteerBtn); addChildComponent (voiceSteerBtn);
-    voiceSteerBtn.setTooltip ("Leaves the wide voice where it is and moves the others to it: they move whole, so nothing is left behind.");
+    voiceSteerBtn.setTooltip ("Leaves that voice where it is and moves the others to it: they move whole, so nothing is left behind.");
     voiceSteerBtn.onClick = [this]
     {
         if (! vcand.has || voiceSteerTo < 0) return;
@@ -1612,7 +1633,12 @@ void renderCorrection (const Correction& c, Block& out, int rate, double origin,
             const Block sg = take (i0, i1);
             Vec visUse; if (! e.vis.empty()) for (size_t k = 0; k < use.size(); ++k) visUse.push_back (use[k] < e.vis.size() ? e.vis[use[k]] : 0.0);         // (the See gains of the channels that are worked on)
             const auto trk = voiceInputs (spansOf (sg), rate, e.vs.fT, visUse);
-            put (retuneVoices (sg, rate, origin + (double) i0 / rate, e.vs.fT, e.vs.ts, e.vs.C, e.offs, e.vs.t0, e.vs.t1, trk, sub), i0);
+            VoiceMoveOptions how; how.wobble = e.vwob;                                       // 3.88.0: each voice's wobble; and its own tracks, as channels of sg
+            {
+                const auto own = voiceOwnTracks (e.vs); how.own.resize (own.size());
+                for (size_t j = 0; j < own.size(); ++j) for (int ch : own[j]) for (size_t q = 0; q < use.size(); ++q) if ((int) use[q] == ch) how.own[j].push_back ((int) q);
+            }
+            put (retuneVoices (sg, rate, origin + (double) i0 / rate, e.vs.fT, e.vs.ts, e.vs.C, e.offs, e.vs.t0, e.vs.t1, trk, sub, 12, 45.0, 0.15, 0.8, true, &how), i0);
             continue;
         }
         if (e.isBrush)
@@ -1706,6 +1732,8 @@ void ReHarmoniserEditor::rebuildVoiceRows()
             r->name = voiceName (vcand.vs, j);
             r->tick.setToggleState (j < ticks.size() && ticks[j], juce::dontSendNotification);
             r->tick.onClick = [this] { if (vcand.preview) auditionStale = true; updateVoiceTexts(); updateButtons(); resized(); };
+            r->far.onValueChange = [this] { if (vcand.preview) auditionStale = true; updateVoiceTexts(); };
+            r->wob.onValueChange = [this] { if (vcand.preview) auditionStale = true; updateVoiceTexts(); };
             voiceRowsHolder.addAndMakeVisible (*r);
             voiceRows.push_back (std::move (r));
         }
@@ -1733,18 +1761,20 @@ void ReHarmoniserEditor::updateVoiceTexts()
     }
     const auto& vs = vcand.vs; const auto tgt = voiceTargetNow();
     const Vec cents = voiceCentsFromTarget (vs, tgt), means = vs.means();
-    std::vector<bool> ticks; for (auto& r : voiceRows) ticks.push_back (r->tick.getToggleState());
+    std::vector<bool> ticks; Vec far; for (auto& r : voiceRows) { ticks.push_back (r->tick.getToggleState()); far.push_back (r->far.getValue() / 100.0); }
     if (tgt.voice >= 0 && (size_t) tgt.voice < ticks.size()) ticks[(size_t) tgt.voice] = false;
-    const Vec offs = voiceOffsets (vs, tgt, ticks);
+    const Vec offs = voiceOffsets (vs, tgt, ticks, far);
     // the rows: how far each voice is from the target, what it is, and what a move leaves of it
     juce::StringArray wide; double worst = 0.0;
     for (size_t j = 0; j < voiceRows.size(); ++j)
     {
         auto& r = *voiceRows[j];
-        const bool isTarget = tgt.voice == (int) j, moving = std::abs (offs[j]) >= 0.5;
+        const bool isTarget = tgt.voice == (int) j;
         r.text = isTarget ? juce::String ("target") : centsText (cents[j]);
         r.tick.setEnabled (! isTarget);                                           // (the voice the others are moved to stays where it is)
         if (isTarget) r.tick.setToggleState (false, juce::dontSendNotification);
+        r.setOpen (ticks[j]);                                                     // (3.88.0: a ticked voice shows how far it goes and how much of its wobble it keeps)
+        const bool moving = std::abs (offs[j]) >= 0.5 || (ticks[j] && std::abs (r.wob.getValue() - 100.0) > 0.5);
         juce::String d, tip = r.name + ": " + (isTarget ? juce::String ("the others are moved to where it is now.") : std::abs (cents[j]) < 0.5 ? juce::String ("on the target.")
                                                                   : juce::String (std::abs (cents[j]), 1) + (cents[j] > 0 ? " cents above the target." : " cents below the target."));
         bool partly = false;
@@ -1757,8 +1787,11 @@ void ReHarmoniserEditor::updateVoiceTexts()
             if (inf.left >= 0.0) d += partly ? ": a move leaves " + juce::String (fractionWords (inf.left)) + " behind" : juce::String (": moves whole");
             tip << " It stands out most on " << channelName (inf.channel) << " (" << (int) std::lround (100.0 * inf.share) << " % of the voices' sound there). About "
                 << (int) std::lround (inf.width) << " cents wide; the line a move follows swings " << (int) std::lround (inf.wobble) << " cents.";
-            if (inf.left >= 0.0) tip << " A trial move on its own tracks left " << (int) std::lround (100.0 * inf.left) << " % of it at the old pitch.";
+            if (inf.left >= 0.0) tip << " A trial move on its own tracks left " << (inf.left < 0.095 ? juce::String (100.0 * inf.left, 1) : juce::String ((int) std::lround (100.0 * inf.left))) << " % of it at the old pitch.";
+            if (inf.followOwn) tip << " When it is moved, its pitch is followed on its own tracks, where it is nearly alone.";
         }
+        if (ticks[j] && std::abs (offs[j]) >= 0.5 && far[j] < 0.995)
+            tip << " At " << (int) std::lround (100.0 * far[j]) << " % of the way it ends " << juce::String (std::abs (cents[j] + offs[j]), 1) << (cents[j] + offs[j] > 0 ? " cents above the target." : " cents below the target.");
         if (moving && partly) { wide.add (r.name); worst = juce::jmax (worst, vs.info[j].left); }
         r.desc = d; r.warn = moving && partly; r.setTooltip (tip); r.repaint();
     }
@@ -1792,7 +1825,7 @@ void ReHarmoniserEditor::updateVoiceTexts()
     if (! wide.isEmpty())
     {
         const bool one = wide.size() == 1;
-        w = wide.joinIntoString (" and ") + (one ? " is" : " are") + " too wide to move whole: " + juce::String (fractionWords (worst)) + " of " + (one ? "it" : "the widest")
+        w = wide.joinIntoString (" and ") + " cannot be moved whole: " + juce::String (fractionWords (worst)) + " of " + (one ? "it" : "the worst of them")
           + " would stay at the old pitch and sound hollow beside the rest.";
         const int p = voiceSteer (vs, tgt, ticks);
         if (p >= 0)
@@ -1841,7 +1874,8 @@ void ReHarmoniserEditor::findVoices()
             {
                 const auto& inf = vcand.vs.info[j];
                 logLine << (j > 0 ? "; " : "") << voiceName (vcand.vs, j) << " " << juce::String (vcand.vs.means()[j], 1) << " c, on " << channelName (inf.channel) << " (share " << juce::String (inf.share, 2)
-                        << "), width " << juce::String (inf.width, 1) << " c, line swing " << juce::String (inf.wobble, 1) << " c, trial move left " << (inf.left >= 0.0 ? juce::String (100.0 * inf.left, 1) + " %" : juce::String ("not measured"));
+                        << "), width " << juce::String (inf.width, 1) << " c, line swing " << juce::String (inf.wobble, 1) << " c, trial move left " << (inf.left >= 0.0 ? juce::String (100.0 * inf.left, 1) + " %" : juce::String ("not measured"))
+                        << (inf.followOwn ? ", followed on its own tracks" : "");
             }
         }
         if (host.log) host.log ("Re-HarmoniSer: voices found on " + noteName (vcand.vs.midi) + " at " + fmtTime (vcand.vs.t0) + " (cents from that note at A = " + juce::String (vcand.vs.a4, 1) + " Hz"
@@ -1856,9 +1890,14 @@ bool ReHarmoniserEditor::makeVoiceEdit (NoteEdit& e) const
     if (! vcand.has || voiceRows.size() != vcand.vs.C.size()) return false;
     e.isVoices = true; e.vs = vcand.vs; e.vis = seeGainsDb(); e.vto = voiceTargetNow(); e.vref = vcand.ref;
     e.vticks.assign (voiceRows.size(), false);
-    for (size_t j = 0; j < voiceRows.size(); ++j) e.vticks[j] = voiceRows[j]->tick.getToggleState() && e.vto.voice != (int) j;
-    e.offs = voiceOffsets (e.vs, e.vto, e.vticks);
-    for (double o : e.offs) if (std::abs (o) >= 0.5) return true;                    // (a ticked voice that is already on the target moves nowhere)
+    e.vfar.assign (voiceRows.size(), 1.0); e.vwob.assign (voiceRows.size(), 1.0);
+    for (size_t j = 0; j < voiceRows.size(); ++j)
+    {
+        e.vticks[j] = voiceRows[j]->tick.getToggleState() && e.vto.voice != (int) j;
+        if (e.vticks[j]) { e.vfar[j] = voiceRows[j]->far.getValue() / 100.0; e.vwob[j] = voiceRows[j]->wob.getValue() / 100.0; }      // (only a ticked voice's own settings count)
+    }
+    e.offs = voiceOffsets (e.vs, e.vto, e.vticks, e.vfar);
+    for (size_t j = 0; j < e.offs.size(); ++j) if (std::abs (e.offs[j]) >= 0.5 || std::abs (e.vwob[j] - 1.0) > 0.005) return true;       // (a ticked voice that is on the target, with its wobble as played, moves nowhere)
     return false;
 }
 
@@ -1867,14 +1906,15 @@ juce::String ReHarmoniserEditor::voiceReport (const NoteEdit& e) const
     juce::StringArray whole, part; double worst = 0.0;
     for (size_t j = 0; j < e.offs.size() && j < e.vs.info.size(); ++j)
     {
-        if (std::abs (e.offs[j]) < 0.5 || e.vs.info[j].left < 0.0) continue;
+        const bool wobbled = j < e.vwob.size() && std::abs (e.vwob[j] - 1.0) > 0.005;
+        if ((std::abs (e.offs[j]) < 0.5 && ! wobbled) || e.vs.info[j].left < 0.0) continue;
         if (e.vs.info[j].partly()) { part.add (voiceName (e.vs, j)); worst = juce::jmax (worst, e.vs.info[j].left); } else whole.add (voiceName (e.vs, j));
     }
     juce::String s;
     if (! part.isEmpty())
     {
         const juce::String f (fractionWords (worst));
-        s << f.substring (0, 1).toUpperCase() << f.substring (1) << " of " << part.joinIntoString (" and ") << " is still at its old pitch (too wide to move whole).";
+        s << f.substring (0, 1).toUpperCase() << f.substring (1) << " of " << part.joinIntoString (" and ") << " is still at its old pitch (it cannot be moved whole).";
     }
     if (! whole.isEmpty()) s << (s.isEmpty() ? "" : " ") << whole.joinIntoString (" and ") << " moved whole.";
     return s;
@@ -1884,7 +1924,7 @@ void ReHarmoniserEditor::previewVoices()
 {
     if (busy) return;
     NoteEdit e;
-    if (! makeVoiceEdit (e)) { setStatus (vcand.has ? "Nothing would move: tick a voice that is not already on the target." : "Press Find voices first, then tick the voices to move.", true); return; }
+    if (! makeVoiceEdit (e)) { setStatus (vcand.has ? "Nothing would move: tick a voice that is not already on the target (or change a ticked voice's Wobble)." : "Press Find voices first, then tick the voices to move.", true); return; }
     vcand.preview = true;
     const juce::String rep = voiceReport (e);
     renderAndSet (true, [this, rep] { setStatus ("Playing the voices moved. " + (rep.isEmpty() ? juce::String() : rep + " ") + "Apply correction keeps it; Original compares."); afterAudition(); });
@@ -1896,7 +1936,7 @@ void ReHarmoniserEditor::applyVoices()
     NoteEdit e;
     if (! makeVoiceEdit (e)) { setStatus (vcand.has ? "Nothing to apply: tick a voice that is not already on the target." : "Nothing to apply: press Find voices, tick the voices to move, then Apply correction.", true); return; }
     e.id = nextId++;
-    int moved = 0; size_t only = 0; for (size_t j = 0; j < e.offs.size(); ++j) if (std::abs (e.offs[j]) >= 0.5) { ++moved; only = j; }
+    int moved = 0; size_t only = 0; for (size_t j = 0; j < e.offs.size(); ++j) if (std::abs (e.offs[j]) >= 0.5 || std::abs (e.vwob[j] - 1.0) > 0.005) { ++moved; only = j; }
     e.t0 = e.vs.t0; e.t1 = e.vs.t1;
     e.label = moved == 1 ? voiceName (e.vs, only) + " " + centsText (e.offs[only]) + " at " + fmtTime (e.t0)
                          : "Voices at " + fmtTime (e.t0) + "   " + juce::String (moved) + " moved";
@@ -1905,7 +1945,9 @@ void ReHarmoniserEditor::applyVoices()
     {
         juce::String l = "Re-HarmoniSer: voices at " + fmtTime (e.t0) + " moved to " + (e.vto.voice >= 0 ? "where " + voiceName (e.vs, (size_t) e.vto.voice) + " is"
                                                                                                      : noteName (e.vs.midi) + " at A = " + juce::String (e.vto.a4, 1) + " Hz") + ":";
-        for (size_t j = 0; j < e.offs.size(); ++j) if (std::abs (e.offs[j]) >= 0.5) l << " " << voiceName (e.vs, j) << " " << juce::String (e.offs[j], 1) << " c;";
+        for (size_t j = 0; j < e.offs.size(); ++j)
+            if (std::abs (e.offs[j]) >= 0.5 || std::abs (e.vwob[j] - 1.0) > 0.005)
+                l << " " << voiceName (e.vs, j) << " " << juce::String (e.offs[j], 1) << " c (" << (int) std::lround (100.0 * e.vfar[j]) << " % of the way, wobble " << (int) std::lround (100.0 * e.vwob[j]) << " %);";
         host.log (l + (rep.isEmpty() ? juce::String() : " " + rep));
     }
     edits.push_back (e); undone.clear();
@@ -1927,7 +1969,12 @@ void ReHarmoniserEditor::loadVoicesAsPending (const NoteEdit& e)
     vcand = VCand(); vcand.has = true; vcand.vs = e.vs; vcand.preview = true; vcand.ref = e.vref;
     rebuildVoiceTargets (&e.vto);
     rebuildVoiceRows();
-    for (size_t j = 0; j < voiceRows.size() && j < e.vticks.size(); ++j) voiceRows[j]->tick.setToggleState (e.vticks[j], juce::dontSendNotification);
+    for (size_t j = 0; j < voiceRows.size() && j < e.vticks.size(); ++j)
+    {
+        voiceRows[j]->tick.setToggleState (e.vticks[j], juce::dontSendNotification);
+        if (j < e.vfar.size()) voiceRows[j]->far.setValue (100.0 * e.vfar[j], juce::dontSendNotification);
+        if (j < e.vwob.size()) voiceRows[j]->wob.setValue (100.0 * e.vwob[j], juce::dontSendNotification);
+    }
     updateVoiceTexts();
     rebuildEditsList(); openSection (2); setStatus ("Taken back out of Corrected Notes. Change the ticks, then Apply correction again.");
     renderAndSet (true);
@@ -1940,8 +1987,8 @@ void ReHarmoniserEditor::checkStep (const juce::String& what)
     VoiceSet vs; vs.t0 = 0.3; vs.t1 = juce::jmax (1.2, juce::jmin (dur, 2.4)); vs.midi = 67; vs.a4 = 445.6; vs.fT = midiHz (67, 445.6);
     for (double t = vs.t0 + 0.3; t < vs.t1 - 0.3 + 1e-9; t += 0.15) vs.ts.push_back (t);
     vs.C = { Vec (vs.ts.size(), -23.0), Vec (vs.ts.size(), 6.0) }; vs.strength = { 0.89, 1.0 };
-    VoiceInfo a; a.channel = 0; a.share = 0.83; a.named = true; a.width = 22.0; a.wobble = 7.0; a.left = 0.18;
-    VoiceInfo b; b.channel = orig->size() > 1 ? 1 : 0; b.share = 0.94; b.named = true; b.width = 6.0; b.wobble = 5.0; b.left = 0.03;
+    VoiceInfo a; a.channel = 0; a.share = 0.83; a.named = true; a.width = 22.0; a.wobble = 7.0; a.left = 0.18; a.own = { 0 };
+    VoiceInfo b; b.channel = orig->size() > 1 ? 1 : 0; b.share = 0.94; b.named = true; b.width = 6.0; b.wobble = 5.0; b.left = 0.01; b.own = { b.channel }; b.followOwn = true;
     vs.info = { a, b };
     vcand = VCand(); vcand.has = true; vcand.vs = vs; vcand.ref.measured = true; vcand.ref.weak = true; vcand.ref.span = 5.2; vcand.ref.note = 2.7;
     VoiceTarget measured; measured.a4 = vs.a4;
@@ -2381,12 +2428,11 @@ void ReHarmoniserEditor::resized()
             {
                 const int hh = found ? 0 : textHeight (voiceHelp, s.getWidth(), 50);
                 const int ih = found ? textHeight (voiceInfo, s.getWidth(), 20) - 4 : 0, wh = warn ? textHeight (voiceWarn, s.getWidth(), 20) - 4 : 0;      // (the lines sit close: every pixel counts on a small screen)
-                const int fixedH = hh + 26 + (found ? 28 + ih + wh + (steer ? 26 : 0) : 0) + 32;
-                const int rowsWant = found ? (int) voiceRows.size() * VoiceRowC::kHeight : 0;
-                const int rowsH = found ? juce::jlimit (juce::jmin (rowsWant, VoiceRowC::kHeight * 3 / 2), rowsWant, s.getHeight() - fixedH) : 0;
+                const int fixedH = hh + (found ? 28 + ih + wh + (steer ? 26 : 0) : 0) + 2 + 28 + 4;
+                int rowsWant = 0; if (found) for (auto& r : voiceRows) rowsWant += r->height();
+                const int rowsH = found ? juce::jlimit (juce::jmin (rowsWant, VoiceRowC::kOpenHeight), rowsWant, s.getHeight() - fixedH) : 0;
                 auto b = s.removeFromTop (juce::jmin (fixedH + rowsH, s.getHeight()));
                 if (! found) voiceHelp.setBounds (b.removeFromTop (hh));
-                auto b0 = b.removeFromTop (26); voiceFindBtn.setBounds (b0.removeFromLeft (100));
                 if (found)
                 {
                     voiceTarget.setBounds (b.removeFromTop (28).reduced (0, 1));
@@ -2394,12 +2440,13 @@ void ReHarmoniserEditor::resized()
                     voiceRowsView.setBounds (b.removeFromTop (rowsH));
                     const int rw = voiceRowsView.getWidth() - (rowsWant > rowsH ? 12 : 0);
                     voiceRowsHolder.setSize (juce::jmax (100, rw), rowsWant);
-                    for (size_t r = 0; r < voiceRows.size(); ++r) voiceRows[r]->setBounds (0, (int) r * VoiceRowC::kHeight, voiceRowsHolder.getWidth(), VoiceRowC::kHeight);
+                    int y = 0; for (auto& r : voiceRows) { r->setBounds (0, y, voiceRowsHolder.getWidth(), r->height()); y += r->height(); }
                     if (warn) voiceWarn.setBounds (b.removeFromTop (wh));
                     if (steer) voiceSteerBtn.setBounds (b.removeFromTop (26));
                 }
                 b.removeFromTop (2);
-                auto b1 = b.removeFromTop (28); voiceApplyBtn.setBounds (b1.removeFromLeft (130)); b1.removeFromLeft (4); voiceDiscardBtn.setBounds (b1.removeFromLeft (90));
+                // 3.88.0: the three buttons share one line (Find voices had one to itself), which is the room a ticked voice's own controls take
+                auto b1 = b.removeFromTop (28); voiceFindBtn.setBounds (b1.removeFromLeft (96)); b1.removeFromLeft (4); voiceApplyBtn.setBounds (b1.removeFromLeft (128)); b1.removeFromLeft (4); voiceDiscardBtn.setBounds (b1.removeFromLeft (84));
                 s.removeFromTop (4);
             }
         }

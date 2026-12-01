@@ -130,9 +130,13 @@ struct VoiceInfo
     double width = 0.0;      // cents: how wide the voice is on its own tracks (the middle 80 % of its sound round its slow line; a steady single line is a few cents)
     double wobble = 0.0;     // cents: how far the line a move follows swings round that slow line (a vibrato it follows). A width no bigger than this is one line moving
     double left = -1.0;      // 0..1: how much of its sound a move leaves at the old pitch, found by making the move on its own tracks (-1 = not measured)
-    /** A move takes only part of this voice (a twelfth of it or more stays where it was): it is too wide to move whole - players a little apart, or a vibrato
-        too wide to follow beside another voice. What stays sounds beside what moved: a hollow, doubled note. (Single lines measure under 0.06, the
-        violin section this was made for 0.13 to 0.19; a section with a dull sound can come out under the line, and then it does move nearly whole.) */
+    std::vector<int> own;    // 3.88.0: its own tracks - 'channel' first, then up to three more channels that hear it as clearly (it is judged there)
+    bool followOwn = false;  // 3.88.0: followed on those tracks, a move takes more of it than followed on the loudest channels (so a move does follow it there)
+    /** A move takes only part of this voice (a twelfth of it or more stays where it was): it cannot be moved whole - it is too close to the voice beside
+        it to be told from it, or its vibrato is too wide to follow there. What stays sounds beside what moved: a hollow, doubled note.
+        (As 3.87.0 moved voices - a 0.2 s window at every overtone - single lines measured under 0.06 and the violin section this was made for 0.13 to
+        0.19. With 3.88.0's windows that section measures 0.03 and a single line under 0.02: what still comes out over the line is two voices under
+        about 20 cents apart, which leave a fifth of each other behind.) */
     bool partly() const { return left >= 0.08; }
 };
 struct VoiceSet
@@ -156,8 +160,10 @@ double voiceTargetCents (const VoiceSet&, const VoiceTarget&);
 Vec voiceCentsFromTarget (const VoiceSet&, const VoiceTarget&);
 /** The ticks a target starts with: every voice more than 6 cents from it. */
 std::vector<bool> voiceDefaultTicks (const VoiceSet&, const VoiceTarget&);
-/** The move of every voice for a target and a tick list (cents; 0 = it stays: not ticked, or it is where the target is). */
-Vec voiceOffsets (const VoiceSet&, const VoiceTarget&, const std::vector<bool>& ticks);
+/** The move of every voice for a target and a tick list (cents; 0 = it stays: not ticked, or it is where the target is).
+    howFar (3.88.0): for each voice, the share of the way to the target it goes (1 = all the way, 0.85 = it stops 15 % short; empty = 1 for all). A voice
+    put dead on the target every time is what no player does. */
+Vec voiceOffsets (const VoiceSet&, const VoiceTarget&, const std::vector<bool>& ticks, const Vec& howFar = {});
 /** Is a reference A4 that was measured from 'measuredSeconds' of music, for a note 'noteSeconds' long inside it, too thin to trust? It is when there
     is less music round the note than the note itself, or under 4 seconds of it: then the note - with whatever is out of tune on it - is most of
     what was measured, and the "reference" is a blend of the very voices it is meant to judge (the user's first note, 30 November 2026: a flute
@@ -172,9 +178,37 @@ int voiceSteer (const VoiceSet&, const VoiceTarget&, const std::vector<bool>& ti
 /** A share (0..1) in words: "hardly any", "about a tenth", "about a fifth" ... "most". */
 std::string fractionWords (double share);
 
-/** Moves each voice j by offs[j] cents (0 = leave alone), in every channel the same way. */
+/** 3.88.0: how long the window of a voice move's fit is at each overtone (seconds; [h - 1], h = 1..nh). A voice's loudness can only change as fast as
+    the window lets it (its amplitude is a straight line across each one), so the 0.2 s that every overtone had smoothed a vibrato in the loudness away:
+    about 60 % of a 5.5 Hz one arrived (the user, of a flute moved to the violins, 30 November 2026: "It still sounds a tiny bit robotic"). The window
+    is now as short as keeping the voices apart allows: two waves of the smallest distance between two voices at that overtone (in Hz it grows with
+    the overtone, so the higher ones get short windows), never shorter than 0.05 s or than what keeps a voice with nothing found beside it within
+    50 cents of its line, never longer than the 0.2 s it was. A wide voice gains too: more of it lies inside a shorter window's reach. */
+Vec voiceMoveWindows (double fT, const std::vector<Vec>& C, int nh);
+
+/** 3.88.0: how voices are moved, beyond how far. */
+struct VoiceMoveOptions
+{
+    /** For each voice: how much of its own pitch wobble (what its followed line does round its slow line: a vibrato) the moved voice keeps. 1 = as
+        played, 0 = a straight line, 2 = twice as wide. Empty = 1 for all. A voice whose wobble is not 1 is "moved" even when its offset is 0. Its
+        loudness wobble is not touched: that always arrives as played. */
+    Vec wobble;
+    /** For each voice: the channels of the audio given to retuneVoices that are its own tracks (see voiceOwnTracks); empty = none. A voice with tracks
+        of its own is followed THERE, where the other voices are faint, in bands twice the distance to the nearest voice wide - on the loudest
+        channels it can only be followed in bands 0.6 of that distance wide, which are too narrow to see a quick dip in its pitch (a flute's
+        vibrato is such dips: 15 cents down for under a tenth of a second, five times a second). What the line misses the move cannot carry:
+        the flute's first two overtones came out with their dips up to 5 dB too deep. */
+    std::vector<std::vector<int>> own;
+};
+/** The tracks each voice is followed on when it is moved (VoiceMoveOptions::own, as channels of the audio the voices were found on): VoiceInfo::own for a
+    voice whose trial said that serves it better (VoiceInfo::followOwn); none otherwise. Only a voice that is nine tenths or more of the voices' sound on
+    its own channel, with another voice found beside it, is tried that way at all; and of those a single line gains (its quick dips are seen), while a
+    section loses (in a wide band its "line" chases the beating of its players), which is why the trial decides. */
+std::vector<std::vector<int>> voiceOwnTracks (const VoiceSet&);
+
+/** Moves each voice j by offs[j] cents (0 = leave alone), in every channel the same way. how (3.88.0): see VoiceMoveOptions; null = as before. */
 Block retuneVoices (const Block& seg, int sr, double tSeg0, double fT, const Vec& ts, const std::vector<Vec>& C, const Vec& offs, double tA, double tB, const VoiceInputs& trk,
-                    const Hooks& hooks = {}, int H = 12, double bwMax = 45.0, double fade = 0.15, double bwLow = 0.8, bool jointFit = true);
+                    const Hooks& hooks = {}, int H = 12, double bwMax = 45.0, double fade = 0.15, double bwLow = 0.8, bool jointFit = true, const VoiceMoveOptions* how = nullptr);
 
 // ---------------------------------------------------------------------------------------------------- Ensemble ReCentre (the choir's own A4)
 struct RefPoints { Vec T, D, W; };

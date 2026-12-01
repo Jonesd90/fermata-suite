@@ -2,8 +2,10 @@
 //   - the timecode detector: finds an LTC-like channel, and does not take singing for it
 //   - measuring a boxed note beside a louder voice: the line is the boxed voice's, and the neighbour is found
 //   - retuning it (30 cents down, away from the voice beside it, so the levels can be told apart): the note lands where it was told to, the old pitch is gone, and the voice beside it keeps its sound
-//   - 3.87.0, Section ReFinement: the voices found on a note are named by the channel each stands out on, a single line is told from a section of players a
-//     little apart by what a trial move leaves behind (and the real move leaves what the trial said), and the rules for what the ticked voices are moved to
+//   - 3.87.0, Section ReFinement: the voices found on a note are named by the channel each stands out on, a trial move says what a move leaves behind (and
+//     the real move leaves what the trial said), and the rules for what the ticked voices are moved to
+//   - 3.88.0: a moved voice keeps its loudness wobble (the fit's window is as short as keeping the voices apart allows, overtone by overtone); a voice with
+//     a track of its own is followed there, quick dips of its pitch and all; "Wobble" makes its pitch wobble straighter or wider; "How far" stops it short
 // Build and run with tools/reharmoniser-check.sh (or: g++ -std=c++17 -O2 -pthread tests/reharmoniser_voices_test.cpp src/reharmoniser/Engine.cpp src/reharmoniser/Dsp.cpp).
 #include "../src/reharmoniser/Engine.h"
 #include <cmath>
@@ -407,9 +409,12 @@ int main()
             expect ("voices: the single line stands out on its own spot", vs.info[line].channel == 0 && vs.info[line].named, vs.info[line].channel);
             expect ("voices: the section stands out on its own spot", vs.info[sect].channel == 1 && vs.info[sect].named, vs.info[sect].channel);
             expect ("voices: each is most of the sound on its spot", vs.info[line].share > 0.8 && vs.info[sect].share > 0.8, std::min (vs.info[line].share, vs.info[sect].share));
-            expect ("voices: a trial move leaves next to nothing of the single line", vs.info[line].left >= 0.0 && vs.info[line].left < 0.04, vs.info[line].left);
-            expect ("voices: ... and a good part of the section", vs.info[sect].left > 0.12, vs.info[sect].left);
-            expect ("voices: so the section cannot be moved whole, the line can", vs.info[sect].partly() && ! vs.info[line].partly(), 0);
+            expect ("voices: a trial move leaves next to nothing of the single line", vs.info[line].left >= 0.0 && vs.info[line].left < 0.02, vs.info[line].left);
+            // (3.88.0: with the fit's windows as short as the 30 cents between the voices allow, the section goes nearly whole too. With 0.2 s at every overtone
+            // a fifth of it stayed behind: the window reached 7.5 Hz either side of the line whatever the overtone, and the section is wider than that higher up)
+            expect ("voices: ... and little of the section (more than of the line)", vs.info[sect].left < 0.06 && vs.info[sect].left > vs.info[line].left, vs.info[sect].left);
+            expect ("voices: both move whole", ! vs.info[sect].partly() && ! vs.info[line].partly(), 0);
+            expect ("voices: each has its own track, its channel first", ! vs.info[line].own.empty() && vs.info[line].own[0] == 0 && ! vs.info[sect].own.empty() && vs.info[sect].own[0] == 1, 0);
             expect ("voices: the section is the wider of the two", vs.info[sect].width > vs.info[line].width + 4.0, vs.info[sect].width - vs.info[line].width, "c");
             expect ("voices: the line's width is its own swing (a vibrato that is followed)", vs.info[line].width * vs.info[line].width - vs.info[line].wobble * vs.info[line].wobble < 64.0, vs.info[line].width, "c");
 
@@ -437,9 +442,9 @@ int main()
             };
             const double realSect = leftAfter (sect, -40.0, 1), realLine = leftAfter (line, 40.0, 0);
             std::printf ("  the section: the trial said %.3f is left, the real move leaves %.3f; the single line: %.3f and %.3f\n", vs.info[sect].left, realSect, vs.info[line].left, realLine);
-            expect ("voices: the real move leaves a good part of the section too", realSect > 0.08, realSect);
-            expect ("voices: ... as much as the trial said (within a factor of 1.6)", realSect < 1.6 * vs.info[sect].left && realSect > vs.info[sect].left / 1.6, realSect / vs.info[sect].left, "x");
-            expect ("voices: the real move takes the single line whole", realLine < 0.04, realLine);
+            expect ("voices: the real move leaves little of the section too", realSect < 0.06, realSect);
+            expect ("voices: ... as the trial said (within 0.03)", std::abs (realSect - vs.info[sect].left) < 0.03, realSect - vs.info[sect].left);
+            expect ("voices: the real move takes the single line whole", realLine < 0.02, realLine);
         }
         // a note with one voice only is still described (and named: there is no other voice to share the channel with)
         {
@@ -456,6 +461,178 @@ int main()
             // a channel hidden in the visual mixer is not looked at: the voice is then named by the other one
             const VoiceSet v2 = detectVoices (spansOf (one), kSr, 0.0, b0, b1, 67, 440.0, { 0.0, -100.0 });
             expect ("one voice: a hidden channel does not name it", v2.info.size() == 1 && v2.info[0].channel == 0, v2.info.empty() ? -1.0 : v2.info[0].channel);
+        }
+    }
+
+    // ------------------------------------------------------------------ 3.88.0: the wobble of a moved voice
+    {
+        const double fG = 391.9954, gapC = 29.0; const size_t n4 = (size_t) (3.4 * kSr); const double b0 = 0.3, b1 = 3.1;
+        const size_t a = (size_t) ((b0 + 0.4) * kSr), e = (size_t) ((b1 - 0.4) * kSr);
+        // the loudness of overtone h along a line (Hz, every sample), in a flat band bw Hz either side of it, at 1000 points a second
+        auto loudness = [&] (const std::vector<float>& x, const Vec& line, int h, double bw)
+        {
+            CVec z (n4); double ph = 0;
+            for (size_t i = 0; i < n4; ++i) { ph += 2.0 * kPi * h * line[i] / kSr; z[i] = (double) x[i] * std::polar (1.0, -ph); }
+            const CVec lp = lowpassFlat (z, kSr, bw, 0.3 * bw);
+            Vec env; for (size_t i = a; i < e; i += 48) env.push_back (std::abs (lp[i]));
+            return env;
+        };
+        auto rmsWobble = [] (const Vec& env) { double m = 0; for (double v : env) m += v; m /= (double) env.size(); double s2 = 0; for (double v : env) s2 += (v / m - 1.0) * (v / m - 1.0); return std::sqrt (s2 / (double) env.size()); };
+        // the pitch wobble (cents rms) of overtone h round a steady centre
+        auto pitchWobble = [&] (const std::vector<float>& x, double centreHz, int h, double bw)
+        {
+            CVec z (n4); for (size_t i = 0; i < n4; ++i) z[i] = (double) x[i] * std::polar (1.0, -2.0 * kPi * h * centreHz * (double) i / kSr);
+            const CVec lp = lowpassFlat (z, kSr, bw, 0.3 * bw);
+            Vec ang; for (size_t i = a; i < e; i += 48) ang.push_back (std::arg (lp[i]));
+            const Vec g = gradient (unwrap (ang));
+            Vec c (g.size()); double m = 0; for (size_t i = 0; i < g.size(); ++i) { c[i] = 1200.0 * std::log2 ((h * centreHz + g[i] * 1000.0 / (2.0 * kPi)) / (h * centreHz)); m += c[i]; }
+            m /= (double) c.size(); double s2 = 0; for (double v : c) s2 += (v - m) * (v - m);
+            return std::sqrt (s2 / (double) c.size());
+        };
+
+        // the windows themselves: two voices 29 cents apart on a G4
+        {
+            const std::vector<Vec> two { Vec (4, 0.0), Vec (4, gapC) };
+            const Vec w = voiceMoveWindows (fG, two, 12);
+            expect ("windows: one for each overtone", w.size() == 12, (double) w.size());
+            expect ("windows: the 1st overtone keeps its 0.2 s (the voices are 6.6 Hz apart there)", w[0] == 0.2, w[0], "s");
+            expect ("windows: two waves of the gap at the 2nd (13.2 Hz: 0.15 s) and the 4th (26.4 Hz: 0.076 s)", std::abs (w[1] - 2.0 / 13.3) < 0.004 && std::abs (w[3] - 2.0 / 26.6) < 0.003, w[1], "s");
+            bool falls = true, inside = true; for (size_t i = 0; i < w.size(); ++i) { if (i > 0 && w[i] > w[i - 1] + 1e-12) falls = false; if (w[i] < 0.05 - 1e-12 || w[i] > 0.2 + 1e-12) inside = false; }
+            expect ("windows: shorter the higher the overtone, never under 0.05 s nor over 0.2 s", falls && inside, w.back(), "s");
+            const Vec lone = voiceMoveWindows (fG, { Vec (4, 0.0) }, 12);
+            expect ("windows: a voice with nothing beside it stays within 50 cents of its line (0.174 s at the 1st overtone of a G4, 0.05 s from the 4th)", std::abs (lone[0] - 0.174) < 0.002 && lone[3] == 0.05, lone[0], "s");
+            const Vec close = voiceMoveWindows (fG, { Vec (4, 0.0), Vec (4, 10.0) }, 12);
+            expect ("windows: voices 10 cents apart keep 0.2 s up to the 4th overtone", close[3] == 0.2 && close[11] < 0.2, close[3], "s");
+        }
+
+        // 1. a line with a vibrato in its loudness (5.5 Hz, 20 % rms) and a little in its pitch, beside another line 29 cents below: moved to an empty pitch, its
+        //    loudness wobbles as it did. (With 0.2 s windows about 60 % of the wobble arrived at every overtone.)
+        {
+            Block b (2, std::vector<float> (n4, 0.0f)); Vec lineA (n4);
+            double phA = 0, phB = 0; Lcg r;
+            for (size_t i = 0; i < n4; ++i)
+            {
+                const double t = (double) i / kSr;
+                lineA[i] = fG * std::pow (2.0, (gapC + 6.0 * std::sin (2.0 * kPi * 5.5 * t + 0.4)) / 1200.0);
+                phA += 2.0 * kPi * lineA[i] / kSr; phB += 2.0 * kPi * fG * std::pow (2.0, 3.0 * std::sin (2.0 * kPi * 0.7 * t) / 1200.0) / kSr;
+                double sa = 0, sb = 0, amp = 1.0; for (int h = 1; h <= 8; ++h) { sa += amp * std::sin (h * phA + 0.36 * h); sb += amp * std::sin (h * phB + 1.1 * h); amp *= 0.7; }
+                sa *= 1.0 + 0.28 * std::sin (2.0 * kPi * 5.5 * t + 1.4);
+                const double nz = 0.0004 * r.next();
+                b[0][i] = (float) (0.05 * sa + 0.006 * sb + nz); b[1][i] = (float) (0.02 * sa + 0.05 * sb + nz);
+            }
+            const VoiceSet vs = detectVoices (spansOf (b), kSr, 0.0, b0, b1, 67, 440.0, {}, {}, false);
+            const Vec mean = vs.means();
+            expect ("loudness wobble: the two lines are found", mean.size() == 2, (double) mean.size());
+            if (mean.size() == 2)
+            {
+                const size_t jA = mean[0] > mean[1] ? 0 : 1;
+                Vec offs (2, 0.0); offs[jA] = 60.0;
+                const Block out = retuneVoices (b, kSr, 0.0, vs.fT, vs.ts, vs.C, offs, vs.t0, vs.t1, voiceInputs (spansOf (b), kSr, vs.fT));
+                Vec lineNew (n4); for (size_t i = 0; i < n4; ++i) lineNew[i] = lineA[i] * std::pow (2.0, 60.0 / 1200.0);
+                double worst = 1e9;
+                for (int h = 3; h <= 5; ++h)                               // (from the 3rd overtone up the other line is far enough away to measure this one alone)
+                {
+                    const double w0 = rmsWobble (loudness (b[0], lineA, h, 12.0)), w1 = rmsWobble (loudness (out[0], lineNew, h, 12.0));
+                    std::printf ("  overtone %d: the loudness wobbles %.1f %% before the move, %.1f %% after it\n", h, 100 * w0, 100 * w1);
+                    worst = std::min (worst, w1 / w0);
+                }
+                expect ("loudness wobble: nine tenths of it or more arrive, 3rd to 5th overtone", worst > 0.9 && worst < 1.1, worst, "x");
+            }
+        }
+
+        // 2. a flute-like line - its pitch dips 20 cents for 80 ms five times a second, its loudness with it, its first two overtones much the strongest - on a
+        //    track of its own, beside a section. Followed on that track, the move carries the dips; followed on the loudest channels in narrow bands it cannot see
+        //    them, and the moved voice's 2nd overtone comes out with dips several dB too deep.
+        {
+            Block A (3, std::vector<float> (n4, 0.0f)), mix; Vec lineA (n4);
+            const double gLine[3] = { 1.0, 0.12, 0.7 }, gSect[3] = { 0.12, 1.0, 0.7 };
+            const double amps[10] = { 1.0, 1.4, 0.2, 0.25, 0.3, 0.14, 0.08, 0.05, 0.03, 0.02 };
+            { double ph = 0; for (size_t i = 0; i < n4; ++i)
+              {
+                  const double t = (double) i / kSr, u = std::fmod (t, 0.2) / 0.08, p = u < 1.0 ? 0.5 - 0.5 * std::cos (2.0 * kPi * u) : 0.0;
+                  lineA[i] = fG * std::pow (2.0, (gapC - 20.0 * p + 1.5 * std::sin (2.0 * kPi * 0.6 * t)) / 1200.0); ph += 2.0 * kPi * lineA[i] / kSr;
+                  double sa = 0; for (int h = 1; h <= 10; ++h) sa += amps[h - 1] * (1.0 - (h >= 3 ? 0.6 : 0.25) * p) * std::sin (h * ph + 0.36 * h);
+                  for (int c = 0; c < 3; ++c) A[(size_t) c][i] = (float) (gLine[c] * 0.03 * sa);
+              } }
+            mix = A;
+            Lcg r; r.s = 6u * 7919u;
+            const double spread[12] = { -12.0, -8.0, -5.6, -3.8, -2.2, -0.7, 0.7, 2.2, 3.8, 5.6, 8.0, 12.0 };
+            for (int q = 0; q < 12; ++q)
+            {
+                const double vib = 2.0 + 3.0 * (r.next() + 0.5); const double hz = 4.5 + 2.0 * (r.next() + 0.5); const double ph0 = 6.0 * r.next(); const double dh = 0.35 + 0.9 * (r.next() + 0.5);
+                double ph = 0.0;
+                for (size_t i = 0; i < n4; ++i)
+                {
+                    const double t = (double) i / kSr;
+                    const double c = spread[q] + vib * std::sin (2.0 * kPi * hz * t + ph0) + 3.0 * std::sin (2.0 * kPi * dh * t + 1.7 * ph0) + 1.8 * std::sin (2.0 * kPi * 2.3 * dh * t + 2.9 * ph0);
+                    ph += 2.0 * kPi * fG * std::pow (2.0, c / 1200.0) / kSr;
+                    double sum = 0, amp = 1.0; for (int h = 1; h <= 10; ++h) { sum += amp * std::sin ((double) h * ph + 0.9 * h * ph0); amp *= 0.9; }
+                    for (size_t ch = 0; ch < 3; ++ch) mix[ch][i] += (float) (gSect[ch] * 0.05 / std::sqrt (12.0) * sum);
+                }
+            }
+            for (auto& ch : mix) for (auto& v : ch) v += (float) (0.0004 * r.next());
+            const VoiceSet vs = detectVoices (spansOf (mix), kSr, 0.0, b0, b1, 67, 440.0);
+            const Vec mean = vs.means();
+            expect ("own track: the flute-like line and the section are found", mean.size() == 2 && vs.info.size() == 2, (double) mean.size());
+            if (mean.size() == 2 && vs.info.size() == 2)
+            {
+                const size_t jA = mean[0] > mean[1] ? 0 : 1;
+                const auto own = voiceOwnTracks (vs);
+                expect ("own track: the line is nine tenths of its track, and the trial found it better followed there", vs.info[jA].share >= 0.9 && vs.info[jA].followOwn && own.size() == 2 && ! own[jA].empty() && own[jA][0] == 0, vs.info[jA].share);
+                expect ("own track: the trial (which follows it there) leaves next to nothing of it", vs.info[jA].left >= 0.0 && vs.info[jA].left < 0.03, vs.info[jA].left);
+                expect ("own track: its line is seen to swing as far as it does (12 cents or more)", vs.info[jA].wobble > 12.0, vs.info[jA].wobble, "c");
+                expect ("own track: the section is nine tenths of ITS track too, but is not better followed there (its line would chase its players' beating)",
+                        vs.info[1 - jA].share >= 0.9 && ! vs.info[1 - jA].followOwn && own[1 - jA].empty(), vs.info[1 - jA].share);
+                { VoiceSet one = vs; one.C.resize (1); one.info.resize (1); one.info[0].followOwn = true; expect ("own track: never a voice with nothing found beside it", voiceOwnTracks (one)[0].empty(), 0); }
+                Vec offs (2, 0.0); offs[jA] = 60.0;
+                const VoiceInputs trk = voiceInputs (spansOf (mix), kSr, vs.fT);
+                VoiceMoveOptions how; how.own = own;
+                const Block plain = retuneVoices (mix, kSr, 0.0, vs.fT, vs.ts, vs.C, offs, vs.t0, vs.t1, trk);
+                const Block close = retuneVoices (mix, kSr, 0.0, vs.fT, vs.ts, vs.C, offs, vs.t0, vs.t1, trk, {}, 12, 45.0, 0.15, 0.8, true, &how);
+                Vec lineNew (n4); for (size_t i = 0; i < n4; ++i) lineNew[i] = lineA[i] * std::pow (2.0, 60.0 / 1200.0);
+                // the moved voice's 2nd overtone (its strongest) on its own track, against the real one's (the line alone, before the mix): the deepest it dips too far
+                const Vec real = loudness (A[0], lineA, 2, 14.0), gotPlain = loudness (plain[0], lineNew, 2, 14.0), gotClose = loudness (close[0], lineNew, 2, 14.0);
+                double tooDeepPlain = 0, tooDeepClose = 0;
+                for (size_t i = 0; i < real.size(); ++i) { tooDeepPlain = std::max (tooDeepPlain, 20.0 * std::log10 (real[i] / (gotPlain[i] + 1e-12))); tooDeepClose = std::max (tooDeepClose, 20.0 * std::log10 (real[i] / (gotClose[i] + 1e-12))); }
+                std::printf ("  the moved line's 2nd overtone dips too deep by %.1f dB at worst followed on the loudest channels, %.1f dB followed on its own track\n", tooDeepPlain, tooDeepClose);
+                expect ("own track: followed there, the moved voice's dips are right within 2 dB", tooDeepClose < 2.0, tooDeepClose, "dB");
+                expect ("own track: ... which the loudest channels' narrow bands could not do (3 dB or more too deep)", tooDeepPlain > 3.0, tooDeepPlain, "dB");
+                // a voice that is not moved keeps its plain line: the section moved with and without the option gives the same samples
+                Vec offs2 (2, 0.0); offs2[1 - jA] = -40.0;
+                const Block s1 = retuneVoices (mix, kSr, 0.0, vs.fT, vs.ts, vs.C, offs2, vs.t0, vs.t1, trk), s2 = retuneVoices (mix, kSr, 0.0, vs.fT, vs.ts, vs.C, offs2, vs.t0, vs.t1, trk, {}, 12, 45.0, 0.15, 0.8, true, &how);
+                expect ("own track: only a voice that is MOVED is followed on its own track (the section moved: the same with and without)", s1 == s2, 0);
+            }
+        }
+
+        // 3. "Wobble": a line with a pitch vibrato of 6 cents (4.2 rms) on its own, moved with its wobble as played, taken away, and doubled
+        {
+            Block b (1, std::vector<float> (n4, 0.0f)); double ph = 0; Lcg r;
+            for (size_t i = 0; i < n4; ++i)
+            {
+                const double t = (double) i / kSr;
+                ph += 2.0 * kPi * fG * std::pow (2.0, 6.0 * std::sin (2.0 * kPi * 5.5 * t + 0.4) / 1200.0) / kSr;
+                double sa = 0, amp = 1.0; for (int h = 1; h <= 8; ++h) { sa += amp * std::sin (h * ph + 0.36 * h); amp *= 0.7; }
+                b[0][i] = (float) (0.05 * sa + 0.0004 * r.next());
+            }
+            const VoiceSet vs = detectVoices (spansOf (b), kSr, 0.0, b0, b1, 67, 440.0, {}, {}, false);
+            expect ("wobble: the line is found (one voice)", vs.C.size() == 1, (double) vs.C.size());
+            if (vs.C.size() == 1)
+            {
+                const VoiceInputs trk = voiceInputs (spansOf (b), kSr, vs.fT);
+                const double centre = fG * std::pow (2.0, 60.0 / 1200.0);
+                auto movedWith = [&] (double wob, double off) { VoiceMoveOptions how; how.wobble = { wob }; return retuneVoices (b, kSr, 0.0, vs.fT, vs.ts, vs.C, { off }, vs.t0, vs.t1, trk, {}, 12, 45.0, 0.15, 0.8, true, &how); };
+                const double was = pitchWobble (b[0], fG, 2, 40.0);
+                const double as = pitchWobble (movedWith (1.0, 60.0)[0], centre, 2, 40.0), none = pitchWobble (movedWith (0.0, 60.0)[0], centre, 2, 40.0), twice = pitchWobble (movedWith (2.0, 60.0)[0], centre, 2, 40.0);
+                std::printf ("  pitch wobble: %.2f c rms as played; moved with Wobble at 100 %% %.2f, at 0 %% %.2f, at 200 %% %.2f\n", was, as, none, twice);
+                expect ("wobble: as played is 4.2 cents rms", std::abs (was - 4.24) < 0.2, was, "c");
+                expect ("wobble: at 100 % the moved voice has it all", std::abs (as - was) < 0.3, as, "c");
+                expect ("wobble: at 0 % it is a straight line", none < 0.5, none, "c");
+                expect ("wobble: at 200 % it is twice as wide", std::abs (twice - 2.0 * was) < 0.6, twice, "c");
+                // the wobble alone, with no move at all: the voice stays where it is, straightened
+                const Block flat = movedWith (0.0, 0.0);
+                expect ("wobble: changed with no move, the voice is still moved (straightened where it is)", flat != b && pitchWobble (flat[0], fG, 2, 40.0) < 0.5, pitchWobble (flat[0], fG, 2, 40.0), "c");
+                expect ("wobble: at 100 % with no move nothing changes", movedWith (1.0, 0.0) == b, 0);
+            }
         }
     }
 
@@ -521,6 +698,12 @@ int main()
             expect ("advice: of two wide voices being moved, the stronger", voiceSteer (three, found, { true, false, true }) == 2, voiceSteer (three, found, { true, false, true }));
             three.info = { wide, w2, w2 };
             expect ("advice: none when nothing moves whole", voiceSteer (three, found, { true, false, true }) == -1, 0);
+        }
+        {   // 3.88.0: how far each voice goes
+            const auto t = voiceDefaultTicks (vs, concert);
+            const Vec all = voiceOffsets (vs, concert, t), most = voiceOffsets (vs, concert, t, { 1.0, 0.85 }), over = voiceOffsets (vs, concert, t, { 1.0, 7.0 }), under = voiceOffsets (vs, concert, t, { 1.0, -1.0 });
+            expect ("how far: 85 % of the way is 85 % of the move", std::abs (most[1] - 0.85 * all[1]) < 1e-9 && most[0] == 0.0, most[1], "c");
+            expect ("how far: never more than all the way, never backwards", over[1] == all[1] && under[1] == 0.0, over[1], "c");
         }
         expect ("words: 3 % is hardly any", fractionWords (0.03) == "hardly any", 0);
         expect ("words: 18 % is about a fifth", fractionWords (0.18) == "about a fifth", 0);

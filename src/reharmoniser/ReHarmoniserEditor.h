@@ -23,6 +23,7 @@ struct NoteEdit
     juce::String label;
     bool isVoices = false; VoiceSet vs; Vec offs, vis; std::vector<bool> vticks;     // a Section ReFinement move: the voices found, how far each moved, the See gains used
     VoiceTarget vto;                               // 3.87.0: what the ticked voices were moved to (the written note at an A4, or where one of the voices is)
+    Vec vfar, vwob;                                // 3.88.0, for each voice: the share of the way to the target it goes (1 = all of it), and how much of its own pitch wobble it keeps (1 = as played)
     /** 3.87.0: where the A4 the voices were found with came from - measured from the music (how many seconds of it, and how long the note inside is), or not. */
     struct VoiceRef { bool measured = false, weak = false; double span = 0.0, note = 0.0; } vref;
     bool isBrush = false; Brush brush;             // an Erase ReBrush stroke instead of a note (ts / f0 / off are empty then)

@@ -2620,6 +2620,71 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 3.88.0 - a moved voice keeps its wobble; "How far" and "Wobble" for each voice (1 December 2026)
+
+**fermata's own** (`src/reharmoniser/Engine.*`, `ReHarmoniserEditor.*`; nothing shared). This one DOES change what a voice move
+(`retuneVoices` with `jointFit`, the only way the program moves voices) puts out. Note ReShape (`retuneSegment`, which calls
+`separateAndMove` with one window length) and the prototype's voice path (`jointFit = false`, `refineVoice`) give the same samples
+as before: `separateAndMove`'s new argument is optional, and the reference comparison passes unchanged.
+
+**What the measurements on the note said** (the flute moved +60 c to an empty pitch, so it can be measured alone on its own
+track; loudness of each harmonic in a +-8 Hz band, 10 ms apart, against the original's round the old pitch):
+3.87.0's move - 1st r 0.18 / worst dip 3.2 dB too deep, 2nd 0.82 / 6.0, 3rd 0.98 / 3.2, 4th 0.95 / 7.2.
+3.88.0's - 1st 0.73 / 1.9, 2nd 0.99 / 0.6, 3rd 0.99 / 4.7, 4th 1.00 / 1.8. A perfectly steady made-up tone comes out perfectly
+steady from either (the move adds no flutter of its own); with the TRUE line given to the fit, a made-up vibrato comes out
+exact: everything that was wrong was the windows and the line.
+
+**1a. `voiceMoveWindows (fT, C, nh)`** - the fit's window per overtone, passed to `separateAndMove` as `winByH`:
+`clip (max (2 / gap_h, 2 / (h fT (2^(50/1200) - 1))), 0.05, 0.2)` seconds, `gap_h` the smallest distance in Hz between two
+voices' slow lines at overtone h. Why two waves: tried 1.0 to 2.5 on made-up voices, each put through the fit ALONE with the lines
+found on the mix (the fit is linear in the sound for given lines, so what is taken of each voice is exact). A line with a
+5.5 Hz loudness vibrato beside a section 29 c away on a G4, loudness wobble kept at overtones 1..6 / of the section taken along
+/ of the section left when IT is moved: 0.2 s everywhere 52 60 60 61 64 68 % / 0.96 % / 25 %; 2.5 waves 52 60 87 95 99 101 /
+1.58 / 5.8; **2.0 waves 52 78 94 98 100 101 / 2.07 / 3.9**; 1.5 waves 52 86 94 97 99 101 / 2.23 / 3.5; 1.0 wave 55 80 91 96 /
+2.47 / 3.7 (the 2nd overtone gets worse again: the two waves can no longer be told apart in the window). At 16 c nothing helps
+(20 % left, 16 % taken, with any of them); at 45 c, and on a G5, the gains are larger; on a G3 they start at the 4th overtone.
+The second term is for a voice with nothing found beside it (a window T reaches about 2 / T Hz either side of the line: 50 c).
+
+**1b. `followVoice`** (voiceLines now calls it; `refineVoice` stays for the prototype's path and the reference). The same
+following, but each overtone of each channel is demodulated round the SLOW line once, kept in a flat band (0.7 of its following
+band plus 35 c of swing at that overtone), and taken down to >= 400 samples a second; the rounds re-demodulate by the correction
+so far and filter there. With 6 rounds it gives refineVoice's line to two decimals (line error 1.35 / 1.24 / 2.91 c in three
+cases, both); with 16 rounds 0.24 / 0.22 / 0.56 c, in 0.5 s for two voices where refineVoice's 6 took 1.4 s. Why six were not
+enough: the band at an overtone is 0.6 of the gap there, its Gaussian has sigma = band / 4.71, and a 5.5 Hz vibrato's
+sidebands come through a 12 Hz band at 9 %: each round finds a small part of what is missing. Wider bands instead (1.0 to 2.2 of
+the gap) were worse beside a section - its edge comes in.
+
+**1c. Own tracks.** `VoiceInfo::own` (the channel and up to three that hear the voice as clearly) and `followOwn`.
+`describeVoices` tries a voice with share >= 0.9 (and another voice found) twice: followed as above, and by `ownLine` -
+`followVoice` on its own tracks only, bands 2.0 of the gap (still <= 30 Hz), which brings the 1st and 2nd overtones in (0.6 of
+6.6 Hz was under the 9 Hz least band; the flute's first two harmonics are 15 dB above its 3rd to 5th). `followOwn` when the
+move then accounts for more of the sound on those tracks (by 0.3 % of what was taken) and leaves no more in the voice's band.
+The flute: its line swings 19 c so followed (11 c as above; 8 c in 3.87.0), 0.3 % left (1.3). A made-up section that is 0.93 to
+0.98 of its own track: worse followed there (4.3 -> 6.7 %, 6.1 -> 8.4 % left: the "line" chases the beating), and the trial
+says no. `voiceOwnTracks (vs)` gives the lists; `VoiceMoveOptions::own` carries them to `retuneVoices` as channels of ITS audio
+(renderCorrection maps them through `use`). **Only a voice that is moved is followed there**: with the flute's close line and
+the violins moved, 8 % of the violins stayed (the flute's line dips towards them, and their sound there goes to its wave); with
+its plain line 4 %.
+Known cost: a line that dips 20 c towards a section, moved: of the section taken along 1.7 % with the plain line, 4.3 % with the
+close one (made-up, on the main pair). What would cure it is the section modelled as more than one wave per overtone.
+
+**2 and 3.** `voiceOffsets (..., howFar)` scales each move (0..1). `VoiceMoveOptions::wobble[j]`: the new line is
+`slow * 2^((off + wobble * dev) / 1200)`, `dev` = the followed line's cents from the slow line (C[j], interpolated); a voice
+whose wobble is not 1 counts as moved with an offset of 0. `NoteEdit::vfar`, `vwob`. The row (`VoiceRowC`) has two LinearBar
+sliders under a ticked voice (`setOpen`; 36 px shut, 58 open), and the section's three buttons share a line.
+
+**`partly()` stays at 0.08**, but what it catches has changed: the violins measure 0.03 now and a single line under 0.02; two
+voices 16 c apart 0.2.
+
+**Seen on the way, not changed:** a single voice with a sine vibrato of 12 c is found as THREE voices (the histogram of where
+its pitch is has a hump at each end); with 6 c it is one.
+
+**Tests** (`tests/reharmoniser_voices_test.cpp`): the windows; a loudness vibrato of 20 % arriving at 91 % or more at the 3rd
+to 5th overtone; a flute-like line (20 c dips of 80 ms, five a second, first two overtones strongest) on its own track beside a
+section - `followOwn` for it and not for the section, its moved 2nd overtone's dips right within 2 dB followed there and 5 dB
+too deep followed plainly, and the section moved giving the same samples with and without the option; Wobble 0 / 100 / 200 %
+and with no move; How far. The 3.87.0 expectations that a section leaves a good part behind are now that it leaves little.
+
 ## 3.87.0 - Section ReFinement says what it found and what it will do (30 November 2026)
 
 **fermata's own** (`src/reharmoniser/Engine.*`, `ReHarmoniserEditor.*`; nothing shared: fermata:Live is not rebuilt for this).

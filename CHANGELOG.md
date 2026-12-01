@@ -6,6 +6,70 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 3.88.0
+Built 1 December 2026 (the conversation for both programs), with Claude Fable. Asked for late on 30 November, after trying 3.87.0 on
+the note it was made from: "This is a HUGE improvement. It still sounds a tiny bit robotic though, I think perhaps because it is tuned
+so perfectly and straight through the note. Is there a way to have the same controls in the Section refinement bit than there is in
+the note reshape. Like if I can choose to retain some of that note wobble, specifically on the flute part?" - and, to the three things
+proposed: "Yes please. All 3".
+
+What was wrong with the moved flute (measured on its own track, before and after):
+- Its pitch was not being flattened: a voice is moved by one amount, wobble and all. But this flute's vibrato is hardly a wobble in
+  pitch at all. Five times a second its loudness dips, and its pitch dips with it - 15 cents down for under a tenth of a second.
+- **The move smoothed the loudness.** It read each voice's loudness in steps of 0.2 seconds, one whole vibrato: of a made-up
+  5.5 Hz vibrato in the loudness, 52 to 68 % arrived, at every overtone.
+- **The move could not see the quick dips in pitch.** Beside another voice it could only follow a voice in narrow bands, and after
+  its six rounds it had about two thirds of a vibrato. What the followed line misses, the move cannot carry: the flute's 2nd
+  harmonic, its strongest, came out with its dips up to 6 dB too deep - a pulsing that was not in the playing.
+
+**1. A moved voice keeps its own wobble** (the move itself is changed):
+- **The loudness is read as finely as keeping the voices apart allows**, overtone by overtone: two waves of the distance between
+  the voices there, between 0.05 and 0.2 s. For two voices 29 cents apart on a G4 that is 0.2 s at the 1st harmonic (they are
+  only 6.6 Hz apart there), 0.15 s at the 2nd, 0.1 s at the 3rd, 0.06 s at the 5th, 0.05 s from the 6th. Of a made-up loudness vibrato, 91 to 98 %
+  now arrives from the 3rd harmonic up, 78 % at the 2nd; the 1st is as it was (half).
+- **Every voice is followed more closely, and faster**: sixteen rounds, not six, made on a few hundred samples a second (the
+  audio is brought down to that once). A made-up line with a known vibrato beside a section: the line followed was 1.2 cents
+  off the true one, now 0.2; and following two voices takes a third of the time.
+- **A voice with a track of its own is followed there** when it is moved - on the flute's spot, not on the loudest channels -
+  where it is nearly alone and can be followed in bands wide enough to see a quick dip. Find voices tries it both ways and
+  keeps this one only when it takes more of the voice: a single line gains, a section does not (hover over a voice's row: it
+  says so).
+- On the user's note, the flute moved and measured on its own track against the original: its 2nd harmonic's loudness has the
+  same shape (0.99 where 3.87.0 had 0.82; 1 is identical) and its dips are right within 0.6 dB (was 6.0); the 4th 1.00 and
+  1.8 dB (was 0.95 and 7.2); the 1st 0.73 (was 0.18). 0.8 % of the flute stays behind on its own track (was 3.8 %).
+- **A section now moves nearly whole too.** The same windows reach further, in cents, at the higher overtones, where the old
+  0.2 s only took the middle of a section. Moving the violins on this note leaves 4 % of them behind over all the tracks
+  (3.87.0: 21 %; at the 6th harmonic 3 % where it was 33 %), and they arrive 0.4 dB under their own level. So on this note
+  both rows now say "moves whole", and the red warning (reworded: "cannot be moved whole") is for what still cannot be: two
+  voices under about 20 cents apart, which leave a fifth of each other behind.
+
+**2. "How far", for each ticked voice** (0 to 100 %; a bar on its row, drag it; double-click for 100 %): how much of the way to
+the target that voice goes. At 100 % it is put dead on the target, which no player is; at 85 to 95 % it stops a few cents short.
+Hover over the row to see where it ends.
+
+**3. "Wobble", for each ticked voice** (0 to 200 %): how much of its own pitch wobble the moved voice keeps - 100 % as played,
+0 % a straight line, 200 % twice as wide. (A made-up vibrato of 4.2 cents: 4.2 at 100 %, 0.2 at 0 %, 8.5 at 200 %.) Its
+loudness wobble always stays as played. A ticked voice that is already on the target can have its wobble changed on its own.
+On this flute the dips are the wobble: at 0 % they go, at 200 % they are 30 cents deep.
+
+Also:
+- Find voices, Apply correction and Deselect share one line (Find voices had one to itself): that is the room the two bars take,
+  and the panel still fits a 1536 x 816 screen with the warning showing.
+- Both settings are kept with the correction (taken back out of Corrected Notes, the bars are where they were) and written to the
+  log with what was moved.
+- No slower: on the two-core machine here Find voices on this note takes 3.5 s (3.87.0: 3.9 s) and the move 4.2 s (was 5.4 s).
+- Note ReShape is untouched (its results are compared with the reference as before, and are the same).
+- **What it costs, and what is still to do.** Following a line closely, it comes nearer the voice beside it at moments, and a
+  little more of that voice's edge is carried along with it (on made-up voices 2 to 4 % of a section's sound, where it was 1 to
+  2 %); moved on to that voice, as here, it lands inside it. The 1st harmonic's loudness is still read in 0.2 s when the
+  voices are under 10 Hz apart there. A voice on its own with a vibrato wider than about 10 cents can still be found as two or
+  three voices (as before). And a move still runs to the end of the box when the voice stops sooner.
+- Checked here: the ReHarmoniSer's tests, with new ones for each of these (made-up voices only: the windows; a loudness vibrato
+  arriving; a flute-like line with quick dips followed on its own track and not; Wobble at 0, 100 and 200 %; How far); the
+  reference comparison of Note ReShape and of the old voice path, unchanged; the extract, as above; the panel in the fit check
+  at four screen sizes. Not checked: by ear (nothing can be listened to here), and the bars with a mouse (none here). The
+  extract's audio was used here only: it is not in the repository or the tests.
+
 ## 3.87.0
 Built 30 November 2026 (the conversation for both programs), with Claude Fable. Asked for that evening, with the audio of one note
 before and after a correction: "In the original the Flute is sharp against the violins. I tried to use Selection Refinement to centre
