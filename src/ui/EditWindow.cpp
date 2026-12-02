@@ -1072,6 +1072,20 @@ public:
             g.setColour (theme::accent.withAlpha (0.13f)); theme::fillBox (g, lr);
             g.setColour (theme::accent.withAlpha (0.9f));  theme::drawBox (g, lr);
         }
+        if (shuffleMode && shuffleMoved && ! shuffleId.isNull())     // 3.88.1, Shuffle: the outline of the piece being dragged (the piece itself stays until it swaps)
+            if (auto* ed = edit())
+                if (const int i = ed->indexOf (shuffleId); i >= 0)
+                {
+                    const double rt = juce::jmax (1.0, ed->sampleRate);
+                    const int x0 = kNameW + (int) std::lround ((double) shuffleGhost / rt * pixelsPerSecond), wd = juce::jmax (2, (int) std::lround ((double) ed->regions[(size_t) i].length() / rt * pixelsPerSecond));
+                    const auto area = viewport.getViewArea();
+                    const auto box = juce::Rectangle<int> (x0, area.getY() + rulerH, wd, juce::jmax (kLaneH, area.getHeight() - rulerH)).getIntersection (area.withLeft (area.getX() + kNameW));
+                    if (! box.isEmpty())
+                    {
+                        g.setColour (theme::accent.withAlpha (0.10f)); theme::fillBox (g, box);
+                        g.setColour (theme::accent.withAlpha (0.9f));  theme::drawBox (g, box);
+                    }
+                }
     }
     // ---- Alt + drag: a lasso; every piece it touches is selected (whole pieces, overdubs too)
     bool lassoActive = false, lassoMoved = false; juce::Point<int> lassoFrom, lassoTo;
@@ -2281,19 +2295,29 @@ public:
             if (! shuffleMoved) { shuffleMoved = true; if (app.isPlaying()) app.stopPlayback(); setMouseCursor (juce::MouseCursor::DraggingHandCursor); dragRiders.emplace (*ed); }
             const double rt = juce::jmax (1.0, ed->sampleRate);
             shuffleSample = (juce::int64) (juce::jmax (0.0, (e.x - kNameW) / pixelsPerSecond) * rt);
-            for (int guard = 0; shuffleMode && guard < 64; ++guard)       // (shuffle on) the piece trades places with a neighbour once its middle has passed the neighbour's middle
+            if (shuffleMode)
             {
-                const int i = ed->indexOf (shuffleId);
-                if (i < 0) break;
-                const auto& me = ed->regions[(size_t) i];
-                const juce::int64 mid = shuffleSample - shuffleGrab + me.length() / 2;
-                int dir = 0;
-                if (i + 1 < (int) ed->regions.size() && mid > ed->regions[(size_t) i + 1].startSample + ed->regions[(size_t) i + 1].length() / 2) dir = 1;
-                else if (i > 0 && mid < ed->regions[(size_t) i - 1].startSample + ed->regions[(size_t) i - 1].length() / 2) dir = -1;
-                if (dir == 0 || ed->shuffleRegion (i, dir) < 0) break;
+                // 3.88.1 (the user, 2 December 2026: "In shuffle mode, the audio region should stay where it is until it's moved enough over for fermata to
+                // read that it needs to be swapped with the audio region next to it. Then the two regions essentially swap"). The piece is not slid at all:
+                // only its outline follows the mouse (shuffleGhost), and once the outline's front edge has passed the middle of the neighbour on that side
+                // the two trade places (EditDef::shuffleRegion: the pair keeps its room, the joins round them get the standard crossfade, nothing else
+                // moves). The Slip buttons play no part. A few pixels more are asked for than the middle, so a hand that trembles there does not swap
+                // the two to and fro.
+                shuffleGhost = (juce::int64) (((e.x - kNameW) / pixelsPerSecond) * rt) - shuffleGrab;
+                const juce::int64 margin = (juce::int64) (4.0 / juce::jmax (1.0e-6, pixelsPerSecond) * rt);
+                for (int guard = 0; guard < 256; ++guard)
+                {
+                    const int i = ed->indexOf (shuffleId);
+                    if (i < 0) break;
+                    const juce::int64 off = shuffleGhost - ed->regions[(size_t) i].startSample;
+                    int dir = 0;
+                    if (i + 1 < (int) ed->regions.size() && off > ed->regions[(size_t) i + 1].length() / 2 + margin) dir = 1;
+                    else if (i > 0 && off < -(ed->regions[(size_t) i - 1].length() / 2 + margin)) dir = -1;
+                    if (dir == 0 || ed->shuffleRegion (i, dir) < 0) break;
+                }
             }
-            // and the piece goes where the mouse takes it: it can leave a stretch of silence next to its neighbours (with Slip Left / Slip Right on, the pieces on that side go with it)
-            if (const int i = ed->indexOf (shuffleId); i >= 0)
+            // Shuffle off: the piece goes where the mouse takes it: it can leave a stretch of silence next to its neighbours (with Slip Left / Slip Right on, the pieces on that side go with it)
+            else if (const int i = ed->indexOf (shuffleId); i >= 0)
             {
                 const juce::int64 want = juce::jmax ((juce::int64) 0, shuffleSample - shuffleGrab);
                 ed->slideRegion (i, want - ed->regions[(size_t) i].startSample, slipLeft, slipRight);
@@ -4047,7 +4071,7 @@ private:
     }
     bool dragOverdub = false; juce::int64 overdubBase = 0;
     bool insertDrag = false, insertSnapped = true; int insertShownX = 0, insertDragIndex = 0;                 // the insert flag being dragged
-    juce::Uuid shuffleId = juce::Uuid::null(); juce::int64 shuffleGrab = 0, shuffleSample = 0; bool shuffleMoved = false; int shuffleStartX = 0;     // a piece being shuffled by its banner (null: none; see clipMoveRegion)
+    juce::Uuid shuffleId = juce::Uuid::null(); juce::int64 shuffleGrab = 0, shuffleSample = 0, shuffleGhost = 0; bool shuffleMoved = false; int shuffleStartX = 0;     // a piece being shuffled by its banner (null: none; see clipMoveRegion)
     int fadeDrag = 0; juce::Uuid fadeId; double fadeBase = 0.0;      // dragging a piece's fade-in (1) or fade-out (2) from its corner
     juce::VBlankAttachment vblank { this, [this] { movePlayhead(); } };     // (last, so everything it uses exists first)
 };
@@ -4943,7 +4967,7 @@ EditWindowComponent::EditWindowComponent (AppContext& a, const juce::Uuid& id) :
     zoomOutButton.onClick = [this] { timeline->zoom (1.0 / 1.5); };
     slipLeftToggle.setTooltip ("When you slide a piece, every piece BEFORE it slides with it (off: they stay where they are).");
     slipRightToggle.setTooltip ("When you slide a piece, every piece AFTER it slides with it (off: they stay where they are).");
-    shuffleToggle.setTooltip ("Shuffle on: dragging a piece by its top banner past a neighbour swaps the two, like cards in a deck. Off: a piece goes wherever you drop it, leaving silence if you want.");
+    shuffleToggle.setTooltip ("Shuffle on: drag a piece by its top banner and it stays put while its outline follows the mouse; once the outline is more than half-way across the piece next to it, the two swap places (their joins get the standard crossfade, nothing else moves). Keep dragging to pass more pieces. The Slip buttons are not used. Off: a piece goes wherever you drop it, leaving silence if you want.");
     insertFlagToggle.setToggleState (app.showInsertFlag, juce::dontSendNotification);
     insertFlagToggle.setTooltip ("Show or hide the INSERT flag (where the next take will be placed). Hide it while you are only working on fades.");
     insertFlagToggle.onClick = [this] { app.setShowInsertFlag (insertFlagToggle.getToggleState()); };

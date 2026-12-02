@@ -2620,6 +2620,21 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 3.88.1 - Shuffle: a dragged piece stays put and swaps (2 December 2026)
+
+Asked for on 2 December 2026 (see CHANGELOG.md). All of it is in `src/ui/EditWindow.cpp` (fermata's own; nothing shared changed).
+- The banner drag (`shuffleId`), with `shuffleMode` on: `slideRegion` is no longer called. `shuffleGhost` is where the piece's outline starts
+  (the mouse less where the piece was grabbed; it may be before 0). The swap rule: `off = shuffleGhost - piece.startSample`; to the right when
+  `off > next.length() / 2 + margin`, to the left when `off < -(previous.length() / 2 + margin)`, with `margin` = 4 pixels in samples. After
+  a swap `off` changes by the neighbour's length, so the swap back needs 8 pixels of travel the other way (no flicker at the threshold).
+  The loop runs until no swap is due (a fast drag can pass several pieces in one mouse event). `EditDef::shuffleRegion` is unchanged.
+- The Slip buttons are not read in Shuffle. With Shuffle off the drag is as it was (`slideRegion` with the Slips).
+- The outline is drawn in `paintNow` (after the lasso): from under the ruler to the bottom of what is shown, cut off at the names column.
+- Not checked: the drag with a mouse (the rig has none). Ideas left: a "Move to the end" command on a piece's menu; scrolling the view when
+  a drag reaches the window's edge.
+- The voice move planned as 3.89.0 (each voice's start, its drift, its own-track loudness, more harmonics) is part built in
+  `src/reharmoniser/Engine.*` on the working copy and was paused for this build at the user's wish; none of it is in 3.88.1.
+
 ## 3.88.0 - a moved voice keeps its wobble; "How far" and "Wobble" for each voice (1 December 2026)
 
 **fermata's own** (`src/reharmoniser/Engine.*`, `ReHarmoniserEditor.*`; nothing shared). This one DOES change what a voice move

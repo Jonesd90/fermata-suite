@@ -6,6 +6,23 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 3.88.1
+Built 2 December 2026 (the conversation for both programs). Asked for the same day, after a piece put into an edit at the wrong place could
+not be moved to the end: "The shuffle mode really isn't working as expected. In shuffle mode, the audio region should stay where it is until
+it's moved enough over for fermata to read that it needs to be swapped with the audio region next to it. Then the two regions essentially swap."
+
+- **Edit window, Shuffle: a dragged piece stays put and swaps.** With Shuffle lit, dragging a piece by its top banner no longer slides the
+  piece. Its outline follows the mouse, and once the outline's front edge is past the middle of the piece next to it, the two trade places:
+  the pair keeps the room it had, each piece keeps its own in and out points in its take, the joins round the two get the standard 30 ms
+  crossfade, and nothing before or after them moves. Keep dragging and it passes the next piece the same way (so a piece dragged past the
+  last one ends up at the end). Before, the piece followed the mouse over its neighbours and stayed wherever it was let go (an overlap on
+  one side, silence on the other), and the swap waited until its middle had passed the neighbour's middle.
+- **Shuffle does not use the Slip buttons.** With Slip Left or Slip Right lit, the neighbours used to slide along with the dragged piece, so
+  nothing could ever swap (the whole edit moved and went back to 0:00). With Shuffle off, a drag works as before, Slips included.
+- Not changed: two pieces cut apart by an offline fix still do not swap; overdubs, markers, flags and automation go with their music; Ctrl+Z
+  takes the whole drag back in one step.
+- Checked here: the window's code compiles. The drag itself could not be tried with a mouse here. The swap it calls is covered by the core tests.
+
 ## 3.88.0
 Built 1 December 2026 (the conversation for both programs), with Claude Fable. Asked for late on 30 November, after trying 3.87.0 on
 the note it was made from: "This is a HUGE improvement. It still sounds a tiny bit robotic though, I think perhaps because it is tuned
