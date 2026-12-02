@@ -186,6 +186,17 @@ std::string fractionWords (double share);
     50 cents of its line, never longer than the 0.2 s it was. A wide voice gains too: more of it lies inside a shorter window's reach. */
 Vec voiceMoveWindows (double fT, const std::vector<Vec>& C, int nh);
 
+/** 3.89.0: what a voice move found and did with one voice (VoiceMoveOptions::told). */
+struct VoiceMoved
+{
+    bool moved = false;
+    double starts = -1.0, ends = -1.0;      // seconds: when the voice comes in and when it stops, as read on its own tracks (-1: it sounds from the start / to the end of what was looked at)
+    double driftLo = 0.0, driftHi = 0.0;    // cents: how far under and over its own middle its slow line goes while it sounds
+    double entry = 0.0;                     // cents from its own middle where it comes in (0 when it sounds from the start)
+    int ownLoud = 0;                        // on how many of its own tracks its loudness was read from the track itself
+    int overtones = 0;                      // how many overtones it was moved at (on one channel or more)
+    std::vector<int> channelsAt;            // [h - 1]: on how many channels it was moved at overtone h (by half or more of what was found of it there)
+};
 /** 3.88.0: how voices are moved, beyond how far. */
 struct VoiceMoveOptions
 {
@@ -199,14 +210,53 @@ struct VoiceMoveOptions
         vibrato is such dips: 15 cents down for under a tenth of a second, five times a second). What the line misses the move cannot carry:
         the flute's first two overtones came out with their dips up to 5 dB too deep. */
     std::vector<std::vector<int>> own;
+
+    // ---- 3.89.0: the start of the note (the user, 2 December 2026, of 3.88.0: "I still get some odd artifacts when tuning two instruments to each other.
+    //      It makes the instruments sound odd somehow. Any way we can lean in more on taking the sound from the spot mics"). Measured on the user's note:
+    //      the move put a ghost of the note in front of it (its overtones up to 15 dB over what was there on the main microphones, 25 dB on the flute's own
+    //      track, for a fifth of a second), and threw the start of the note flat - the flute comes in at the violins' pitch and climbs 29 cents in a quarter
+    //      of a second, so one amount for the whole note put its start 29 cents under them, and with it half of the violins' start (while two voices are at
+    //      one pitch the fit cannot tell them apart). Everything below is used when 'drift' is given (a value for each voice); the window always gives it.
+
+    /** For each voice: how much of its own slow drift a moved voice keeps (0..1) - where its pitch is from moment to moment, its vibrato left out: the
+        climb at its entry, a note that goes sharp as it is held. 0 = the voice is brought to its target at every moment (moved by however far it is from
+        it then, and hardly at all while it is within a few cents of it); 1 = one amount for the whole note, as before 3.89.0. Empty = the move of 3.88.0
+        in every way (none of the 3.89.0 changes). */
+    Vec drift;
+    /** For each voice, moved or not: the tracks it is heard clearest on (VoiceInfo::own, as channels of the audio given to retuneVoices): where its start
+        is read. A voice's wave begins there with the voice, so nothing is given to a voice before it sounds (the fit's amplitudes are straight lines
+        across each window: a sudden start does not fit one, and the fit made it out of two voices cancelling each other before the note - which stopped
+        cancelling as soon as one of them was moved). Empty for a voice: the loudest channels are used. */
+    std::vector<std::vector<int>> heard;
+    /** What was found on the way and done, a line for each voice (for the log); null = not wanted. */
+    std::vector<VoiceMoved>* told = nullptr;
+    /** (For the tests) what was taken out of every channel, before anything was put back; null = not wanted. */
+    Block* taken = nullptr;
 };
 /** The tracks each voice is followed on when it is moved (VoiceMoveOptions::own, as channels of the audio the voices were found on): VoiceInfo::own for a
     voice whose trial said that serves it better (VoiceInfo::followOwn); none otherwise. Only a voice that is nine tenths or more of the voices' sound on
     its own channel, with another voice found beside it, is tried that way at all; and of those a single line gains (its quick dips are seen), while a
     section loses (in a wide band its "line" chases the beating of its players), which is why the trial decides. */
 std::vector<std::vector<int>> voiceOwnTracks (const VoiceSet&);
+/** 3.89.0: the tracks each voice is heard clearest on (VoiceMoveOptions::heard): VoiceInfo::own of every voice, whether it is followed there or not. */
+std::vector<std::vector<int>> voiceHeardTracks (const VoiceSet&);
+/** 3.89.0: how many overtones a voice move takes on a note fT at the rate sr: every one up to 8 kHz (and under 0.45 of the rate), 12 at the least, 40
+    at the most. It was 12 whatever the note: on a G4 that stops at 4.7 kHz (a violin section has 0.4 % of its sound above it, which stayed at the old
+    pitch), and on a note two octaves lower at 1.2 kHz. Overtones a voice does not have cost nothing but time: see the 3.89.0 notes on retuneVoices. */
+int voiceMoveOvertones (double fT, int sr);
 
-/** Moves each voice j by offs[j] cents (0 = leave alone), in every channel the same way. how (3.88.0): see VoiceMoveOptions; null = as before. */
+/** Moves each voice j by offs[j] cents (0 = leave alone), in every channel the same way. how (3.88.0): see VoiceMoveOptions; null = as before.
+    3.89.0, with VoiceMoveOptions::drift given:
+    - every voice's wave begins with the voice (its start read on the tracks it is heard clearest on);
+    - a moved voice is brought to its target moment by moment (all but the share of its own drift it keeps);
+    - on a moved voice's own tracks (VoiceMoveOptions::own) the wave has the loudness that track itself has round the voice's line at that overtone
+      (its entry, its dips, its end as that microphone heard them), wherever the voice is 8 dB or more over the other voices there;
+    - on each channel and at each overtone a voice is only moved where it stands clear of the other voices: its wave also picks up the edge of a voice
+      beside it (some 2 % of that voice's sound: its players' vibrato reaches that far), so where a voice measures no more than that it is left alone,
+      and it is moved in full from 8 % up. So an overtone a voice does not have is not "moved" out of its neighbour's sound;
+    - after a moved voice has stopped, only its ring is moved: on each channel its part at an overtone may be no more than what it was just before
+      the voice stopped, times how the voice dies away on that channel (6 dB to spare). The next note of the same players has overtones on some of
+      this note's (a tone higher: its 8th on this note's 9th), and they went along with the note before. */
 Block retuneVoices (const Block& seg, int sr, double tSeg0, double fT, const Vec& ts, const std::vector<Vec>& C, const Vec& offs, double tA, double tB, const VoiceInputs& trk,
                     const Hooks& hooks = {}, int H = 12, double bwMax = 45.0, double fade = 0.15, double bwLow = 0.8, bool jointFit = true, const VoiceMoveOptions* how = nullptr);
 

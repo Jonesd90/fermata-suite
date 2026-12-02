@@ -206,18 +206,18 @@ private:
 const juce::uint32 kVoiceCols[] = { 0xffff6b6b, 0xffffd166, 0xff06d6a0, 0xff4cc9f0, 0xffc77dff, 0xfff4a261, 0xffa8dadc, 0xffe5989b };
 
 /** One voice found on the note (3.87.0: two lines - the track it stands out on and how far it is from the target; then what it is and what a move
-    leaves of it. 3.88.0: a ticked voice has a third - how far it goes and how much of its wobble it keeps). */
+    leaves of it. 3.88.0: a ticked voice has a third - how far it goes and how much of its wobble it keeps. 3.89.0: and how much of its drift). */
 struct ReHarmoniserEditor::VoiceRowC : public juce::Component, public juce::SettableTooltipClient
 {
     static constexpr int kHeight = 36, kOpenHeight = 58;
-    juce::ToggleButton tick; juce::Slider far, wob; juce::Colour col; juce::String name, text, desc; double strength = 0.0; bool warn = false, open = false;
+    juce::ToggleButton tick; juce::Slider far, wob, drift; juce::Colour col; juce::String name, text, desc; double strength = 0.0; bool warn = false, open = false;
     VoiceRowC()
     {
         tick.setWantsKeyboardFocus (false); tick.setColour (juce::ToggleButton::tickColourId, cAmber); addAndMakeVisible (tick);
-        auto bar = [this] (juce::Slider& sl, double hi, const char* word, const juce::String& tip)
+        auto bar = [this] (juce::Slider& sl, double hi, const char* word, const juce::String& tip, double start = 100.0)
         {
-            sl.setSliderStyle (juce::Slider::LinearBar); sl.setRange (0.0, hi, 5.0); sl.setValue (100.0, juce::dontSendNotification);
-            sl.setScrollWheelEnabled (false); sl.setWantsKeyboardFocus (false); sl.setTextBoxIsEditable (false); sl.setDoubleClickReturnValue (true, 100.0);
+            sl.setSliderStyle (juce::Slider::LinearBar); sl.setRange (0.0, hi, 5.0); sl.setValue (start, juce::dontSendNotification);
+            sl.setScrollWheelEnabled (false); sl.setWantsKeyboardFocus (false); sl.setTextBoxIsEditable (false); sl.setDoubleClickReturnValue (true, start);
             sl.textFromValueFunction = [word] (double v) { return juce::String (word) + " " + juce::String ((int) std::lround (v)) + " %"; };
             sl.setColour (juce::Slider::backgroundColourId, cBg); sl.setColour (juce::Slider::trackColourId, cAmberDim); sl.setColour (juce::Slider::textBoxTextColourId, cLight);
             sl.setColour (juce::Slider::textBoxOutlineColourId, cLine);
@@ -225,14 +225,16 @@ struct ReHarmoniserEditor::VoiceRowC : public juce::Component, public juce::Sett
         };
         bar (far, 100.0, "How far", "How much of the way to the target this voice is moved. 100 % puts it dead on the target; a little less (85 to 95 %) leaves it a few cents off, as a player would be. Drag; double-click for 100 %.");
         bar (wob, 200.0, "Wobble", "How much of this voice's own pitch wobble (its vibrato) the moved voice keeps: 100 % as played, 0 % a straight line, 200 % twice as wide. Its loudness wobble always stays as played. Drag; double-click for 100 %.");
+        bar (drift, 100.0, "Drift", "How much of this voice's own slow drift the moved voice keeps: where its pitch goes as the note is played, its vibrato left out (a note that comes in low and climbs, one that goes sharp as it is held). "
+                                    "0 % brings it to the target at every moment; 100 % moves the whole note by one amount, so it drifts as it did. Drag; double-click for 0 %.", 0.0);
     }
     int height() const { return open ? kOpenHeight : kHeight; }
-    void setOpen (bool o) { open = o; far.setVisible (o); wob.setVisible (o); }
+    void setOpen (bool o) { open = o; far.setVisible (o); wob.setVisible (o); drift.setVisible (o); }
     void resized() override
     {
         tick.setBounds (0, 0, 26, 22);
-        const int w2 = juce::jmax (40, (getWidth() - 50 - 6 - 2) / 2);
-        far.setBounds (50, kHeight, w2, 18); wob.setBounds (50 + w2 + 6, kHeight, w2, 18);
+        const int w3 = juce::jmax (30, (getWidth() - 50 - 2 * 4 - 2) / 3);
+        far.setBounds (50, kHeight, w3, 18); wob.setBounds (50 + w3 + 4, kHeight, w3, 18); drift.setBounds (50 + 2 * (w3 + 4), kHeight, w3, 18);
     }
     void paint (juce::Graphics& g) override
     {
@@ -1603,6 +1605,29 @@ bool correctionReaches (const Correction& c, double t0, double t1)
     return ! c.isoTs.empty() && hit (c.isoTs.front() - 0.5, c.isoTs.back() + 0.5);
 }
 
+/** 3.89.0: what a voice move found on the way, as a line for the log (so a sound that comes out wrong can be traced: where each voice was heard to
+    start and stop, how far it drifts, on how many of its own tracks its loudness was read, at how many harmonics it was moved). The same move is
+    made again for every audition and every piece of the clip, so a line is only written when it is not the one written last. */
+static void logVoiceMove (const NoteEdit& e, const std::vector<VoiceMoved>& told, int rate)
+{
+    if (told.empty()) return;
+    juce::String l = "Re-HarmoniSer: voice move at " + juce::String (e.vs.t0, 2) + " s (" + juce::String (voiceMoveOvertones (e.vs.fT, rate)) + " harmonics):";
+    for (size_t j = 0; j < told.size(); ++j)
+    {
+        const auto& t = told[j];
+        l << (j > 0 ? ";" : "") << " voice " << (int) (j + 1) << (t.moved ? " moved" : " stays") << ", starts " << (t.starts >= 0.0 ? juce::String (t.starts, 3) + " s" : juce::String ("before the box"))
+          << ", ends " << (t.ends >= 0.0 ? juce::String (t.ends, 3) + " s" : juce::String ("after the box"));
+        if (! t.moved) continue;
+        int most = 0; for (int n : t.channelsAt) most = juce::jmax (most, n);
+        l << ", drift " << juce::String (t.driftLo, 1) << " to " << juce::String (t.driftHi, 1) << " c round its middle (comes in at " << juce::String (t.entry, 1) << "), kept "
+          << (int) std::lround (100.0 * (j < e.vdrift.size() ? e.vdrift[j] : 1.0)) << " %, own loudness on " << t.ownLoud << " tracks, moved at " << t.overtones << " harmonics (on up to " << most << " channels)";
+    }
+    static juce::CriticalSection lock; static juce::String last;
+    const juce::ScopedLock sl (lock);
+    if (l == last) return;
+    last = l; juce::Logger::writeToLog (l);
+}
+
 void renderCorrection (const Correction& c, Block& out, int rate, double origin, const Hooks& h)
 {
     if (out.empty() || out[0].empty() || rate <= 0) return;
@@ -1638,7 +1663,14 @@ void renderCorrection (const Correction& c, Block& out, int rate, double origin,
                 const auto own = voiceOwnTracks (e.vs); how.own.resize (own.size());
                 for (size_t j = 0; j < own.size(); ++j) for (int ch : own[j]) for (size_t q = 0; q < use.size(); ++q) if ((int) use[q] == ch) how.own[j].push_back ((int) q);
             }
-            put (retuneVoices (sg, rate, origin + (double) i0 / rate, e.vs.fT, e.vs.ts, e.vs.C, e.offs, e.vs.t0, e.vs.t1, trk, sub, 12, 45.0, 0.15, 0.8, true, &how), i0);
+            // 3.89.0: each voice's start is read on the tracks it is heard clearest on, a moved voice keeps only the share of its drift it was given
+            // (1 for a voice that is not ticked: a drift under 1 would make it a moved voice), and every harmonic up to 8 kHz is moved
+            auto asUsed = [&] (const std::vector<std::vector<int>>& of) { std::vector<std::vector<int>> o (of.size()); for (size_t j = 0; j < of.size(); ++j) for (int ch : of[j]) for (size_t q = 0; q < use.size(); ++q) if ((int) use[q] == ch) o[j].push_back ((int) q); return o; };
+            how.heard = asUsed (voiceHeardTracks (e.vs));
+            how.drift.assign (e.vs.C.size(), 1.0); for (size_t j = 0; j < how.drift.size() && j < e.vdrift.size(); ++j) how.drift[j] = e.vdrift[j];
+            std::vector<VoiceMoved> told; how.told = &told;
+            put (retuneVoices (sg, rate, origin + (double) i0 / rate, e.vs.fT, e.vs.ts, e.vs.C, e.offs, e.vs.t0, e.vs.t1, trk, sub, voiceMoveOvertones (e.vs.fT, rate), 45.0, 0.15, 0.8, true, &how), i0);
+            logVoiceMove (e, told, rate);
             continue;
         }
         if (e.isBrush)
@@ -1734,6 +1766,7 @@ void ReHarmoniserEditor::rebuildVoiceRows()
             r->tick.onClick = [this] { if (vcand.preview) auditionStale = true; updateVoiceTexts(); updateButtons(); resized(); };
             r->far.onValueChange = [this] { if (vcand.preview) auditionStale = true; updateVoiceTexts(); };
             r->wob.onValueChange = [this] { if (vcand.preview) auditionStale = true; updateVoiceTexts(); };
+            r->drift.onValueChange = [this] { if (vcand.preview) auditionStale = true; updateVoiceTexts(); };
             voiceRowsHolder.addAndMakeVisible (*r);
             voiceRows.push_back (std::move (r));
         }
@@ -1773,8 +1806,8 @@ void ReHarmoniserEditor::updateVoiceTexts()
         r.text = isTarget ? juce::String ("target") : centsText (cents[j]);
         r.tick.setEnabled (! isTarget);                                           // (the voice the others are moved to stays where it is)
         if (isTarget) r.tick.setToggleState (false, juce::dontSendNotification);
-        r.setOpen (ticks[j]);                                                     // (3.88.0: a ticked voice shows how far it goes and how much of its wobble it keeps)
-        const bool moving = std::abs (offs[j]) >= 0.5 || (ticks[j] && std::abs (r.wob.getValue() - 100.0) > 0.5);
+        r.setOpen (ticks[j]);                                                     // (3.88.0: a ticked voice shows how far it goes and how much of its wobble it keeps; 3.89.0: and of its drift)
+        const bool moving = std::abs (offs[j]) >= 0.5 || (ticks[j] && (std::abs (r.wob.getValue() - 100.0) > 0.5 || r.drift.getValue() < 99.5));      // (3.89.0: a ticked voice whose drift is not kept whole is moved too, wherever it is)
         juce::String d, tip = r.name + ": " + (isTarget ? juce::String ("the others are moved to where it is now.") : std::abs (cents[j]) < 0.5 ? juce::String ("on the target.")
                                                                   : juce::String (std::abs (cents[j]), 1) + (cents[j] > 0 ? " cents above the target." : " cents below the target."));
         bool partly = false;
@@ -1885,19 +1918,26 @@ void ReHarmoniserEditor::findVoices()
     });
 }
 
+/** Is voice j of a Section ReFinement move changed at all? It is when it goes somewhere, when its wobble is not left as played, or (3.89.0) when
+    its drift is not kept whole - a ticked voice that is on the target is then still brought to it at every moment. */
+static bool voiceMoves (const NoteEdit& e, size_t j)
+{
+    return (j < e.offs.size() && std::abs (e.offs[j]) >= 0.5) || (j < e.vwob.size() && std::abs (e.vwob[j] - 1.0) > 0.005) || (j < e.vdrift.size() && e.vdrift[j] < 0.995);
+}
+
 bool ReHarmoniserEditor::makeVoiceEdit (NoteEdit& e) const
 {
     if (! vcand.has || voiceRows.size() != vcand.vs.C.size()) return false;
     e.isVoices = true; e.vs = vcand.vs; e.vis = seeGainsDb(); e.vto = voiceTargetNow(); e.vref = vcand.ref;
     e.vticks.assign (voiceRows.size(), false);
-    e.vfar.assign (voiceRows.size(), 1.0); e.vwob.assign (voiceRows.size(), 1.0);
+    e.vfar.assign (voiceRows.size(), 1.0); e.vwob.assign (voiceRows.size(), 1.0); e.vdrift.assign (voiceRows.size(), 1.0);
     for (size_t j = 0; j < voiceRows.size(); ++j)
     {
         e.vticks[j] = voiceRows[j]->tick.getToggleState() && e.vto.voice != (int) j;
-        if (e.vticks[j]) { e.vfar[j] = voiceRows[j]->far.getValue() / 100.0; e.vwob[j] = voiceRows[j]->wob.getValue() / 100.0; }      // (only a ticked voice's own settings count)
+        if (e.vticks[j]) { e.vfar[j] = voiceRows[j]->far.getValue() / 100.0; e.vwob[j] = voiceRows[j]->wob.getValue() / 100.0; e.vdrift[j] = voiceRows[j]->drift.getValue() / 100.0; }      // (only a ticked voice's own settings count)
     }
     e.offs = voiceOffsets (e.vs, e.vto, e.vticks, e.vfar);
-    for (size_t j = 0; j < e.offs.size(); ++j) if (std::abs (e.offs[j]) >= 0.5 || std::abs (e.vwob[j] - 1.0) > 0.005) return true;       // (a ticked voice that is on the target, with its wobble as played, moves nowhere)
+    for (size_t j = 0; j < e.offs.size(); ++j) if (voiceMoves (e, j)) return true;       // (a ticked voice that is on the target, with its wobble and its drift as played, moves nowhere)
     return false;
 }
 
@@ -1906,8 +1946,7 @@ juce::String ReHarmoniserEditor::voiceReport (const NoteEdit& e) const
     juce::StringArray whole, part; double worst = 0.0;
     for (size_t j = 0; j < e.offs.size() && j < e.vs.info.size(); ++j)
     {
-        const bool wobbled = j < e.vwob.size() && std::abs (e.vwob[j] - 1.0) > 0.005;
-        if ((std::abs (e.offs[j]) < 0.5 && ! wobbled) || e.vs.info[j].left < 0.0) continue;
+        if (! voiceMoves (e, j) || e.vs.info[j].left < 0.0) continue;
         if (e.vs.info[j].partly()) { part.add (voiceName (e.vs, j)); worst = juce::jmax (worst, e.vs.info[j].left); } else whole.add (voiceName (e.vs, j));
     }
     juce::String s;
@@ -1924,7 +1963,7 @@ void ReHarmoniserEditor::previewVoices()
 {
     if (busy) return;
     NoteEdit e;
-    if (! makeVoiceEdit (e)) { setStatus (vcand.has ? "Nothing would move: tick a voice that is not already on the target (or change a ticked voice's Wobble)." : "Press Find voices first, then tick the voices to move.", true); return; }
+    if (! makeVoiceEdit (e)) { setStatus (vcand.has ? "Nothing would move: tick a voice to move (a ticked voice that is on the target, with Wobble and Drift at 100 %, stays as it is)." : "Press Find voices first, then tick the voices to move.", true); return; }
     vcand.preview = true;
     const juce::String rep = voiceReport (e);
     renderAndSet (true, [this, rep] { setStatus ("Playing the voices moved. " + (rep.isEmpty() ? juce::String() : rep + " ") + "Apply correction keeps it; Original compares."); afterAudition(); });
@@ -1934,9 +1973,9 @@ void ReHarmoniserEditor::applyVoices()
 {
     if (busy) return;
     NoteEdit e;
-    if (! makeVoiceEdit (e)) { setStatus (vcand.has ? "Nothing to apply: tick a voice that is not already on the target." : "Nothing to apply: press Find voices, tick the voices to move, then Apply correction.", true); return; }
+    if (! makeVoiceEdit (e)) { setStatus (vcand.has ? "Nothing to apply: tick a voice to move (a ticked voice that is on the target, with Wobble and Drift at 100 %, stays as it is)." : "Nothing to apply: press Find voices, tick the voices to move, then Apply correction.", true); return; }
     e.id = nextId++;
-    int moved = 0; size_t only = 0; for (size_t j = 0; j < e.offs.size(); ++j) if (std::abs (e.offs[j]) >= 0.5 || std::abs (e.vwob[j] - 1.0) > 0.005) { ++moved; only = j; }
+    int moved = 0; size_t only = 0; for (size_t j = 0; j < e.offs.size(); ++j) if (voiceMoves (e, j)) { ++moved; only = j; }
     e.t0 = e.vs.t0; e.t1 = e.vs.t1;
     e.label = moved == 1 ? voiceName (e.vs, only) + " " + centsText (e.offs[only]) + " at " + fmtTime (e.t0)
                          : "Voices at " + fmtTime (e.t0) + "   " + juce::String (moved) + " moved";
@@ -1946,8 +1985,9 @@ void ReHarmoniserEditor::applyVoices()
         juce::String l = "Re-HarmoniSer: voices at " + fmtTime (e.t0) + " moved to " + (e.vto.voice >= 0 ? "where " + voiceName (e.vs, (size_t) e.vto.voice) + " is"
                                                                                                      : noteName (e.vs.midi) + " at A = " + juce::String (e.vto.a4, 1) + " Hz") + ":";
         for (size_t j = 0; j < e.offs.size(); ++j)
-            if (std::abs (e.offs[j]) >= 0.5 || std::abs (e.vwob[j] - 1.0) > 0.005)
-                l << " " << voiceName (e.vs, j) << " " << juce::String (e.offs[j], 1) << " c (" << (int) std::lround (100.0 * e.vfar[j]) << " % of the way, wobble " << (int) std::lround (100.0 * e.vwob[j]) << " %);";
+            if (voiceMoves (e, j))
+                l << " " << voiceName (e.vs, j) << " " << juce::String (e.offs[j], 1) << " c (" << (int) std::lround (100.0 * e.vfar[j]) << " % of the way, wobble " << (int) std::lround (100.0 * e.vwob[j])
+                  << " %, drift " << (int) std::lround (100.0 * e.vdrift[j]) << " %);";
         host.log (l + (rep.isEmpty() ? juce::String() : " " + rep));
     }
     edits.push_back (e); undone.clear();
@@ -1974,6 +2014,7 @@ void ReHarmoniserEditor::loadVoicesAsPending (const NoteEdit& e)
         voiceRows[j]->tick.setToggleState (e.vticks[j], juce::dontSendNotification);
         if (j < e.vfar.size()) voiceRows[j]->far.setValue (100.0 * e.vfar[j], juce::dontSendNotification);
         if (j < e.vwob.size()) voiceRows[j]->wob.setValue (100.0 * e.vwob[j], juce::dontSendNotification);
+        if (j < e.vdrift.size() && e.vticks[j]) voiceRows[j]->drift.setValue (100.0 * e.vdrift[j], juce::dontSendNotification);
     }
     updateVoiceTexts();
     rebuildEditsList(); openSection (2); setStatus ("Taken back out of Corrected Notes. Change the ticks, then Apply correction again.");

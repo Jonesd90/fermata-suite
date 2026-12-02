@@ -79,6 +79,9 @@ public:
         {
             add ("takewindow", [this, take] { if (app.showTakeWindow) app.showTakeWindow (take); });
             add ("takewindow-folded", [this, take] { foldAll (take); if (app.showTakeWindow) app.showTakeWindow (take); foldAll (take, false); });     // 3.72.0: its lanes folded
+            // 3.89.0: the take chart down (every take a readable line: they scroll when there are many), and zoomed in and scrolled
+            add ("takewindow-chart", [this, take] { if (app.showTakeWindow) app.showTakeWindow (take); juce::Timer::callAfterDelay (800, [] { if (auto* c = findTakeWindow()) c->checkStep ("chart"); }); }, { "Fit all" });
+            add ("takewindow-chart-zoomed", [this, take] { if (app.showTakeWindow) app.showTakeWindow (take); juce::Timer::callAfterDelay (800, [] { if (auto* c = findTakeWindow()) c->checkStep ("chart-zoomed"); }); }, { "Takes +" });
             add ("takewindow-tall", [this, take] { tallLanes (take); if (app.showTakeWindow) app.showTakeWindow (take); tallLanes (take, false); });   // 3.79.0: the tuning lane dragged taller, scale 100 c
             add ("align-take", [this, take] { app.tuningSet.scale = 25; if (app.showAlign) app.showAlign (false, take); });     // (the scale back: the scene before left it at 100)
         }
@@ -183,6 +186,17 @@ private:
     static SpecEditComponent* findSpecEdit()
     {
         for (auto* w : windowsNow()) if (auto* s = findIn (*w)) return s;
+        return nullptr;
+    }
+    static TakeWindowComponent* findTakeWindow()
+    {
+        std::function<TakeWindowComponent* (juce::Component&)> in = [&] (juce::Component& c) -> TakeWindowComponent*
+        {
+            if (auto* e = dynamic_cast<TakeWindowComponent*> (&c)) return e;
+            for (auto* k : c.getChildren()) if (auto* e = in (*k)) return e;
+            return nullptr;
+        };
+        for (auto* w : windowsNow()) if (auto* e = in (*w)) return e;
         return nullptr;
     }
     static rehar::ReHarmoniserEditor* findReharmoniser()

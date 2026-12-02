@@ -36,6 +36,8 @@ public:
     // drag audio files (or a folder) from another program's session onto this window to import them as takes
     bool isInterestedInFileDrag (const juce::StringArray& files) override;
     void filesDropped (const juce::StringArray& files, int x, int y) override;
+    /** For the small-screen check (tools/fit-check): "chart" drops the take chart down; "chart-zoomed" then zooms it in, scrolled part of the way. */
+    void checkStep (const juce::String& what);
 
 private:
     void changeListenerCallback (juce::ChangeBroadcaster*) override;

@@ -6,6 +6,48 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 3.89.0
+Built 2 December 2026 (the conversation for both programs), with Claude Fable. Asked for the same day, after 3.88.0: "I still get some odd
+artifacts when tuning two instruments to each other. It makes the instruments sound odd somehow. Any way we can lean in more on taking the
+sound from the spot mics and using them to really hone in on exactly how we can manipulate the overall sound and tuning to get the most
+natural sounding tuned notes?" Measured on the note it was said of (winds 29 cents above the violins, moved down to them), four things were
+found and all four are changed. All of it is in Re-HarmoniSer's Section ReFinement (fermata's own code).
+
+- **Each voice has a start, read on its own spot microphones.** 3.88.0 put a ghost of the note in front of it: for a fifth of a second
+  before the winds came in, their harmonics rose by up to 25 dB on the wind spots and 15 dB on the main microphones. Now a voice's part
+  begins when the voice is heard to begin on the tracks it is clearest on, and there is nothing of it before that (on sixteen tracks
+  looked at, the worst rise before the note is now 1.2 dB).
+- **A moved voice is brought to the target at every moment, with a new bar, "Drift".** The winds come in close to the violins' pitch and
+  climb 29 cents in a quarter of a second. One amount for the whole note threw that entry up to 29 cents flat, and half of the violins'
+  entry with it (while two voices are at one pitch they cannot be told apart). Now each ticked voice has a third bar beside "How far" and
+  "Wobble": **Drift**, how much of its own slow drift it keeps. At 0 % (where it starts) the voice is moved by however far it is from the
+  target at that moment, and hardly at all while it is within a few cents of it; at 100 % the whole note moves by one amount, as before.
+  Its vibrato is not drift and is kept (Wobble). On the centre main microphone, the share of the sound thrown flat at the entry went from
+  55 % to 6 %, against 4 % that is there in the recording (left 66 % to 7 %, right 47 % to 15 %).
+- **On a voice's own tracks, its loudness is read from the track.** There the moved voice now has the entry, the dips and the ending that
+  microphone itself heard, wherever the voice is 8 dB or more over the others (the 2nd harmonic of the flute follows its own track's
+  loudness to 0.4 dB, from 0.7; the smear after the note stops went from +7.7 dB to +3.0 dB).
+- **Every harmonic up to 8 kHz is moved, not the first 12** (20 on a G4, never fewer than 12 nor more than 40). And a voice is only moved
+  where it stands clear of the others, so a harmonic it does not have is not "moved" out of its neighbour's sound.
+- **Found on the way: the next note was damaged.** The same players' next note, a tone higher, has its 8th harmonic 3 cents from the 9th
+  of the note being moved, and 3.88.0 took 82 - 90 % of it along, 29 cents flat, for the whole of that note. After a moved voice has
+  stopped, only its ring is moved now (it may only die away): 0 - 5 % of that harmonic is touched.
+- **The take chart ("Bars in the piece") zooms and scrolls.** Asked for on 2 December: "the ability to zoom in and out and move around
+  the 'bars in piece' window ... with more [takes] it gets too congested and I can't read it properly". A take's line is now never under
+  14 pixels high: when the takes do not all fit, they scroll (mouse wheel, the bar at the right, or drag the chart). New buttons beside
+  the summary: **Bars - / +** and **Takes - / +** zoom (also Ctrl + wheel and Alt + wheel, about the mouse), and **Fit all** puts the whole
+  piece and every take in view at once, however small, as it used to be. Zoomed in, Shift + wheel, the bar underneath or a drag moves
+  along the piece. The ALL line, the bar numbers and the takes' names stay in view. A click still goes to that bar.
+- A ticked voice that is already on the target is now moved too unless its Drift is 100 % (it is held on the target at every moment).
+- The log (`fermata-log.txt`) has a line for each voice move: when each voice was heard to start and stop, how far it drifts, on how many
+  of its own tracks its loudness was read, and at how many harmonics it was moved.
+- The move takes longer: on this machine 8 seconds for the 47-track note, from 4.5.
+- Checked here: Re-HarmoniSer's tests (new ones for a voice that comes in during the note, climbs, stops and plays on), the window's code
+  compiles, and the voices panel and the take chart were looked at on the four screen sizes. Nothing could be listened to here, and
+  neither the bars nor the chart's wheel and drag were tried with a mouse.
+- Not solved: about 2 % of a moved voice stays at the old pitch while it is held and about 3 % of its neighbour goes with it (the limit of
+  telling two voices apart by pitch); a moved voice's own ring after it stops is moved as before.
+
 ## 3.88.1
 Built 2 December 2026 (the conversation for both programs). Asked for the same day, after a piece put into an edit at the wrong place could
 not be moved to the end: "The shuffle mode really isn't working as expected. In shuffle mode, the audio region should stay where it is until

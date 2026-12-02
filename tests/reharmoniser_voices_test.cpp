@@ -6,6 +6,8 @@
 //     the real move leaves what the trial said), and the rules for what the ticked voices are moved to
 //   - 3.88.0: a moved voice keeps its loudness wobble (the fit's window is as short as keeping the voices apart allows, overtone by overtone); a voice with
 //     a track of its own is followed there, quick dips of its pitch and all; "Wobble" makes its pitch wobble straighter or wider; "How far" stops it short
+//   - 3.89.0: a voice that comes in during the note and climbs: nothing is taken out before it sounds, its entry is brought to the target with the rest (Drift),
+//     the next note's overtones are left alone after it has stopped, and with no Drift given the move is 3.88.0's
 // Build and run with tools/reharmoniser-check.sh (or: g++ -std=c++17 -O2 -pthread tests/reharmoniser_voices_test.cpp src/reharmoniser/Engine.cpp src/reharmoniser/Dsp.cpp).
 #include "../src/reharmoniser/Engine.h"
 #include <cmath>
@@ -633,6 +635,125 @@ int main()
                 expect ("wobble: changed with no move, the voice is still moved (straightened where it is)", flat != b && pitchWobble (flat[0], fG, 2, 40.0) < 0.5, pitchWobble (flat[0], fG, 2, 40.0), "c");
                 expect ("wobble: at 100 % with no move nothing changes", movedWith (1.0, 0.0) == b, 0);
             }
+        }
+    }
+
+    // ------------------------------------------------------------------ 3.89.0: a voice that comes in during the note, climbs, stops, and plays on
+    {
+        // A section (six players round the note) sounds all through. A line - a flute, say - comes in a second later AT THE SECTION'S PITCH and climbs
+        // 29 cents in a quarter of a second, stops at 2.6 s, and plays the next note (a tone higher) from 2.7 s. The line is nearly alone on channel 0.
+        // It is moved down to the section.
+        const double fG = 391.9954, up = 29.0, tIn = 1.0, tOut = 2.6, tNext = 2.7; const size_t n = (size_t) (3.9 * kSr); const double b0 = 0.8, b1 = 3.3;
+        const double gLine[3] = { 1.0, 0.30, 0.25 }, gSect[3] = { 0.04, 1.0, 0.8 };
+        Block mix (3, std::vector<float> (n, 0.0f)), lineOnly (3, std::vector<float> (n, 0.0f)); Lcg r;
+        Vec lineC (n, 0.0);
+        {
+            double ph = 0.0, ph2 = 0.0;
+            for (size_t i = 0; i < n; ++i)
+            {
+                const double t = (double) i / kSr;
+                const double climb = up * (1.0 - std::exp (-std::max (0.0, t - tIn) / 0.08)), vib = 6.0 * std::min (1.0, std::max (0.0, (t - tIn - 0.3) / 0.3)) * std::sin (2.0 * kPi * 5.5 * t);
+                lineC[i] = climb + vib;
+                ph += 2.0 * kPi * fG * std::pow (2.0, lineC[i] / 1200.0) / kSr;
+                ph2 += 2.0 * kPi * fG * std::pow (2.0, (200.0 + up) / 1200.0) / kSr;
+                const double env = std::min (1.0, std::max (0.0, (t - tIn) / 0.04)) * std::min (1.0, std::max (0.0, (tOut - t) / 0.06));
+                const double env2 = std::min (1.0, std::max (0.0, (t - tNext) / 0.04)) * std::min (1.0, std::max (0.0, (3.75 - t) / 0.06));
+                double sa = 0.0, sb = 0.0, amp = 1.0; for (int h = 1; h <= 10; ++h) { sa += amp * std::sin (h * ph + 0.36 * h); sb += amp * std::sin (h * ph2 + 0.5 * h); amp *= 0.75; }
+                for (size_t c = 0; c < 3; ++c) { lineOnly[c][i] = (float) (0.05 * gLine[c] * env * sa); mix[c][i] = lineOnly[c][i] + (float) (0.05 * gLine[c] * env2 * sb); }
+            }
+        }
+        for (int q = 0; q < 6; ++q)
+        {
+            const double off = -4.0 + 1.6 * q, vib = 2.0 + 2.0 * (r.next() + 0.5), hz = 4.8 + 1.5 * (r.next() + 0.5), ph0 = 6.0 * r.next();
+            double ph = 0.0;
+            for (size_t i = 0; i < n; ++i)
+            {
+                const double t = (double) i / kSr;
+                ph += 2.0 * kPi * fG * std::pow (2.0, (off + vib * std::sin (2.0 * kPi * hz * t + ph0)) / 1200.0) / kSr;
+                double sum = 0.0, amp = 1.0; for (int h = 1; h <= 10; ++h) { sum += amp * std::sin (h * ph + 0.9 * h * ph0); amp *= 0.85; }
+                for (size_t c = 0; c < 3; ++c) mix[c][i] += (float) (gSect[c] * 0.05 / std::sqrt (6.0) * sum);
+            }
+        }
+        for (auto& ch : mix) for (auto& v : ch) v += (float) (0.0004 * r.next());
+
+        expect ("overtones: a G4 is moved at 20 (every one up to 8 kHz)", voiceMoveOvertones (fG, 48000) == 20, voiceMoveOvertones (fG, 48000));
+        expect ("overtones: never more than 40 (an A2)", voiceMoveOvertones (110.0, 48000) == 40, voiceMoveOvertones (110.0, 48000));
+        expect ("overtones: 12 at the least, but none above 0.45 of the rate (a 2 kHz note at 48 kHz: 10)", voiceMoveOvertones (2000.0, 48000) == 10 && voiceMoveOvertones (700.0, 96000) == 12, voiceMoveOvertones (2000.0, 48000));
+
+        const VoiceSet vs = detectVoices (spansOf (mix), kSr, 0.0, b0, b1, 67, 440.0);
+        const Vec mean = vs.means();
+        expect ("entry: the line and the section are found", mean.size() == 2 && vs.info.size() == 2, (double) mean.size());
+        if (mean.size() == 2 && vs.info.size() == 2)
+        {
+            const size_t jL = mean[0] > mean[1] ? 0 : 1, jS = 1 - jL;
+            const auto heard = voiceHeardTracks (vs);
+            expect ("entry: the line is heard clearest on its own channel", heard.size() == 2 && ! heard[jL].empty() && heard[jL][0] == 0, heard[jL].empty() ? -1.0 : (double) heard[jL][0]);
+            Vec offs (2, 0.0); offs[jL] = mean[jS] - mean[jL];
+            std::printf ("  found: the line %.1f c, the section %.1f c; the line is moved %.1f c\n", mean[jL], mean[jS], offs[jL]);
+            const VoiceInputs trk = voiceInputs (spansOf (mix), kSr, vs.fT);
+            const int H = voiceMoveOvertones (vs.fT, kSr);
+            auto move = [&] (bool fine, double keep, Block& taken, std::vector<VoiceMoved>& told)
+            {
+                VoiceMoveOptions how; how.own = voiceOwnTracks (vs); how.taken = &taken;
+                if (fine) { how.drift.assign (2, 1.0); how.drift[jL] = keep; how.heard = heard; how.told = &told; }
+                return retuneVoices (mix, kSr, 0.0, vs.fT, vs.ts, vs.C, offs, vs.t0, vs.t1, trk, {}, H, 45.0, 0.15, 0.8, true, &how);
+            };
+            Block takenOld, takenNew, takenKept; std::vector<VoiceMoved> none, told, toldKept;
+            const Block was = move (false, 1.0, takenOld, none), now = move (true, 0.0, takenNew, told), kept = move (true, 1.0, takenKept, toldKept);
+            auto power = [&] (const std::vector<float>& x, double ta, double tb) { double p = 0.0; for (size_t i = (size_t) (ta * kSr); i < (size_t) (tb * kSr) && i < x.size(); ++i) p += (double) x[i] * x[i]; return p / std::max (1.0, (tb - ta) * kSr); };
+            // 1. nothing is taken out before the line sounds (on the channel the section is loudest on, against what is taken while the line sounds)
+            const double ghostOld = db (power (takenOld[1], 0.72, 0.93) / power (takenOld[1], 1.5, 2.4)), ghostNew = db (power (takenNew[1], 0.72, 0.93) / power (takenNew[1], 1.5, 2.4));
+            std::printf ("  taken out before the line sounds, against while it sounds: %.1f dB as 3.88.0 moved it, %.1f dB now\n", ghostOld, ghostNew);
+            expect ("entry: before the line sounds next to nothing is taken out", ghostNew < -45.0, ghostNew, "dB");
+            expect ("entry: ... where 3.88.0 took a ghost of the note (20 dB or more over that)", ghostOld > ghostNew + 20.0, ghostOld - ghostNew, "dB");
+            // 2. where it was heard to start and stop
+            expect ("entry: the move was told about both voices", told.size() == 2, (double) told.size());
+            if (told.size() == 2)
+            {
+                std::printf ("  the line: starts %.3f s, ends %.3f s, drift %.1f to %.1f c round its middle, comes in at %.1f; own loudness on %d tracks; moved at %d overtones\n",
+                             told[jL].starts, told[jL].ends, told[jL].driftLo, told[jL].driftHi, told[jL].entry, told[jL].ownLoud, told[jL].overtones);
+                expect ("entry: the line is heard to start where it starts (within 0.06 s)", std::abs (told[jL].starts - tIn) < 0.06, told[jL].starts, "s");
+                expect ("entry: ... and to stop where it stops (within 0.1 s)", std::abs (told[jL].ends - tOut) < 0.1, told[jL].ends, "s");
+                expect ("entry: the section sounds from before the box to after it", told[jS].starts < 0.0 && told[jS].ends < 0.0 && ! told[jS].moved && told[jL].moved, told[jS].starts);
+                expect ("entry: the line is seen to come in well under its middle (15 cents or more)", told[jL].entry < -15.0 && told[jL].driftLo < -15.0, told[jL].entry, "c");
+                expect ("entry: its loudness is read on its own track", told[jL].ownLoud >= 1, told[jL].ownLoud);
+            }
+            // 3. the pitch of the moved line on its own channel: its 2nd overtone against the section's middle, at the entry and while it is held
+            auto pitchAt = [&] (const std::vector<float>& x, double ta, double tb)
+            {
+                const double f = 2.0 * vs.fT * std::pow (2.0, mean[jS] / 1200.0);
+                CVec z (n); for (size_t i = 0; i < n; ++i) z[i] = (double) x[i] * std::polar (1.0, -2.0 * kPi * f * (double) i / kSr);
+                const CVec lp = lowpassGaussian (z, kSr, 80.0);
+                double num = 0.0, den = 0.0;
+                for (size_t i = (size_t) (ta * kSr); i + 1 < (size_t) (tb * kSr); ++i) { const double w = std::norm (lp[i]); num += w * std::arg (lp[i + 1] * std::conj (lp[i])); den += w; }
+                return 1200.0 * std::log2 (1.0 + (num / den) * kSr / (2.0 * kPi) / f);
+            };
+            const double inOld = pitchAt (was[0], tIn + 0.03, tIn + 0.11), inNew = pitchAt (now[0], tIn + 0.03, tIn + 0.11), inKept = pitchAt (kept[0], tIn + 0.03, tIn + 0.11);
+            const double heldOld = pitchAt (was[0], 1.6, 2.4), heldNew = pitchAt (now[0], 1.6, 2.4), heldKept = pitchAt (kept[0], 1.6, 2.4), inWas = pitchAt (mix[0], tIn + 0.03, tIn + 0.11);
+            std::printf ("  the line's pitch from the section's middle, at its entry / held: as played %.1f c; 3.88.0 %.1f / %.1f; Drift 0 %% %.1f / %.1f; Drift 100 %% %.1f / %.1f\n", inWas, inOld, heldOld, inNew, heldNew, inKept, heldKept);
+            expect ("drift 0 %: held, the line is on the section", std::abs (heldNew) < 3.0, heldNew, "c");
+            expect ("drift 0 %: its entry is on the section too (within 7 cents)", std::abs (inNew) < 7.0, inNew, "c");
+            expect ("drift 100 %: one amount for the whole note - held it is on the section, its entry is thrown flat (10 cents or more), as in 3.88.0", std::abs (heldKept) < 3.0 && inKept < -10.0 && inOld < -10.0, inKept, "c");
+            // 4. the next note: its 8th overtone lies 3 cents from the moved note's 9th. How much of it the move takes out (the line's own channel, after the note has stopped)
+            auto shareTaken = [&] (const Block& taken)
+            {
+                const double f = 8.0 * fG * std::pow (2.0, (200.0 + up) / 1200.0);
+                auto at = [&] (const std::vector<float>& x) { CVec z (n); for (size_t i = 0; i < n; ++i) z[i] = (double) x[i] * std::polar (1.0, -2.0 * kPi * f * (double) i / kSr); const CVec lp = lowpassGaussian (z, kSr, 30.0);
+                                                              double p = 0.0; for (size_t i = (size_t) (2.85 * kSr); i < (size_t) (3.25 * kSr); ++i) p += std::norm (lp[i]); return p; };
+                return std::sqrt (at (taken[0]) / at (mix[0]));
+            };
+            const double nextOld = shareTaken (takenOld), nextNew = shareTaken (takenNew);
+            std::printf ("  the next note's 8th overtone, the share of it the move takes out: %.0f %% as 3.88.0 moved it, %.0f %% now\n", 100.0 * nextOld, 100.0 * nextNew);
+            expect ("ring: the next note's 8th overtone is left alone (under 15 % of it taken)", nextNew < 0.15, 100.0 * nextNew, "%");
+            expect ("ring: ... where 3.88.0 took half of it or more", nextOld > 0.5, 100.0 * nextOld, "%");
+            // 5. what is taken out while the line is held is the line (its own channel: against the line alone)
+            {
+                double err = 0.0, ref = 0.0;
+                for (size_t i = (size_t) (1.5 * kSr); i < (size_t) (2.4 * kSr); ++i) { const double d = (double) takenNew[0][i] - lineOnly[0][i]; err += d * d; ref += (double) lineOnly[0][i] * lineOnly[0][i]; }
+                expect ("held: what is taken out on its own channel is the line (wrong by under a tenth)", std::sqrt (err / ref) < 0.1, std::sqrt (err / ref));
+            }
+            // 6. with no drift given, nothing of this is used: the move of 3.88.0 to the sample
+            { VoiceMoveOptions how; how.own = voiceOwnTracks (vs); how.heard = heard; expect ("no Drift given: the move of 3.88.0 to the sample", retuneVoices (mix, kSr, 0.0, vs.fT, vs.ts, vs.C, offs, vs.t0, vs.t1, trk, {}, H, 45.0, 0.15, 0.8, true, &how) == was, 0); }
         }
     }
 

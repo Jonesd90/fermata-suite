@@ -3190,6 +3190,13 @@ void TakeWindowComponent::toggleTakeChart()
     barMap.chartOpen = true; barMap.repaint();
 }
 
+void TakeWindowComponent::checkStep (const juce::String& what)
+{
+    if (! what.startsWith ("chart")) return;
+    if (chart == nullptr) toggleTakeChart();
+    if (chart != nullptr && what == "chart-zoomed") chart->checkStep();
+}
+
 void TakeWindowComponent::placeTakeChart()
 {
     if (chart == nullptr) return;

@@ -2620,6 +2620,77 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 3.89.0 - the voice move: each voice's start, its drift, its own-track loudness, every harmonic (2 December 2026)
+
+Asked for on 2 December 2026 (CHANGELOG.md has the request and what the user sees). The extract it was measured on is the user's and is kept
+out of the repository and the tests; the tests use made-up voices. Engine: `src/reharmoniser/Engine.h/.cpp`; window: `ReHarmoniserEditor.*`.
+
+**How it is switched on.** `VoiceMoveOptions::drift` (a value for each voice). Empty = the move of 3.88.0 to the sample (tested); the window
+always gives it (`renderCorrection`), with 1.0 for every voice that is not ticked - a drift under 1 makes a voice "moved" in `retuneVoices`.
+`separateAndMove` takes a `MoveExtras*`; when it is null (Note ReShape, the old tests) its old code runs untouched.
+
+**The parts (all in the anonymous namespace before `retuneVoices`, and the `ex != nullptr` block of `separateAndMove`).**
+- `voiceTimes`: on the tracks a voice is heard clearest on (`VoiceMoveOptions::heard` = `voiceHeardTracks` = `VoiceInfo::own` of every voice;
+  else the loudest channels), at about 400 points a second: each timing overtone's envelope round the followed line (band `min(40, 0.9 * gap)`
+  Hz; those of 24 Hz or more are used, failing that 8, failing that all; the first 8 overtones are looked at), its level = the mean of what is
+  over half its 98th percentile, `on = running max / (0.6 * level)`, `rel = envelope / level`. Across the overtones the WEIGHTED MIDDLE is
+  taken (weights = levels), so an overtone another note also has cannot say the voice sounds. `kOn` = first `on >= 0.15`, `kOff` = last
+  `rel >= 0.15`. Before `kOn`, `on` is exactly 0 and from there `(on - 0.15) / 0.85`: a wave that was only faint before the entry was still
+  given the sound of a voice at the same pitch (made-up scene: -13 to -27 dB in the tenth of a second before the entry; now nothing).
+- `voiceNewLine`: the slow line = the mean of the followed line over 0.10 s where the voice sounds (0.03 s at its entry, blended over 0.3 s),
+  held before `kOn` and after `kOff`. The move at each moment: `off - (1 - keep) * (slow - mean)`, times `1 - exp (-(mv / knee)^2)` with
+  `knee = min (10, |off| / 3)` when keep < 1 and the knee is over 0.5 c. Wobble scales what the line does round the slow line, as before.
+  A voice that cannot be timed falls back to one amount.
+- `ownLoudness`: for each own track of a moved voice (`VoiceMoveOptions::own`, two voices or more), each overtone where the voice is 8 dB
+  (6.31 times) over every other voice on that track: the track's own amplitude round the line (flat band `clip (0.45 * gap, 5.5, 25)` Hz), set
+  to 1 at its rms while the voice sounds, at most 4, and 0 before the voice starts. In `separateAndMove` such a channel is fitted alone, its
+  wave multiplied by that loudness, with its own Gram matrices.
+- `MoveExtras::hold` (1e-3 of a full window's weight on the diagonal): a wave that is next to nothing in a window gets no amplitude.
+- `MoveExtras::edge` (0.02): per channel and overtone, `gain = smoothstep ((sum P_a^2 / sum P_a P_other - edge) / (3 * edge))` over the
+  windows. It hardly bites on the user's note (the winds measure 5 - 24 % of the violins at the upper overtones); kept.
+- `ringRule`: for a moved voice that stops inside the stretch, on every channel: each timing overtone's amplitude after `kOff` against its mean
+  over the last 0.3 s but for the last 0.05 s; the weighted middle of those; smoothed 0.05 s; then a running minimum from 1. In the fit, a
+  window after the end may hold at most `4 * before * R^2` of the voice's part (before = the most in the 0.2 s before the end).
+- `voiceMoveOvertones (fT, sr)`: `min (max (12, min (40, floor (8000 / fT))), floor (0.45 * sr / (fT * 1.03)))`.
+- `VoiceMoveOptions::told` (a `VoiceMoved` for each voice) goes to the log from `renderCorrection` (`logVoiceMove`: written with
+  `juce::Logger`, and only when the line differs from the last one, since every audition and every piece of the clip makes the move again).
+  `VoiceMoveOptions::taken` is for the tests.
+
+**The window.** `NoteEdit::vdrift`; `VoiceRowC::drift` (0 - 100 %, step 5, starts at 0, double-click = 0); three bars share the row's third
+line. `voiceMoves (edit, j)` is the one rule for "is this voice changed": it goes somewhere, or its wobble is not 100 %, or its drift is under
+100 %. Edits are not saved to disk, so there is no old form to read.
+
+**Measured on the user's note** (winds +29 c moved to the violins; as recorded | 3.88.0 | 3.89.0). Share of harmonics 4 - 8 more than 12 c
+below the violins at 0.28 / 0.33 / 0.38 s: centre main 8/4/3 | 52/55/42 | 8/6/9; left main 8/6/7 | 63/66/47 | 7/7/10; right main 11/10/7 |
+51/47/34 | 16/15/8; first violins' spot 4/4/3 | 52/56/38 | 5/7/7; flute 2 spot 1/0/0 | 84/93/64 | 3/1/0. Rise before the note (worst of sixteen
+tracks): +7 to +25 dB | at most +1.2 dB. The flute's vibrato on its own track: 5.9 c rms | 5.8; it lands 0.4 c under the target (3.88.0: 3.0).
+After the note stops: flute 2 +7.7 | +3.0 dB, flute 1 +6.1 | +3.3. Own-track loudness, 2nd harmonic: r 0.72 | 0.92. The next note's 8th harmonic
+taken: 82 - 90 % | 0 - 5 %. The move reports: winds start 0.293 s, end 1.625 s, drift -22.2 to +1.7 c; violins start 0.230 s, end 1.718 s
+(box 0.15 - 2.8 s). Time: 4.5 s | 8.0 s (2 cores).
+
+**Tried and dropped** (prototype): an "end split" of the wave; a cap on parts that cancel; a shaped wave beside the plain one (more was
+carried along); longer windows at the low overtones (worse with reverberation); a picture of the spot's sound on the far microphones (helps
+only in a dry room: one note is too short to learn how a spot reaches them).
+
+**Small screens** (fit scenes `reharmoniser-voices`, `reharmoniser-voices-steer`, on a made-up project): the three bars fit the row at all four
+sizes; on 1366x728 and 1280x680 the ReHarmoniSer's side panel is taller than the window with Section ReFinement open and scrolls (its rows are no
+higher than in 3.88.0). The take window's "Playhead" label is 32 pixels short on 1280x680 (not part of this build).
+
+**Still to do / ideas.** About 2 % of a moved voice stays and about 3 % of its neighbour goes along while held (made-up scenes). The moved
+voice's own ring after it stops is moved as before (5 - 20 % left at the old pitch). A cap from the voice's own-track harmonic profile, to
+protect another instrument's partial that lies near one of its harmonics. Learning each spot's path into every microphone from the whole
+take. Nothing was listened to here; the bars were not tried with a mouse.
+
+**The take chart zooms and scrolls** (`src/ui/TakeChart.h`, asked for the same day). `View` holds `zoomX` (1 = the whole piece; up to a bar 64
+pixels wide), `rowPx` (a line's height once the user has set one, 3 to 40; 0 = as high as fits, 14 at the least - or 2 after "Fit all",
+`squeeze`), and the scroll `sx` / `sy` in pixels; `layout()` clamps them and sets the two `juce::ScrollBar`s (10 pixels are always kept free
+for them at the right and the bottom, so showing one never changes the room). `xOf`, `barAt`, `rowAt` take the scroll into account; `paint`
+draws only the bars in view, the bars clipped to the right of the names and the takes to under the ruler. Wheel: Ctrl = bars, Alt = takes
+(both about the mouse), Shift or a sideways wheel = along, plain = down (along when the takes all fit). A drag moves it; a click
+(`mouseWasClicked`) still goes to the bar. Fit scenes `takewindow-chart` (then "Fit all") and `takewindow-chart-zoomed` (then "Takes +")
+through `TakeWindowComponent::checkStep`; they need a project with takes that have bars (the repository has none: one was made up for the
+check and kept out of it). Not tried with a mouse.
+
 ## 3.88.1 - Shuffle: a dragged piece stays put and swaps (2 December 2026)
 
 Asked for on 2 December 2026 (see CHANGELOG.md). All of it is in `src/ui/EditWindow.cpp` (fermata's own; nothing shared changed).
@@ -2632,8 +2703,6 @@ Asked for on 2 December 2026 (see CHANGELOG.md). All of it is in `src/ui/EditWin
 - The outline is drawn in `paintNow` (after the lasso): from under the ruler to the bottom of what is shown, cut off at the names column.
 - Not checked: the drag with a mouse (the rig has none). Ideas left: a "Move to the end" command on a piece's menu; scrolling the view when
   a drag reaches the window's edge.
-- The voice move planned as 3.89.0 (each voice's start, its drift, its own-track loudness, more harmonics) is part built in
-  `src/reharmoniser/Engine.*` on the working copy and was paused for this build at the user's wish; none of it is in 3.88.1.
 
 ## 3.88.0 - a moved voice keeps its wobble; "How far" and "Wobble" for each voice (1 December 2026)
 
