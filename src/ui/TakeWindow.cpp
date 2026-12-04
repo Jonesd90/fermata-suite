@@ -707,8 +707,8 @@ public:
                     auto* th = thumbnailFor (tf.file);
                     const double total = th != nullptr ? th->getTotalLength() : 0.0;
                     const auto wcd = app.waveColourOf (tf.file);
-                    if (total > 0.0 && ! directWave.draw (g, r.reduced (1), tf.file, 0.0, total, app.waveZoom, wcd.get(), grp.sampleRate, app.waveShape()))
-                        drawThumbnailEnvelope (g, r.reduced (1), *th, 0.0, total, app.waveZoom, wcd.get(), app.waveShape());
+                    if (total > 0.0 && ! directWave.draw (g, r.reduced (1), tf.file, 0.0, total, app.waveZoom, wcd.get(), grp.sampleRate, app.waveShape (AppContext::waveTake)))
+                        drawThumbnailEnvelope (g, r.reduced (1), *th, 0.0, total, app.waveZoom, wcd.get(), app.waveShape (AppContext::waveTake));
                 }
                 if (! live)                                                                          // parts sent out with "Export for Processing": no waveform, a hatched block
                     for (auto& wp : grp.waiting)
@@ -1469,8 +1469,8 @@ private:
                     lo = juce::jmin (lo, (int) data[((size_t) b * (size_t) nc + (size_t) c) * 2]);
                     hi = juce::jmax (hi, (int) data[((size_t) b * (size_t) nc + (size_t) c) * 2 + 1]);
                 }
-                tops.push_back (mid - waveshape::apply ((float) hi / 32767.0f, app.waveShape()) * half * app.waveZoom);      // (3.27.0: compressed too, while it records)
-                bots.push_back (mid - waveshape::apply ((float) lo / 32767.0f, app.waveShape()) * half * app.waveZoom);
+                tops.push_back (mid - waveshape::apply ((float) hi / 32767.0f, app.waveShape (AppContext::waveTake)) * half * app.waveZoom);      // (3.27.0: compressed too, while it records)
+                bots.push_back (mid - waveshape::apply ((float) lo / 32767.0f, app.waveShape (AppContext::waveTake)) * half * app.waveZoom);
             }
             if (c == 0 && feed != nullptr)
                 coloured = LiveWaveColours::colours (*feed, (double) xFirst / pixelsPerSecond, 1.0 / pixelsPerSecond, (int) tops.size(), cols, plain);
@@ -2485,10 +2485,10 @@ TakeWindowComponent::TakeWindowComponent (AppContext& a, const juce::Uuid& wid) 
     waveColourBtn.setWantsKeyboardFocus (false);
     addAndMakeVisible (waveColourBtn);
     waveCompressBtn.setTooltip ("Compressed waveforms (the picture only, never the sound). Lit: quiet passages are drawn much bigger and loud ones a little smaller, so music that swings from fff to ppp shows both. "
-                                "Click: on / off. Right-click: Light, Medium or Strong. (The same in the take, edit and trim windows; remembered.)");
-    waveCompressBtn.onClick = [this] { app.setWaveCompress (app.waveCompress > 0 ? 0 : app.waveCompressLast); };
-    waveCompressBtn.onMenu = [this] { app.showWaveCompressMenu (&waveCompressBtn); };
-    waveCompressBtn.setToggleState (app.waveCompress > 0, juce::dontSendNotification);
+                                "Click: on / off. Right-click: Light, Medium or Strong. (The take, edit and trim windows each have their own; remembered.)");
+    waveCompressBtn.onClick = [this] { app.setWaveCompress (AppContext::waveTake, app.waveCompress[AppContext::waveTake] > 0 ? 0 : app.waveCompressLast[AppContext::waveTake]); };
+    waveCompressBtn.onMenu = [this] { app.showWaveCompressMenu (AppContext::waveTake, &waveCompressBtn); };
+    waveCompressBtn.setToggleState (app.waveCompress[AppContext::waveTake] > 0, juce::dontSendNotification);
     waveCompressBtn.setWantsKeyboardFocus (false);
     addAndMakeVisible (waveCompressBtn);
     tuningBtn.setTooltip ("Tuning line. Lit: a lane under the take banners shows the ensemble's tuning across each take - green on pitch, red going sharp, blue going flat (+-25 c across the lane), measured while a take records and kept with it. "
@@ -3055,7 +3055,7 @@ void TakeWindowComponent::timerCallback()
     if (waveColourBtn.getToggleState() != app.waveColour) { waveColourBtn.setToggleState (app.waveColour, juce::dontSendNotification); repaint(); }
     if (tuningBtn.getToggleState() != app.tuningShow) tuningBtn.setToggleState (app.tuningShow, juce::dontSendNotification);      // (3.63.0)
     if (shownKnock != knockweight::level().load()) { shownKnock = knockweight::level().load(); waveColourBtn.repaint(); }     // (3.61.0: its dots)
-    if (waveCompressBtn.getToggleState() != (app.waveCompress > 0)) { waveCompressBtn.setToggleState (app.waveCompress > 0, juce::dontSendNotification); repaint(); }
+    if (waveCompressBtn.getToggleState() != (app.waveCompress[AppContext::waveTake] > 0)) { waveCompressBtn.setToggleState (app.waveCompress[AppContext::waveTake] > 0, juce::dontSendNotification); repaint(); }
     if (app.windowIsOpen)                                                   // (3.72.0: the PDF key is lit while its score is open)
     {
         const auto se = scoreEdit (false);

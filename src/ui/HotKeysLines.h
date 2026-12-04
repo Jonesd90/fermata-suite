@@ -169,7 +169,7 @@ inline const std::vector<Line>& fermataLines()
         { "Edit window: with the mouse", "click", "An automation lane with snap on (the magnet beside the padlock - on unless switched off): a new point goes on the line, at the level already there at that moment, however high or low the click was. Hold and drag it - or click it again and drag - to move it up or down from there; it catches the levels of the lane's other points (a dashed line across the lane shows it). Click the magnet: snap off for that lane - a point goes where you click." },
         // ---------------------------------------------------------------------------------------------------- trim window
         { "Trim window", "F2", "Audition the join (press again to stop)." },
-        { "Trim window", "click / right-click", "The compress-waveforms button (right of Reset crossfade): compressed waveforms on / off / how strong. The same setting as the take and edit windows." },
+        { "Trim window", "click / right-click", "The compress-waveforms button (right of Reset crossfade): compressed waveforms on / off / how strong. The trim window's own setting (the take and edit windows each have theirs)." },
         { "Trim window", "Space", "Stop what is playing." },
         { "Trim window", "Enter", "Keep the changes and go back to the edit window." },
         { "Trim window", "[ / ]", "Keep this fade and go to the join on the left / on the right." },

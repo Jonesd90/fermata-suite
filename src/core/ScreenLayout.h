@@ -264,6 +264,7 @@ struct LayoutDef
             make ("Editing",              ScreenDivision::AboveBelow2,  { K::Edit, K::Mixer },        { 0.62f }),
             make ("Take and edit",        ScreenDivision::SideBySide2,  { K::Take, K::Edit }),
             make ("Take above edit",      ScreenDivision::AboveBelow2,  { K::Take, K::Edit }),
+            make ("Edit above take",      ScreenDivision::AboveBelow2,  { K::Edit, K::Take }),          // (3.90.0, asked for on 3 December 2026: how the user has them while editing)
             make ("Edit beside mixer",    ScreenDivision::SideBySide2,  { K::Edit, K::Mixer },        { 0.6f }),
             make ("Take, edit and mixer", ScreenDivision::OneAboveTwo,  { K::Take, K::Edit, K::Mixer }, { 0.45f, 0.5f }),
             make ("Mixing",               ScreenDivision::One,          { K::Mixer }),

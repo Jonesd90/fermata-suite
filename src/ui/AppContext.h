@@ -58,13 +58,16 @@ struct AppContext : private juce::Timer, private juce::ChangeListener
     float waveZoom = 1.0f;
     void changeWaveZoom (float factor) { waveZoom = juce::jlimit (0.25f, 40.0f, waveZoom * factor); project.sendChangeMessage(); }
 
-    /** 3.27.0: compressed waveforms (display only: never what is heard) - 0 off, 1 light, 2 medium, 3 strong (see waveshape). The same in the take, edit and trim windows;
-        remembered on this computer. 'waveCompressLast': the strength a click on the button switches on. */
-    int waveCompress = 0, waveCompressLast = 2;
-    void setWaveCompress (int strength);
-    float waveShape() const noexcept { return waveshape::exponentFor (waveCompress); }
+    /** 3.27.0: compressed waveforms (display only: never what is heard) - 0 off, 1 light, 2 medium, 3 strong (see waveshape). Remembered on this computer.
+        'waveCompressLast': the strength a click on the button switches on.
+        3.90.0 (asked for on 3 December 2026: "I usually WANT compressed view in the edit window, but DONT want it in the trim editor"): the take, edit and
+        trim windows each have their own (indexed by WaveWin); until one is changed, each has what the one shared setting had. */
+    enum WaveWin { waveTake = 0, waveEdit = 1, waveTrim = 2 };
+    int waveCompress[3] = { 0, 0, 0 }, waveCompressLast[3] = { 2, 2, 2 };
+    void setWaveCompress (WaveWin win, int strength);
+    float waveShape (WaveWin win) const noexcept { return waveshape::exponentFor (waveCompress[win]); }
     /** The compress-waveforms button's right-click menu: Off, Light, Medium, Strong. */
-    void showWaveCompressMenu (juce::Component* target);
+    void showWaveCompressMenu (WaveWin win, juce::Component* target);
 
     /** WaveColour: the waveforms are coloured by what is in them (pitch = hue, tonal = vivid, a thump below 100 Hz = black). Off by default; the rainbow button in the take and edit windows. */
     /** 3.67.0: a take records, or is being finished on the disk (kept by the watcher in AppContext's constructor): the background readers of take

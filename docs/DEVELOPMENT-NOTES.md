@@ -2620,6 +2620,44 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 3.90.0 - a voice's own sound is shifted where it is heard alone; small things (4 December 2026)
+
+**The report** (3 December 2026): a short bulge in the flute's loudness towards the end of a moved note. The export sent was the fixed
+version of a passage there is no recording of here, so it could not be compared (in it, the note's 2nd harmonic peaks about 7 dB over its
+neighbours for 0.15 s on the flute's track; how much of that was played is not known). On the earlier extract's second note (an A, box
+1.62 - 2.9 s) 3.89.0 left holes instead: Flute 2, 1st harmonic -7 to -12 dB at 2.55 - 2.6 s and at 2.85 s. There the fit took out and put
+back about 62 % of the amplitude; the 38 % left at the old pitch and the moved copy (27 c apart, 7 Hz at the 1st harmonic) beat.
+
+**What changed** (`src/reharmoniser/Engine.cpp`, the `ex != nullptr` path of `separateAndMove`, and `retuneVoices`):
+- `OwnLoudness` now also carries `flat`, `roll` (the band of each overtone) and `on` (0 before the voice starts). `ownLoudness` is run for
+  EVERY channel (in parallel), not only the voice's own tracks; its 8 dB test (the voice against every other voice at that overtone, on that
+  channel) decides. Where it holds, the channel's sound is brought down by the voice's phase, low-passed (`lowpassFlat`: half-width at least
+  `MoveExtras::ownBandHz` = 14 Hz, so the player's loudness wobble - sidebands 5 to 7 Hz out - is inside even when the next voice is nearer),
+  gated (`on` before the start; after the end no more than twice what its ring allows, the ring rule's curve), and put back at the old phase
+  (removed) and the new phase (added). The voice is then left out of the fit's own synthesis on that channel (`shifted`); other moved voices
+  on the channel are fitted as before. The shaped wave of 3.89.0 (the loudness curve times the wave, fitted) is gone.
+- `MoveExtras::cap` = 2: in a window a moved voice's part may have no more energy than twice what its wave alone (its own two-by-two fit)
+  finds in the channel. It changed nothing measurable on the two notes; it is a guard against a joint fit that gives two close waves huge
+  parts that cancel.
+- Measured (the earlier extract, as recorded against moved, 30 ms smoothing, fixed band of 40 Hz): the A - Flute 2 h1 -8.3..+1.1 dB before,
+  -0.1..0.0 now; h2 -1.1..+2.6 before, -0.4..-0.1 now; Flute 1 h1 -4.6..+2.0 before, -0.1..0.0 now. The G - own-track loudness shape r 0.26 /
+  0.92 (h1 / h2) before, 0.98 / 1.00 now; after the note stops Flute 2 +3.0 to +0.8 dB, Flute 1 +3.3 to +1.7; before the note at most
+  +1.9 dB (Flute 2; was +1.2); the entry on the flute's track 5/2/0 % (3/1/0 before; 1/0/0 recorded); the next note's 8th harmonic 0 - 5 %
+  taken, as before. Shifted on 27 (the G) and 28 (the A) of 47 channels. Time 5.4 to 7.0 s (2 cores).
+- Not changed: the main microphones and the strings' spots, where the voice is not alone, are fitted as in 3.89.0; single harmonics there
+  still differ from the recording by up to 8 - 10 dB for moments (part of that is real: two voices that beat when apart do not when
+  together). If the bulge is still heard, the recording of that passage before the fix and the log's "voice move" lines are needed.
+
+**Compressed waveforms** (`AppContext::waveCompress[3]`, `waveCompressLast[3]`, indexed by `WaveWin`; settings `waveCompressTake` /
+`Edit` / `Trim` and `waveCompressLast...`, each falling back on the old `waveCompress` / `waveCompressLast`). `setWaveCompress`,
+`waveShape`, `showWaveCompressMenu` take the window kind.
+
+**"Edit above take"** is one line in `LayoutDef::builtIns` (shared: `src/core/ScreenLayout.h`), so fermata:Live is 0.10.28.
+
+**Waiting:** the saving change (automatic saves to a backup folder, main files only on Save, "Go back to the last save", the question at
+New / Open project, the choice after a crash). Explained on 3 December 2026; the user has not yet said whether new recordings are always
+kept. It touches `Project::prepareSave` / `writeSave` (shared) and is to be a build of its own.
+
 ## 3.89.0 - the voice move: each voice's start, its drift, its own-track loudness, every harmonic (2 December 2026)
 
 Asked for on 2 December 2026 (CHANGELOG.md has the request and what the user sees). The extract it was measured on is the user's and is kept

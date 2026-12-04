@@ -8,6 +8,7 @@
 //     a track of its own is followed there, quick dips of its pitch and all; "Wobble" makes its pitch wobble straighter or wider; "How far" stops it short
 //   - 3.89.0: a voice that comes in during the note and climbs: nothing is taken out before it sounds, its entry is brought to the target with the rest (Drift),
 //     the next note's overtones are left alone after it has stopped, and with no Drift given the move is 3.88.0's
+//   - 3.90.0: on a track where the moved voice is heard alone its own sound is shifted, not fitted: as loud after the move as before, at every moment
 // Build and run with tools/reharmoniser-check.sh (or: g++ -std=c++17 -O2 -pthread tests/reharmoniser_voices_test.cpp src/reharmoniser/Engine.cpp src/reharmoniser/Dsp.cpp).
 #include "../src/reharmoniser/Engine.h"
 #include <cmath>
@@ -751,6 +752,27 @@ int main()
                 double err = 0.0, ref = 0.0;
                 for (size_t i = (size_t) (1.5 * kSr); i < (size_t) (2.4 * kSr); ++i) { const double d = (double) takenNew[0][i] - lineOnly[0][i]; err += d * d; ref += (double) lineOnly[0][i] * lineOnly[0][i]; }
                 expect ("held: what is taken out on its own channel is the line (wrong by under a tenth)", std::sqrt (err / ref) < 0.1, std::sqrt (err / ref));
+            }
+            // 3.90.0: on its own channel the moved line is as loud as it was played at every moment, overtone by overtone (the channel's own sound is
+            //    shifted there, not fitted: nothing stays behind to beat against the moved note - no hole and no bulge)
+            {
+                double worst = 0.0;
+                for (int h = 1; h <= 3; ++h)
+                {
+                    const double f = (double) h * vs.fT * std::pow (2.0, (mean[jS] + 0.5 * up) / 1200.0);
+                    auto env = [&] (const std::vector<float>& x)
+                    {
+                        CVec z (n); for (size_t i = 0; i < n; ++i) z[i] = (double) x[i] * std::polar (1.0, -2.0 * kPi * f * (double) i / kSr);
+                        const CVec lp = lowpassGaussian (z, kSr, 160.0); Vec e (n); for (size_t i = 0; i < n; ++i) e[i] = std::norm (lp[i]);
+                        const size_t w = (size_t) (0.03 * kSr); Vec sm (n, 0.0); double run = 0.0;
+                        for (size_t i = 0; i < n; ++i) { run += e[i]; if (i >= w) run -= e[i - w]; sm[i] = run / (double) w; }
+                        return sm;
+                    };
+                    const Vec a = env (mix[0]), b = env (now[0]);
+                    for (size_t i = (size_t) (1.3 * kSr); i < (size_t) (2.5 * kSr); i += 48) worst = std::max (worst, std::abs (db (b[i] / a[i])));
+                }
+                expect ("own channel: the moved line is as loud as it was played at every moment, overtones 1 to 3 (within 1.5 dB: the section, 28 dB down there, beats against it by a third of a dB before and after)", worst < 1.5, worst, "dB");
+                expect ("own channel: its sound is shifted whole there (told: on 1 track or more)", told.size() == 2 && told[jL].ownLoud >= 1, told.size() == 2 ? told[jL].ownLoud : -1);
             }
             // 6. with no drift given, nothing of this is used: the move of 3.88.0 to the sample
             { VoiceMoveOptions how; how.own = voiceOwnTracks (vs); how.heard = heard; expect ("no Drift given: the move of 3.88.0 to the sample", retuneVoices (mix, kSr, 0.0, vs.fT, vs.ts, vs.C, offs, vs.t0, vs.t1, trk, {}, H, 45.0, 0.15, 0.8, true, &how) == was, 0); }

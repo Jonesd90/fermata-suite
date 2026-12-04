@@ -458,13 +458,13 @@ TrimComponent::TrimComponent (AppContext& a, const juce::Uuid& eid, const juce::
     td::registerAudioFormats (formats);
     waves.reset (new TrimWaves (*this));
     waves->extraZoom = app.trimWaveZoom;
-    waves->shape = app.waveShape();
+    waves->shape = app.waveShape (AppContext::waveTrim);
     addAndMakeVisible (*waves);
     waveCompressBtn.setTooltip ("Compressed waveforms (the picture only, never the sound). Lit: quiet passages are drawn much bigger and loud ones a little smaller. "
-                                "Click: on / off. Right-click: Light, Medium or Strong. (The same in the take, edit and trim windows; remembered.)");
-    waveCompressBtn.onClick = [this] { app.setWaveCompress (app.waveCompress > 0 ? 0 : app.waveCompressLast); };
-    waveCompressBtn.onMenu = [this] { app.showWaveCompressMenu (&waveCompressBtn); };
-    waveCompressBtn.setToggleState (app.waveCompress > 0, juce::dontSendNotification);
+                                "Click: on / off. Right-click: Light, Medium or Strong. (The take, edit and trim windows each have their own; remembered.)");
+    waveCompressBtn.onClick = [this] { app.setWaveCompress (AppContext::waveTrim, app.waveCompress[AppContext::waveTrim] > 0 ? 0 : app.waveCompressLast[AppContext::waveTrim]); };
+    waveCompressBtn.onMenu = [this] { app.showWaveCompressMenu (AppContext::waveTrim, &waveCompressBtn); };
+    waveCompressBtn.setToggleState (app.waveCompress[AppContext::waveTrim] > 0, juce::dontSendNotification);
     waveCompressBtn.setWantsKeyboardFocus (false);
     addAndMakeVisible (waveCompressBtn);
     hScroll.setAutoHide (false);                               // 3.20.0: always there, so it is clear the view can be moved
@@ -823,8 +823,8 @@ void TrimComponent::changeListenerCallback (juce::ChangeBroadcaster* src)
     if (src == &app.trimWaveZoomChanged)               // the . / , keys of a Trim window, or (3.27.0) compressed waveforms: only how the waveforms are drawn changed
     {
         waves->extraZoom = app.trimWaveZoom;
-        waves->shape = app.waveShape();
-        waveCompressBtn.setToggleState (app.waveCompress > 0, juce::dontSendNotification);
+        waves->shape = app.waveShape (AppContext::waveTrim);
+        waveCompressBtn.setToggleState (app.waveCompress[AppContext::waveTrim] > 0, juce::dontSendNotification);
         waves->invalidate();
         return;
     }

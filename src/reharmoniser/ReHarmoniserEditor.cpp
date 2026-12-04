@@ -210,7 +210,7 @@ const juce::uint32 kVoiceCols[] = { 0xffff6b6b, 0xffffd166, 0xff06d6a0, 0xff4cc9
 struct ReHarmoniserEditor::VoiceRowC : public juce::Component, public juce::SettableTooltipClient
 {
     static constexpr int kHeight = 36, kOpenHeight = 58;
-    juce::ToggleButton tick; juce::Slider far, wob, drift; juce::Colour col; juce::String name, text, desc; double strength = 0.0; bool warn = false, open = false;
+    juce::ToggleButton tick; juce::Slider farBar, wob, drift; juce::Colour col; juce::String name, text, desc; double strength = 0.0; bool warn = false, open = false;
     VoiceRowC()
     {
         tick.setWantsKeyboardFocus (false); tick.setColour (juce::ToggleButton::tickColourId, cAmber); addAndMakeVisible (tick);
@@ -223,18 +223,18 @@ struct ReHarmoniserEditor::VoiceRowC : public juce::Component, public juce::Sett
             sl.setColour (juce::Slider::textBoxOutlineColourId, cLine);
             sl.setTooltip (tip); sl.updateText(); addChildComponent (sl);
         };
-        bar (far, 100.0, "How far", "How much of the way to the target this voice is moved. 100 % puts it dead on the target; a little less (85 to 95 %) leaves it a few cents off, as a player would be. Drag; double-click for 100 %.");
+        bar (farBar, 100.0, "How far", "How much of the way to the target this voice is moved. 100 % puts it dead on the target; a little less (85 to 95 %) leaves it a few cents off, as a player would be. Drag; double-click for 100 %.");
         bar (wob, 200.0, "Wobble", "How much of this voice's own pitch wobble (its vibrato) the moved voice keeps: 100 % as played, 0 % a straight line, 200 % twice as wide. Its loudness wobble always stays as played. Drag; double-click for 100 %.");
         bar (drift, 100.0, "Drift", "How much of this voice's own slow drift the moved voice keeps: where its pitch goes as the note is played, its vibrato left out (a note that comes in low and climbs, one that goes sharp as it is held). "
                                     "0 % brings it to the target at every moment; 100 % moves the whole note by one amount, so it drifts as it did. Drag; double-click for 0 %.", 0.0);
     }
     int height() const { return open ? kOpenHeight : kHeight; }
-    void setOpen (bool o) { open = o; far.setVisible (o); wob.setVisible (o); drift.setVisible (o); }
+    void setOpen (bool o) { open = o; farBar.setVisible (o); wob.setVisible (o); drift.setVisible (o); }
     void resized() override
     {
         tick.setBounds (0, 0, 26, 22);
         const int w3 = juce::jmax (30, (getWidth() - 50 - 2 * 4 - 2) / 3);
-        far.setBounds (50, kHeight, w3, 18); wob.setBounds (50 + w3 + 4, kHeight, w3, 18); drift.setBounds (50 + 2 * (w3 + 4), kHeight, w3, 18);
+        farBar.setBounds (50, kHeight, w3, 18); wob.setBounds (50 + w3 + 4, kHeight, w3, 18); drift.setBounds (50 + 2 * (w3 + 4), kHeight, w3, 18);
     }
     void paint (juce::Graphics& g) override
     {
@@ -1620,7 +1620,7 @@ static void logVoiceMove (const NoteEdit& e, const std::vector<VoiceMoved>& told
         if (! t.moved) continue;
         int most = 0; for (int n : t.channelsAt) most = juce::jmax (most, n);
         l << ", drift " << juce::String (t.driftLo, 1) << " to " << juce::String (t.driftHi, 1) << " c round its middle (comes in at " << juce::String (t.entry, 1) << "), kept "
-          << (int) std::lround (100.0 * (j < e.vdrift.size() ? e.vdrift[j] : 1.0)) << " %, own loudness on " << t.ownLoud << " tracks, moved at " << t.overtones << " harmonics (on up to " << most << " channels)";
+          << (int) std::lround (100.0 * (j < e.vdrift.size() ? e.vdrift[j] : 1.0)) << " %, its own sound shifted on " << t.ownLoud << " tracks, moved at " << t.overtones << " harmonics (on up to " << most << " channels)";
     }
     static juce::CriticalSection lock; static juce::String last;
     const juce::ScopedLock sl (lock);
@@ -1764,7 +1764,7 @@ void ReHarmoniserEditor::rebuildVoiceRows()
             r->name = voiceName (vcand.vs, j);
             r->tick.setToggleState (j < ticks.size() && ticks[j], juce::dontSendNotification);
             r->tick.onClick = [this] { if (vcand.preview) auditionStale = true; updateVoiceTexts(); updateButtons(); resized(); };
-            r->far.onValueChange = [this] { if (vcand.preview) auditionStale = true; updateVoiceTexts(); };
+            r->farBar.onValueChange = [this] { if (vcand.preview) auditionStale = true; updateVoiceTexts(); };
             r->wob.onValueChange = [this] { if (vcand.preview) auditionStale = true; updateVoiceTexts(); };
             r->drift.onValueChange = [this] { if (vcand.preview) auditionStale = true; updateVoiceTexts(); };
             voiceRowsHolder.addAndMakeVisible (*r);
@@ -1794,9 +1794,9 @@ void ReHarmoniserEditor::updateVoiceTexts()
     }
     const auto& vs = vcand.vs; const auto tgt = voiceTargetNow();
     const Vec cents = voiceCentsFromTarget (vs, tgt), means = vs.means();
-    std::vector<bool> ticks; Vec far; for (auto& r : voiceRows) { ticks.push_back (r->tick.getToggleState()); far.push_back (r->far.getValue() / 100.0); }
+    std::vector<bool> ticks; Vec farOf; for (auto& r : voiceRows) { ticks.push_back (r->tick.getToggleState()); farOf.push_back (r->farBar.getValue() / 100.0); }
     if (tgt.voice >= 0 && (size_t) tgt.voice < ticks.size()) ticks[(size_t) tgt.voice] = false;
-    const Vec offs = voiceOffsets (vs, tgt, ticks, far);
+    const Vec offs = voiceOffsets (vs, tgt, ticks, farOf);
     // the rows: how far each voice is from the target, what it is, and what a move leaves of it
     juce::StringArray wide; double worst = 0.0;
     for (size_t j = 0; j < voiceRows.size(); ++j)
@@ -1823,8 +1823,8 @@ void ReHarmoniserEditor::updateVoiceTexts()
             if (inf.left >= 0.0) tip << " A trial move on its own tracks left " << (inf.left < 0.095 ? juce::String (100.0 * inf.left, 1) : juce::String ((int) std::lround (100.0 * inf.left))) << " % of it at the old pitch.";
             if (inf.followOwn) tip << " When it is moved, its pitch is followed on its own tracks, where it is nearly alone.";
         }
-        if (ticks[j] && std::abs (offs[j]) >= 0.5 && far[j] < 0.995)
-            tip << " At " << (int) std::lround (100.0 * far[j]) << " % of the way it ends " << juce::String (std::abs (cents[j] + offs[j]), 1) << (cents[j] + offs[j] > 0 ? " cents above the target." : " cents below the target.");
+        if (ticks[j] && std::abs (offs[j]) >= 0.5 && farOf[j] < 0.995)
+            tip << " At " << (int) std::lround (100.0 * farOf[j]) << " % of the way it ends " << juce::String (std::abs (cents[j] + offs[j]), 1) << (cents[j] + offs[j] > 0 ? " cents above the target." : " cents below the target.");
         if (moving && partly) { wide.add (r.name); worst = juce::jmax (worst, vs.info[j].left); }
         r.desc = d; r.warn = moving && partly; r.setTooltip (tip); r.repaint();
     }
@@ -1934,7 +1934,7 @@ bool ReHarmoniserEditor::makeVoiceEdit (NoteEdit& e) const
     for (size_t j = 0; j < voiceRows.size(); ++j)
     {
         e.vticks[j] = voiceRows[j]->tick.getToggleState() && e.vto.voice != (int) j;
-        if (e.vticks[j]) { e.vfar[j] = voiceRows[j]->far.getValue() / 100.0; e.vwob[j] = voiceRows[j]->wob.getValue() / 100.0; e.vdrift[j] = voiceRows[j]->drift.getValue() / 100.0; }      // (only a ticked voice's own settings count)
+        if (e.vticks[j]) { e.vfar[j] = voiceRows[j]->farBar.getValue() / 100.0; e.vwob[j] = voiceRows[j]->wob.getValue() / 100.0; e.vdrift[j] = voiceRows[j]->drift.getValue() / 100.0; }      // (only a ticked voice's own settings count)
     }
     e.offs = voiceOffsets (e.vs, e.vto, e.vticks, e.vfar);
     for (size_t j = 0; j < e.offs.size(); ++j) if (voiceMoves (e, j)) return true;       // (a ticked voice that is on the target, with its wobble and its drift as played, moves nowhere)
@@ -2012,7 +2012,7 @@ void ReHarmoniserEditor::loadVoicesAsPending (const NoteEdit& e)
     for (size_t j = 0; j < voiceRows.size() && j < e.vticks.size(); ++j)
     {
         voiceRows[j]->tick.setToggleState (e.vticks[j], juce::dontSendNotification);
-        if (j < e.vfar.size()) voiceRows[j]->far.setValue (100.0 * e.vfar[j], juce::dontSendNotification);
+        if (j < e.vfar.size()) voiceRows[j]->farBar.setValue (100.0 * e.vfar[j], juce::dontSendNotification);
         if (j < e.vwob.size()) voiceRows[j]->wob.setValue (100.0 * e.vwob[j], juce::dontSendNotification);
         if (j < e.vdrift.size() && e.vticks[j]) voiceRows[j]->drift.setValue (100.0 * e.vdrift[j], juce::dontSendNotification);
     }

@@ -6,6 +6,33 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 3.90.0
+Built 4 December 2026 (the conversation for both programs), with Claude Fable.
+
+- **A moved voice no longer bulges or thins on its own microphones.** Reported on 3 December 2026 after 3.89.0: "there is now a slight
+  volume bulge on the flute part ... the flute now bulges out for a short time towards the end of the note." The passage sent could not
+  be measured against its recording (only the fixed version came), so the cause was looked for on the earlier extract's A: there the move
+  left holes of 6 to 15 dB, a tenth of a second long, in single harmonics on the flute's own track. Cause: on a spot microphone a little of
+  the moved voice (about a third of its amplitude at such moments) stayed at the old pitch, and it beat against the moved copy - quieter
+  when the two are out of step, louder when they are in step. Now, on every track where a moved voice is 8 dB or more over the other voices
+  at a harmonic, the track's own sound round the voice's pitch is taken out and put back shifted, whole, instead of a fitted copy of it.
+  Nothing stays behind there, and the moved note is as loud as the played one at every moment. On the earlier extract: the flute's 1st
+  and 2nd harmonics on its own track now follow the recording to 0.1 - 0.5 dB at every moment (before: off by up to 8 dB); the smear after
+  the note stops went from +3.0 dB to +0.8 dB; none of the voice is left at the old pitch there. This is used on 27 of the 47 tracks of
+  that note (every wind spot and the pairs over the winds), not only the flute's own.
+- Also in the move: on the other tracks no more of a harmonic is taken out than the voice's wave alone finds there (twice that, in energy).
+- The log's line for a voice move now says on how many tracks the voice's own sound was shifted.
+- **Compressed waveforms: the take, edit and trim windows each have their own setting** (asked for on 3 December 2026: "I usually WANT
+  compressed view in the edit window, but DONT want it in the trim editor"). On / off and the strength are remembered for each. The first
+  time this build runs, all three start as the one shared setting was.
+- **Shared:** **Display Organiser: a new layout, "Edit above take"** (asked for on 3 December 2026), beside "Take above edit": the edit
+  window on top, the take window below. It is in the shared list of the program's own layouts, so fermata:Live is rebuilt too (0.10.28).
+- Not in this build: the change to saving (automatic saves to a backup, the main files only on Save). It waits for the answer on new
+  recordings, and will be a build of its own.
+- Checked here: Re-HarmoniSer's tests (a new one: on its own channel the moved line is as loud as played at every moment), the six
+  checks, and the window code compiles. Nothing could be listened to; the user's bulge itself could not be reproduced (no recording of
+  that passage before the fix).
+
 ## 3.89.0
 Built 2 December 2026 (the conversation for both programs), with Claude Fable. Asked for the same day, after 3.88.0: "I still get some odd
 artifacts when tuning two instruments to each other. It makes the instruments sound odd somehow. Any way we can lean in more on taking the

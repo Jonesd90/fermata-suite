@@ -624,8 +624,8 @@ public:
                 juce::Graphics::ScopedSaveState ss (g); g.reduceClipRegion (wr);
                 setWaveColour (g, juce::Colour (v.soundOn ? 0xffcfe0ff : 0xff7f8a99));
                 const double f0 = juce::jmax (0.0, -v.start), f1 = v.length;     // (seconds in the sound file, from the part on screen)
-                if (! directWave.draw (g, wr, v.sound, f0, f1, 1.0f, nullptr, v.soundRate, app.waveShape()))
-                    if (auto* th = thumbnailFor (v.sound)) drawThumbnailEnvelope (g, wr, *th, f0, f1, 1.0f, nullptr, app.waveShape());
+                if (! directWave.draw (g, wr, v.sound, f0, f1, 1.0f, nullptr, v.soundRate, app.waveShape (AppContext::waveEdit)))
+                    if (auto* th = thumbnailFor (v.sound)) drawThumbnailEnvelope (g, wr, *th, f0, f1, 1.0f, nullptr, app.waveShape (AppContext::waveEdit));
             }
             // its edge, the padlock and its name
             const auto edge = missing ? juce::Colour (0xffe0605a) : v.locked ? juce::Colour (0xff6d8fc2) : juce::Colour (0xffffc83d);
@@ -1183,8 +1183,8 @@ public:
             setWaveColour (g, juce::Colour (0xffdfe3e8));
             juce::Graphics::ScopedSaveState ss (g); g.reduceClipRegion (rr.reduced (1));
             const double f0 = (double) gd.srcIn / gr + (visStart - startSec), f1 = (double) gd.srcOut / gr;       // (seconds in the file)
-            if (! directWave.draw (g, rr.reduced (1), gd.file, f0, f1, guideZoomNow(), nullptr, gr, app.waveShape()))          // (3.43.0: its own size, once it has one)
-                if (auto* th = thumbnailFor (gd.file)) drawThumbnailEnvelope (g, rr.reduced (1), *th, f0, f1, guideZoomNow(), nullptr, app.waveShape());
+            if (! directWave.draw (g, rr.reduced (1), gd.file, f0, f1, guideZoomNow(), nullptr, gr, app.waveShape (AppContext::waveEdit)))          // (3.43.0: its own size, once it has one)
+                if (auto* th = thumbnailFor (gd.file)) drawThumbnailEnvelope (g, rr.reduced (1), *th, f0, f1, guideZoomNow(), nullptr, app.waveShape (AppContext::waveEdit));
         }
         g.setColour (grey.withAlpha (0.95f));
         theme::drawBox (g, rr.withTrimmedLeft (startSec < 0.0 ? 2 : 0));
@@ -1458,8 +1458,8 @@ public:
                     setWaveColour (g, chan::waveColour (tc));
                     juce::Graphics::ScopedSaveState ss (g); g.reduceClipRegion (wr);
                     const auto wcd = app.waveColourOf (rf->file);
-                    if (! directWave.draw (g, wr, rf->file, (double) (srcA - rf->fileStart) / rate, (double) (srcB - rf->fileStart) / rate, app.waveZoom, wcd.get(), rate, app.waveShape()))
-                        if (auto* th = thumbnailFor (rf->file)) drawThumbnailEnvelope (g, wr, *th, (double) (srcA - rf->fileStart) / rate, (double) (srcB - rf->fileStart) / rate, app.waveZoom, wcd.get(), app.waveShape());
+                    if (! directWave.draw (g, wr, rf->file, (double) (srcA - rf->fileStart) / rate, (double) (srcB - rf->fileStart) / rate, app.waveZoom, wcd.get(), rate, app.waveShape (AppContext::waveEdit)))
+                        if (auto* th = thumbnailFor (rf->file)) drawThumbnailEnvelope (g, wr, *th, (double) (srcA - rf->fileStart) / rate, (double) (srcB - rf->fileStart) / rate, app.waveZoom, wcd.get(), app.waveShape (AppContext::waveEdit));
                 }
                 g.setColour (selected ? juce::Colour (0xffc26500) : tc.withAlpha (0.9f));         // the selected piece gets an orange frame
                 if (selected) theme::drawBox (g, rr, 2.0f);                                       // (all round it, whatever is hidden: the real piece)
@@ -1637,8 +1637,8 @@ public:
                     setWaveColour (g, chan::waveColour (tc));
                     juce::Graphics::ScopedSaveState ss (g); g.reduceClipRegion (rr.reduced (1));
                     const auto wcd = app.waveColourOf (rf->file);
-                    if (! directWave.draw (g, rr.reduced (1), rf->file, (double) (r.srcIn - rf->fileStart) / rate, (double) (r.srcOut - rf->fileStart) / rate, app.waveZoom, wcd.get(), rate, app.waveShape()))
-                        if (auto* th = thumbnailFor (rf->file)) drawThumbnailEnvelope (g, rr.reduced (1), *th, (double) (r.srcIn - rf->fileStart) / rate, (double) (r.srcOut - rf->fileStart) / rate, app.waveZoom, wcd.get(), app.waveShape());
+                    if (! directWave.draw (g, rr.reduced (1), rf->file, (double) (r.srcIn - rf->fileStart) / rate, (double) (r.srcOut - rf->fileStart) / rate, app.waveZoom, wcd.get(), rate, app.waveShape (AppContext::waveEdit)))
+                        if (auto* th = thumbnailFor (rf->file)) drawThumbnailEnvelope (g, rr.reduced (1), *th, (double) (r.srcIn - rf->fileStart) / rate, (double) (r.srcOut - rf->fileStart) / rate, app.waveZoom, wcd.get(), app.waveShape (AppContext::waveEdit));
                 }
                 g.setColour (selected ? juce::Colour (0xffc26500) : juce::Colour (0xff6a4cc2)); theme::drawBox (g, rr, selected ? 2.0f : 1.0f);
                 clipname::draw (g, rr.reduced (1), rf->file, viewport.getViewPositionX() + kNameW);          // (3.62.0)
@@ -3441,7 +3441,7 @@ private:
         if (clipR.getWidth() < 1 || area.getHeight() < 3) return;
         const int nCh = juce::jmax (1, m.channels);
         const int band = juce::jmax (1, area.getHeight() / nCh);
-        const float vz = app.waveZoom, shape = app.waveShape();
+        const float vz = app.waveZoom, shape = app.waveShape (AppContext::waveEdit);
         auto tOf = [&] (int x) { return (double) (x - kNameW) / pixelsPerSecond * rate; };          // timeline samples at pixel x
         std::vector<juce::Colour> cols;
         if (wcA != nullptr || wcB != nullptr)
@@ -5012,10 +5012,10 @@ EditWindowComponent::EditWindowComponent (AppContext& a, const juce::Uuid& id) :
     waveColourBtn.setWantsKeyboardFocus (false);
     addAndMakeVisible (waveColourBtn);
     waveCompressBtn.setTooltip ("Compressed waveforms (the picture only, never the sound). Lit: quiet passages are drawn much bigger and loud ones a little smaller, so music that swings from fff to ppp shows both. "
-                                "Click: on / off. Right-click: Light, Medium or Strong. (The same in the take, edit and trim windows; remembered.)");
-    waveCompressBtn.onClick = [this] { app.setWaveCompress (app.waveCompress > 0 ? 0 : app.waveCompressLast); };
-    waveCompressBtn.onMenu = [this] { app.showWaveCompressMenu (&waveCompressBtn); };
-    waveCompressBtn.setToggleState (app.waveCompress > 0, juce::dontSendNotification);
+                                "Click: on / off. Right-click: Light, Medium or Strong. (The take, edit and trim windows each have their own; remembered.)");
+    waveCompressBtn.onClick = [this] { app.setWaveCompress (AppContext::waveEdit, app.waveCompress[AppContext::waveEdit] > 0 ? 0 : app.waveCompressLast[AppContext::waveEdit]); };
+    waveCompressBtn.onMenu = [this] { app.showWaveCompressMenu (AppContext::waveEdit, &waveCompressBtn); };
+    waveCompressBtn.setToggleState (app.waveCompress[AppContext::waveEdit] > 0, juce::dontSendNotification);
     waveCompressBtn.setWantsKeyboardFocus (false);
     addAndMakeVisible (waveCompressBtn);
     tuningBtn.setTooltip ("Tuning line. Lit: a lane under the take banners shows the ensemble's tuning across each take - green on pitch, red going sharp, blue going flat (+-25 c across the lane), measured while a take records and kept with it. "
@@ -5948,7 +5948,7 @@ void EditWindowComponent::timerCallback()
     if (waveColourBtn.getToggleState() != app.waveColour) { waveColourBtn.setToggleState (app.waveColour, juce::dontSendNotification); repaint(); }
     if (tuningBtn.getToggleState() != app.tuningShow) tuningBtn.setToggleState (app.tuningShow, juce::dontSendNotification);      // (3.63.0)
     if (shownKnock != knockweight::level().load()) { shownKnock = knockweight::level().load(); waveColourBtn.repaint(); }     // (3.61.0: its dots)
-    if (waveCompressBtn.getToggleState() != (app.waveCompress > 0)) { waveCompressBtn.setToggleState (app.waveCompress > 0, juce::dontSendNotification); repaint(); }
+    if (waveCompressBtn.getToggleState() != (app.waveCompress[AppContext::waveEdit] > 0)) { waveCompressBtn.setToggleState (app.waveCompress[AppContext::waveEdit] > 0, juce::dontSendNotification); repaint(); }
     if (app.windowIsOpen) { const bool on = app.windowIsOpen (score::windowKey (editId)); if (scoreButton.getToggleState() != on) scoreButton.setToggleState (on, juce::dontSendNotification); }
     if (const bool on = video::pictureOpen (app, editId); pictureButton.getToggleState() != on) { pictureButton.setToggleState (on, juce::dontSendNotification); timeline->repaint(); }     // (3.68.0: lit while the picture is open)     // (lit while the score is open)
     if (app.windowIsOpen)         // Trim and Bounce Out are lit only while their window is open (closing the Bounce Out window also ends a bounce that is running)

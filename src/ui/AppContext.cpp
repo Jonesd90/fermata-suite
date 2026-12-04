@@ -144,8 +144,12 @@ AppContext::AppContext()
     if (auto* st = props.getUserSettings())
     {
         playheadFollows = st->getBoolValue ("playheadFollows", true);
-        waveCompress = juce::jlimit (0, 3, st->getIntValue ("waveCompress", 0));                          // 3.27.0
-        waveCompressLast = juce::jlimit (1, 3, st->getIntValue ("waveCompressLast", 2));
+        for (int k = 0; k < 3; ++k)                                                                       // 3.27.0; 3.90.0: one for each kind of window (the old shared one until it is changed)
+        {
+            static const char* const names[3] = { "Take", "Edit", "Trim" };
+            waveCompress[k] = juce::jlimit (0, 3, st->getIntValue (juce::String ("waveCompress") + names[k], st->getIntValue ("waveCompress", 0)));
+            waveCompressLast[k] = juce::jlimit (1, 3, st->getIntValue (juce::String ("waveCompressLast") + names[k], st->getIntValue ("waveCompressLast", 2)));
+        }
         waveKnock = juce::jlimit (0, 3, st->getIntValue ("waveKnock", 0));                                 // 3.61.0
         knockweight::level().store (waveKnock);
         tuningShow = st->getBoolValue ("tuningShow", false);                                               // 3.63.0
@@ -1020,11 +1024,12 @@ bool AppContext::fixUndoStillValid()
     return fixUndo != nullptr && fixUndoHash != 0 && fixUndoHashNow (fixUndoIsEdit, fixUndoId, fixUndoGroup) == fixUndoHash;
 }
 
-void AppContext::setWaveCompress (int strength)
+void AppContext::setWaveCompress (WaveWin win, int strength)
 {
-    waveCompress = juce::jlimit (0, 3, strength);
-    if (waveCompress > 0) waveCompressLast = waveCompress;
-    if (auto* st = props.getUserSettings()) { st->setValue ("waveCompress", waveCompress); st->setValue ("waveCompressLast", waveCompressLast); props.saveIfNeeded(); }
+    static const char* const names[3] = { "Take", "Edit", "Trim" };
+    waveCompress[win] = juce::jlimit (0, 3, strength);
+    if (waveCompress[win] > 0) waveCompressLast[win] = waveCompress[win];
+    if (auto* st = props.getUserSettings()) { st->setValue (juce::String ("waveCompress") + names[win], waveCompress[win]); st->setValue (juce::String ("waveCompressLast") + names[win], waveCompressLast[win]); props.saveIfNeeded(); }
     project.sendChangeMessage();                                          // (the take and edit windows draw again)
     trimWaveZoomChanged.sendChangeMessage();                              // (and the Trim windows)
 }
@@ -1157,12 +1162,12 @@ void AppContext::watchTuning (const TakeGroup& recording)
     if (feeds.size() == src.files.size()) liveTuning.watch (recording.id, feeds, src.key);    // (all of them, or not yet: they come as the take starts)
 }
 
-void AppContext::showWaveCompressMenu (juce::Component* target)
+void AppContext::showWaveCompressMenu (WaveWin win, juce::Component* target)
 {
     juce::PopupMenu m;
-    m.addSectionHeader ("Compressed waveforms (the picture only, never the sound)");
-    for (int k = 0; k <= 3; ++k) m.addItem (k + 1, waveshape::nameOf (k), true, waveCompress == k);
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (target), [this] (int r) { if (r > 0) setWaveCompress (r - 1); });
+    m.addSectionHeader (juce::String ("Compressed waveforms in the ") + (win == waveTake ? "take windows" : win == waveEdit ? "edit windows" : "trim window") + " (the picture only, never the sound)");
+    for (int k = 0; k <= 3; ++k) m.addItem (k + 1, waveshape::nameOf (k), true, waveCompress[win] == k);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (target), [this, win] (int r) { if (r > 0) setWaveCompress (win, r - 1); });
 }
 
 void AppContext::undoStep()

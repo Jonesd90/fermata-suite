@@ -193,7 +193,7 @@ struct VoiceMoved
     double starts = -1.0, ends = -1.0;      // seconds: when the voice comes in and when it stops, as read on its own tracks (-1: it sounds from the start / to the end of what was looked at)
     double driftLo = 0.0, driftHi = 0.0;    // cents: how far under and over its own middle its slow line goes while it sounds
     double entry = 0.0;                     // cents from its own middle where it comes in (0 when it sounds from the start)
-    int ownLoud = 0;                        // on how many of its own tracks its loudness was read from the track itself
+    int ownLoud = 0;                        // on how many tracks it is heard alone at one overtone or more (3.90.0: its own sound is shifted whole there)
     int overtones = 0;                      // how many overtones it was moved at (on one channel or more)
     std::vector<int> channelsAt;            // [h - 1]: on how many channels it was moved at overtone h (by half or more of what was found of it there)
 };
@@ -254,6 +254,10 @@ int voiceMoveOvertones (double fT, int sr);
     - on each channel and at each overtone a voice is only moved where it stands clear of the other voices: its wave also picks up the edge of a voice
       beside it (some 2 % of that voice's sound: its players' vibrato reaches that far), so where a voice measures no more than that it is left alone,
       and it is moved in full from 8 % up. So an overtone a voice does not have is not "moved" out of its neighbour's sound;
+    - 3.90.0: on every track where a moved voice is 8 dB or more over the other voices at an overtone, the track's own sound round the voice's line
+      is taken out and put back shifted, whole, instead of a fitted copy of it: nothing of the voice stays at the old pitch there to beat against the
+      moved note (holes of 6 to 15 dB and a bulge in a flute's note were reported on 3 December 2026), and the moved note is as loud as the played one
+      at every moment. Elsewhere no more is taken out of a track than the voice's wave alone finds there (twice that, in energy);
     - after a moved voice has stopped, only its ring is moved: on each channel its part at an overtone may be no more than what it was just before
       the voice stopped, times how the voice dies away on that channel (6 dB to spare). The next note of the same players has overtones on some of
       this note's (a tone higher: its 8th on this note's 9th), and they went along with the note before. */

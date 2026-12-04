@@ -1140,7 +1140,12 @@ Vec bandEnergyGain (const std::vector<Vec>& x, const std::vector<Vec>& removed, 
 /** 3.89.0: the loudness of one voice on one of its own tracks, overtone by overtone, as that track itself has it round the voice's line (its entry, its dips,
     its end as that microphone heard them): about 1 while the voice sounds, nothing before it starts. byH[h - 1] is at t0 + k * dt seconds from the first
     sample given to separateAndMove; an empty one = that overtone's wave is the plain one on this track too. */
-struct OwnLoudness { size_t voice = 0, channel = 0; double t0 = 0.0, dt = 1.0; std::vector<Vec> byH; };
+/** 3.90.0: where a track has this (the voice is 8 dB or more over every other voice there, at that overtone), the voice is no longer fitted on it at
+    all: the track's own sound in the band round the voice's line (flat[h - 1] Hz wide, rolling off over roll[h - 1]) IS the voice, and it is taken out
+    and put back shifted, sample for sample. Nothing of it stays behind at the old pitch to beat against the moved note, and its loudness is the
+    track's own at every moment (reported on 3 December 2026: the flute "bulges out for a short time towards the end of the note"; on another note
+    the fit left holes of 6 to 15 dB in single overtones on the flute's own track). on: 0 before the voice starts, 1 once it sounds. */
+struct OwnLoudness { size_t voice = 0, channel = 0; double t0 = 0.0, dt = 1.0; std::vector<Vec> byH; Vec flat, roll, on; };
 
 /** 3.89.0: a voice that stops before the end of the stretch. What is round its line after that is its ring - and whatever else comes to lie there: the
     next note of the same players has overtones on some of this note's (a tone higher, its 8th is on this note's 9th), and the fit, which cannot tell
@@ -1161,6 +1166,12 @@ struct MoveExtras
         of the sound that far out). On each channel and at each overtone, a moved voice whose part is no more than this beside the strongest other voice
         there is not moved at all; from four times this it is moved in full (compared where the voice itself sounds). 0 = every part is moved. */
     double edge = 0.02;
+    /** 3.90.0: in no window is more taken out of a channel, at an overtone, than this many times (in energy) what the channel has there for that voice's
+        wave alone. Where two voices' lines are too close for a window to tell apart, the joint fit gives them huge parts that cancel each other; moved,
+        the one no longer cancels the other - a short bulge or a hole in the note (reported on 3 December 2026). 0 = no limit. */
+    double cap = 2.0;
+    /** 3.90.0: the least half-width (Hz) of the band that is shifted whole on a voice's own track (see OwnLoudness). */
+    double ownBandHz = 14.0;
     std::vector<OwnLoudness> own;
     /** A moved voice that stops inside the stretch: after it has stopped only its ring is moved (see RingRule). */
     std::vector<RingRule> rings;
@@ -1270,9 +1281,9 @@ void separateAndMove (const std::vector<Vec>& x, int sr, const std::vector<const
             };
             // one channel with a set of waves: the amplitudes of every window first, then how much of each moved voice's part is moved, then the parts
             std::vector<Vec> gains (nch);
-            auto fitChannel = [&] (size_t c, const std::vector<const CVec*>& E, const std::vector<const CVec*>& EN, const std::vector<CVec>& inverse, const std::vector<Vec>& self)
+            auto fitChannel = [&] (size_t c, const std::vector<const CVec*>& E, const std::vector<const CVec*>& EN, const std::vector<CVec>& inverse, const std::vector<Vec>& self, const std::vector<char>* shifted = nullptr)
             {
-                CVec co (nF * B), r (B); Vec P (nF * Ka, 0.0);
+                CVec co (nF * B), r (B); Vec P (nF * Ka, 0.0), lim (ex->cap > 0.0 && Ka > 1 ? nF * Ka : 0, 1.0);
                 for (size_t q = 0; q < nF; ++q)
                 {
                     const long st = starts[q];
@@ -1288,6 +1299,18 @@ void separateAndMove (const std::vector<Vec>& x, int sr, const std::vector<const
                     {
                         const cplx c0 = co[q * B + 2 * a], c1 = co[q * B + 2 * a + 1];
                         P[q * Ka + a] = std::max (0.0, self[q][3 * a] * std::norm (c0) + 2.0 * self[q][3 * a + 1] * (std::conj (c0) * c1).real() + self[q][3 * a + 2] * std::norm (c1));
+                        if (! lim.empty() && fNew[act[a]] != nullptr && P[q * Ka + a] > 0.0)
+                        {
+                            // what this wave alone finds in the channel here (its own two-by-two fit, held back as the joint one is): the most the voice can have
+                            const double g0 = self[q][3 * a] * (1.0 + 1.0e-3) + ex->hold * full0, g1 = self[q][3 * a + 1], g2 = self[q][3 * a + 2] * (1.0 + 1.0e-3) + ex->hold * full2;
+                            const double det = g0 * g2 - g1 * g1;
+                            if (det > 1e-30)
+                            {
+                                const cplx a0 = (g2 * r[2 * a] - g1 * r[2 * a + 1]) / det, a1 = (g0 * r[2 * a + 1] - g1 * r[2 * a]) / det;
+                                const double alone = std::max (0.0, self[q][3 * a] * std::norm (a0) + 2.0 * self[q][3 * a + 1] * (std::conj (a0) * a1).real() + self[q][3 * a + 2] * std::norm (a1));
+                                if (P[q * Ka + a] > ex->cap * alone) { lim[q * Ka + a] = std::sqrt (ex->cap * alone / P[q * Ka + a]); P[q * Ka + a] = ex->cap * alone; }
+                            }
+                        }
                     }
                 }
                 Vec gain (Ka, 1.0);
@@ -1330,8 +1353,8 @@ void separateAndMove (const std::vector<Vec>& x, int sr, const std::vector<const
                     const size_t i0 = (size_t) std::max<long> (0, -st), i1 = (size_t) std::min<long> ((long) W, (long) m - st);
                     for (size_t a = 0; a < Ka; ++a)
                     {
-                        const double g = gain[a] * (ring[a].empty() ? 1.0 : ring[a][q]);
-                        if (fNew[act[a]] == nullptr || g <= 0.0) continue;
+                        const double g = gain[a] * (ring[a].empty() ? 1.0 : ring[a][q]) * (lim.empty() ? 1.0 : lim[q * Ka + a]);
+                        if (fNew[act[a]] == nullptr || g <= 0.0 || (shifted != nullptr && (*shifted)[a])) continue;      // (a voice whose own sound was shifted on this channel is not put in twice)
                         const cplx c0 = 2.0 * g * co[q * B + 2 * a], c1 = 2.0 * g * co[q * B + 2 * a + 1];     // (a real wave is half in the positive frequencies, half in the negative)
                         const CVec& ea = *E[a]; const CVec& en = *EN[a];
                         for (size_t i = i0; i < i1; ++i)
@@ -1356,31 +1379,57 @@ void separateAndMove (const std::vector<Vec>& x, int sr, const std::vector<const
             gramOf (E, ginv, self);
             std::vector<size_t> plain; for (size_t c = 0; c < nch; ++c) if (mine[c].empty()) plain.push_back (c);
             parallelFor (plain.size(), [&] (size_t i) { fitChannel (plain[i], E, EN, ginv, self); });
-            for (size_t c = 0; c < nch; ++c)
+            std::vector<size_t> shiftedOn; for (size_t c = 0; c < nch; ++c) if (! mine[c].empty()) shiftedOn.push_back (c);
+            hooks.check();
+            parallelFor (shiftedOn.size(), [&] (size_t ci)
             {
-                if (mine[c].empty()) continue;
-                hooks.check();
-                std::vector<CVec> eo (Ka), eno (Ka); std::vector<const CVec*> E2 = E, EN2 = EN;
+                const size_t c = shiftedOn[ci];
+                // 3.90.0: on a voice's own track its sound is not fitted but shifted (see OwnLoudness): the band round its line, as the track has it
+                std::vector<char> shifted (Ka, 0);
                 for (const OwnLoudness* o : mine[c])
                     for (size_t a = 0; a < Ka; ++a)
                     {
-                        if (act[a] != o->voice) continue;
-                        const Vec& lv = o->byH[(size_t) (h - 1)];
-                        const size_t j = act[a]; eo[a].resize (m); eno[a].resize (m);
+                        if (act[a] != o->voice || shifted[a]) continue;
+                        const size_t j = act[a];
+                        if (! (o->flat[(size_t) (h - 1)] > 0.0) || o->on.size() < 2) continue;
+                        // the band: wide enough for the player's own loudness wobble (its sidebands lie 5 to 7 Hz out) even where the next voice is
+                        // nearer than that - on this track that voice is 8 dB or more down, and what little of it lies in the band goes along
+                        const double flat = std::max (o->flat[(size_t) (h - 1)], ex->ownBandHz), roll = std::max (o->roll[(size_t) (h - 1)], 0.5 * ex->ownBandHz);
+                        CVec z (m);
+                        for (size_t k = 0; k < m; ++k) { const double a0 = -(double) h * phase[j][k]; z[k] = x[c][k] * cplx (std::cos (a0), std::sin (a0)); }
+                        const CVec lp = lowpassFlat (z, (double) sr, flat, roll);
+                        Vec gate (m, 1.0);                                    // nothing before the voice starts; after it has stopped, no more than its ring
                         for (size_t k = 0; k < m; ++k)
                         {
-                            const double pos = clip (((double) k / sr - o->t0) / o->dt, 0.0, (double) (lv.size() - 1));
-                            const size_t p0 = std::min ((size_t) pos, lv.size() - 2); const double fr = pos - (double) p0;
-                            const double amp = lv[p0] + fr * (lv[p0 + 1] - lv[p0]);
-                            const double a0 = (double) h * phase[j][k], a1 = (double) h * phaseNew[j][k];
-                            eo[a][k] = amp * cplx (std::cos (a0), std::sin (a0)); eno[a][k] = amp * cplx (std::cos (a1), std::sin (a1));
+                            const double pos = clip (((double) k / sr - o->t0) / o->dt, 0.0, (double) (o->on.size() - 1));
+                            const size_t p0 = std::min ((size_t) pos, o->on.size() - 2);
+                            gate[k] = o->on[p0] + (pos - (double) p0) * (o->on[p0 + 1] - o->on[p0]);
                         }
-                        E2[a] = &eo[a]; EN2[a] = &eno[a];
+                        for (const auto& rr : ex->rings)
+                        {
+                            if (rr.voice != j || c >= rr.byChannel.size() || rr.byChannel[c].size() < 2) continue;
+                            const Vec& R = rr.byChannel[c];
+                            const size_t kEnd = (size_t) clip (rr.tEnd * sr, 0.0, (double) (m - 1)), kA = (size_t) std::max (0.0, (double) kEnd - 0.2 * sr);
+                            double before = 0.0; for (size_t k = kA; k <= kEnd; ++k) before = std::max (before, std::abs (lp[k]));
+                            for (size_t k = kEnd + 1; k < m; ++k)
+                            {
+                                const double pos = clip (((double) k / sr - rr.t0) / rr.dt, 0.0, (double) (R.size() - 1));
+                                const size_t p0 = std::min ((size_t) pos, R.size() - 2); const double r1 = R[p0] + (pos - (double) p0) * (R[p0 + 1] - R[p0]);
+                                const double top = 2.0 * before * r1, has = std::abs (lp[k]);
+                                if (has > top) gate[k] *= top / has;
+                            }
+                        }
+                        for (size_t k = 0; k < m; ++k)
+                        {
+                            const cplx v = gate[k] * lp[k];                 // (lowpassFlat gives the whole amplitude: a real wave's two halves)
+                            const double a0 = (double) h * phase[j][k], a1 = (double) h * phaseNew[j][k];
+                            removed[c][k] += (v * cplx (std::cos (a0), std::sin (a0))).real(); added[c][k] += (v * cplx (std::cos (a1), std::sin (a1))).real();
+                        }
+                        shifted[a] = 1;
                     }
-                std::vector<CVec> gi2; std::vector<Vec> self2;
-                gramOf (E2, gi2, self2);
-                fitChannel (c, E2, EN2, gi2, self2);
-            }
+                fitChannel (c, E, EN, ginv, self, &shifted);                 // (any other moved voice on this channel: fitted as everywhere)
+                for (size_t a = 0; a < Ka; ++a) if (shifted[a] && a < gains[c].size()) gains[c][a] = 1.0;
+            });
             if (ex->movedOn != nullptr)
                 for (size_t a = 0; a < Ka; ++a)
                 {
@@ -2518,7 +2567,7 @@ Vec voiceNewLine (const Vec& tt, const Vec& line, double fT, double mean, double
 OwnLoudness ownLoudness (const Vec& x, double srd, double tChan0, const Vec& tt, const std::vector<Vec>& lines, double fT, const std::vector<Vec>& C, size_t j, size_t channel,
                          int H, const VoiceTimes& vt, double tX0, const Hooks& hooks)
 {
-    OwnLoudness o; o.voice = j; o.channel = channel; o.byH.assign ((size_t) std::max (0, H), Vec());
+    OwnLoudness o; o.voice = j; o.channel = channel; o.byH.assign ((size_t) std::max (0, H), Vec()); o.flat.assign (o.byH.size(), 0.0); o.roll.assign (o.byH.size(), 0.0);
     if (! vt.any || tt.size() < 2) return o;
     const long iA = (long) std::ceil ((tt.front() - tChan0) * srd - 1e-9), iB = std::min ((long) x.size() - 1, (long) std::floor ((tt.back() - tChan0) * srd + 1e-9));
     if (iA < 0 || iB - iA < 64) return o;
@@ -2534,6 +2583,7 @@ OwnLoudness ownLoudness (const Vec& x, double srd, double tChan0, const Vec& tt,
     for (size_t k = 0; k < nd; ++k) if (td[k] >= vt.td[vt.kOn] && td[k] <= vt.td[vt.kOff] && relD[k] >= 0.15) { body[k] = 1.0; bodySum += 1.0; }
     if (bodySum < 8.0) return o;
     o.t0 = td[0] - tX0; o.dt = (double) step / srd;
+    o.on.resize (nd); for (size_t k = 0; k < nd; ++k) o.on[k] = smoothstep ((onD[k] - 0.03) / 0.12);
     for (int h = 1; h <= H; ++h)
     {
         hooks.check();
@@ -2553,7 +2603,7 @@ OwnLoudness ownLoudness (const Vec& x, double srd, double tChan0, const Vec& tt,
         if (! (level > 0.0)) continue;
         // about 1 while it sounds; and nothing before the voice starts (the band is narrow enough to ring a tenth of a second ahead of an entry)
         for (size_t k = 0; k < nd; ++k) lv[k] = std::min (4.0, lv[k] / level) * smoothstep ((onD[k] - 0.03) / 0.12);
-        o.byH[(size_t) (h - 1)] = std::move (lv);
+        o.byH[(size_t) (h - 1)] = std::move (lv); o.flat[(size_t) (h - 1)] = flat; o.roll[(size_t) (h - 1)] = roll;
     }
     return o;
 }
@@ -2875,19 +2925,28 @@ Block retuneVoices (const Block& seg, int sr, double tSeg0, double fT, const Vec
             }
             for (size_t j = 0; j < C.size(); ++j)
                 if (moved (j)) newLines[j] = voiceNewLine (tt, lines[j], fT, meanOf (C[j]), offs[j], driftOf (j), wobbleOf (j), vt[j], how->told != nullptr ? &(*how->told)[j] : nullptr);
-            // a moved voice's own tracks: their own loudness
-            for (size_t j = 0; j < C.size() && j < how->own.size(); ++j)
+            // 3.90.0: every track on which a moved voice is 8 dB or more over the others at an overtone has that voice's sound shifted whole there, not
+            // fitted (see OwnLoudness) - its own tracks first of all, and any other that hears it as clearly (a pair over its section, a neighbour's spot)
+            bool anyMoved = false; for (size_t j = 0; j < C.size(); ++j) if (moved (j)) anyMoved = true;
+            if (anyMoved && C.size() >= 2)
             {
-                if (! moved (j) || C.size() < 2) continue;
-                for (int c : how->own[j])
-                    if (const Vec* v = lowTrack (c))
+                hooks.report ("Finding where each voice is heard alone", 0.34);
+                parallelFor (nch, [&] (size_t c) { if (! tried[c] && sp[c].n >= 64) { tried[c] = 1; std::vector<float> x2; if (decimateTo (sp[c].p, sp[c].n, sr, x2) == trk.sr && (trk.chans.empty() || x2.size() == trk.chans[0].size())) low[c].assign (x2.begin(), x2.end()); } });
+                hooks.check();
+                for (size_t j = 0; j < C.size(); ++j)
+                {
+                    if (! moved (j)) continue;
+                    std::vector<OwnLoudness> got (nch); const Hooks quiet;
+                    parallelFor (nch, [&] (size_t c) { if (! low[c].empty()) got[c] = ownLoudness (low[c], trk.sr, tSeg0, tt, lines, fT, C, j, c, H, vt[j], tt.front(), quiet); });
+                    hooks.check();
+                    for (size_t c = 0; c < nch; ++c)
                     {
-                        OwnLoudness o = ownLoudness (*v, trk.sr, tSeg0, tt, lines, fT, C, j, (size_t) c, H, vt[j], tt.front(), hooks);
-                        bool used = false; for (auto& lv : o.byH) if (lv.size() > 1) used = true;
+                        bool used = false; for (auto& lv : got[c].byH) if (lv.size() > 1) used = true;
                         if (! used) continue;
                         if (how->told != nullptr) ++(*how->told)[j].ownLoud;
-                        ex.own.push_back (std::move (o));
+                        ex.own.push_back (std::move (got[c]));
                     }
+                }
             }
             // a moved voice that stops inside the stretch: after that, only its ring (how it dies away is read on every channel)
             bool anyStops = false; for (size_t j = 0; j < C.size(); ++j) if (moved (j) && vt[j].stopsInside()) anyStops = true;

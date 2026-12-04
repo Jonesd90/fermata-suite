@@ -8,6 +8,11 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.28
+Built 4 December 2026 (the conversation for both programs), with fermata 3.90.0. Nothing of fermata:Live's own changed.
+- **Shared:** the Display Organiser's list of the program's own layouts (`LayoutDef::builtIns`, `src/core/ScreenLayout.h`) has one more,
+  "Edit above take". fermata:Live has no edit windows, so nothing changes in what it does; it is rebuilt with the shared code.
+
 ## 0.10.27
 Built 30 November 2026 (the conversation for both programs), with fermata 3.84.0. Nothing of fermata:Live's own changed.
 - **Shared:** an edit carries one more view setting, `EditDef::showFxJoins` (fermata's edit window: show or hide the joins offline
