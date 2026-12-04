@@ -131,6 +131,12 @@ copies it like everything else, which is fine.
   disk - a file it cannot read is read from its `.bak`, but neither is moved or copied (`filesync::readJsonWithBackup`'s `repair`). fermata:Live's
   Fixer sets it: a read that fell between the Primary's two renames of a save would otherwise put the previous save back. fermata does not set it.
 
+- **The automatic backup** (fermata 3.91.0, still contract 3): fermata's automatic saves go into the folder `Automatic backup` inside the project
+  folder (`Project::prepareBackupSave`): the project file and the window files, at the same paths from there, written by the same writer. The
+  project's own files are then written only by a save the person asks for. fermata:Live does not write a backup - it saves the project itself,
+  as it always did - and nothing reads the folder but fermata's offer after a start that follows no proper close (`Project::backupIsNewer`,
+  `putBackupInPlace`).
+
 ## Still to decide
 
 - **A project open in two programs at once.** Nothing stops fermata and fermata:Live from opening the same project together today, and their saves

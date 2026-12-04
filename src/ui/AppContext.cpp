@@ -703,7 +703,8 @@ void AppContext::autosaveIfIdle()
     // everything else. Saving less often was the price, and it is a small one: the snapshot takes a few tens of milliseconds and the writing
     // happens on a thread of its own, so a save never holds anything up now - this only keeps even the snapshot out of the way.
     if (saveHold > 0) return;                                               // (a preview's files are in the take's file list: not what the project file should say)
-    if (! project.dirty.load() || project.projectFile == juce::File()) return;
+    if (skipFinalSave || closingProgram) return;                              // (3.91.0: nothing more goes into the backup once the program is closing)
+    if (! project.backupDirty.load() || project.projectFile == juce::File() || backupQuestionOpen) return;     // (3.91.0: the automatic save is the backup's; not while the question about an older backup is open)
     if (engine.isRecording()) return;                                    // never while recording (Record and Stop save at once)
     if (saver != nullptr && saver->isBusy()) return;
     const auto now = juce::Time::getMillisecondCounter();
@@ -1198,21 +1199,23 @@ bool AppContext::saveNow (bool quick, juce::String* errorOut, bool keepAll)
     lastAutosaveMs = juce::Time::getMillisecondCounter();
     if (saver != nullptr) saver->drain();                // (what the saver has finished is taken in first: a failed save is written again)
     bool ok = true;
-    if (quick && saver != nullptr && ! wholeSaveNext)
+    if (quick)
     {
-        // an automatic save: the snapshot here, the writing on the saver's thread - one at a time, so that a save which fails is known about
-        // (and its windows written again) before the next snapshot is taken: one asked for meanwhile is taken once the one being written is done
-        if (saver->isBusy()) { quickSaveWanted = true; return true; }
+        // 3.91.0: an automatic save goes into the backup folder, never to the project's own files (Project::prepareBackupSave). The snapshot here, the
+        // writing on the saver's thread - one at a time, so that a save which fails is known about (and its windows written again) before the next
+        // snapshot is taken: one asked for meanwhile is taken once the one being written is done. Without a saver it is written here.
+        if (saver != nullptr && saver->isBusy()) { quickSaveWanted = true; return true; }
         BusyLabel busy ("taking the snapshot for an automatic save");
-        const int snap = onceSaved.snapshot();           // (3.46.1: what was taken out of the project before this snapshot may be deleted once it is written)
-        if (auto job = project.prepareSave (true))
+        if (auto job = project.prepareBackupSave())
         {
             if (job->prepareMs > 60.0)
                 juce::Logger::writeToLog ("Automatic save: the snapshot took " + juce::String (juce::roundToInt (job->prepareMs)) + " ms (" + juce::String ((int) job->windows.size())
                                           + " window files to write)");
             const int gen = saveGeneration;
-            saver->write (std::move (job), [this, gen, snap] (BackgroundSaver::Result& r) { savedInBackground (r, gen, snap); });
+            if (saver != nullptr) saver->write (std::move (job), [this, gen] (BackgroundSaver::Result& r) { savedInBackground (r, gen, 0); });
+            else if (juce::String err; ! Project::writeSave (*job, err)) { project.saveFailed (*job); juce::Logger::writeToLog ("Automatic save (backup) failed: " + err); ok = false; }
         }
+        return ok;
     }
     else
     {
@@ -1223,7 +1226,7 @@ bool AppContext::saveNow (bool quick, juce::String* errorOut, bool keepAll)
         ok = project.save (err, quick);                  // (waits for the saver first: Project::settleBackgroundSaves)
         const auto ms = juce::Time::getMillisecondCounterHiRes() - t0;
         if (ms > 250.0) juce::Logger::writeToLog ("Saved the project in " + juce::String (juce::roundToInt (ms)) + " ms (written there and then)");
-        if (ok) { wholeSaveNext = false; lastFailedJob.reset(); savedWithout (snap); if (! quick && keepAll) project.keepAllWindows(); }     // (3.19.0: a save the person asked for keeps every window as it is)
+        if (ok) { wholeSaveNext = false; lastFailedJob.reset(); savedWithout (snap); if (! quick && keepAll) project.keepAllWindows(); project.forgetBackup(); takesSinceSave = 0; }     // (3.91.0: the backup says nothing more than the project now)     // (3.19.0: a save the person asked for keeps every window as it is)
         else
         {
             // every save that fails is in the log (a message box that the person is not there to see, or that cannot be shown while the program closes, is not enough)
@@ -1242,6 +1245,38 @@ bool AppContext::saveWindow (const juce::Uuid& id)
     if (! project.keepWindow (id)) return false;
     juce::String err;
     return saveNow (false, &err, false) || (showSaveError (err, false), false);
+}
+
+/** 3.91.0: lets go of everything since the last save - every window that changed goes back to what was kept then (as the unticked windows of the
+    quit box do: the way undo restores, so takes recorded since stay, and they are then saved into the project: a recording is never let go of).
+    The project's own files are not written at all when nothing was recorded. */
+bool AppContext::goBackToLastSave()
+{
+    if (project.projectFile == juce::File() || saveHold > 0 || engine.isRecording()) return false;
+    stopPlayback();
+    waitForSaves();
+    int n = 0;
+    for (const auto& c : project.windowsChangedSinceKept()) if (revertWindow (c.id)) ++n;
+    bool ok = true;
+    if (takesSinceSave > 0) { juce::String err; ok = saveNow (false, &err, true); if (! ok) juce::Logger::writeToLog ("Going back to the last save: the new takes could not be saved into the project: " + err); }
+    else { project.dirty = false; project.forgetBackup(); }
+    juce::Logger::writeToLog ("Went back to the last save: " + juce::String (n) + " windows put back" + (takesSinceSave > 0 ? ", the takes recorded since kept" : juce::String()));
+    project.sendChangeMessage();
+    return ok;
+}
+
+bool AppContext::askBeforeLeaving (const juce::String& title, std::function<void()> again)
+{
+    if (project.projectFile == juce::File() || ! project.dirty.load() || leaveDecision != 0) return true;
+    juce::AlertWindow::showAsync (juce::MessageBoxOptions().withIconType (juce::MessageBoxIconType::QuestionIcon).withTitle (title)
+                                      .withMessage ("Do you want to save \"" + project.name + "\" first?\n\n\"Don't save\" lets go of everything since your last save (new recordings are always kept).")
+                                      .withButton ("Save").withButton ("Don't save").withButton ("Cancel"),
+                                  [this, again, alive = saverAlive] (int r)
+                                  {
+                                      if (! *alive || (r != 1 && r != 2)) return;
+                                      leaveDecision = r; again(); leaveDecision = 0;
+                                  });
+    return false;
 }
 
 bool AppContext::revertWindow (const juce::Uuid& id)
@@ -1302,7 +1337,15 @@ void AppContext::savedInBackground (BackgroundSaver::Result& r, int generation, 
     if (quickSaveWanted)                                                    // a save was asked for while this one was being written: now it can be
     {
         quickSaveWanted = false;
-        juce::MessageManager::callAsync ([this, alive = saverAlive] { if (*alive && ! closingProgram && project.dirty.load()) saveNow (true); });
+        juce::MessageManager::callAsync ([this, alive = saverAlive] { if (*alive && ! closingProgram && project.backupDirty.load()) saveNow (true); });
+    }
+    if (r.job->backup)                                                      // 3.91.0: a backup save - nothing of the project's own files changed
+    {
+        if (r.ok) return;
+        project.saveFailed (*r.job);
+        juce::Logger::writeToLog ("Automatic save (backup) failed: " + r.error);
+        juce::MessageManager::callAsync ([this, alive = saverAlive, err = r.error] { if (*alive && ! closingProgram && project.backupDirty.load()) showSaveError (err, true); });
+        return;
     }
     if (r.ok)
     {
@@ -1571,13 +1614,16 @@ bool AppContext::newProject (const juce::File& file, double rate)
     if (engine.isRecording()) { showError ("Recording", "Stop recording first."); return false; }
     if (saveHold > 0) { showError ("A fix is being tried out", "A ReTouch or Pitch window is still trying something out. Write it back or close it first."); return false; }   // (3.27.1: a preview must not be saved as the project)
     if (const auto problem = newProjectProblem (file); problem.isNotEmpty()) { showError ("New project", problem); return false; }
+    if (! askBeforeLeaving ("New project", [this, file, rate] { newProject (file, rate); })) return false;     // (3.91.0: the open project is no longer saved without asking)
     stopPlayback();
     endVersionViews();                               // (3.54.0: the old project is saved with its working mixers)
     engine.auxSounds().click.setRunning (false); engine.auxSounds().pipe.allOff();     // (the click and the pitch pipe belong to the old project's outputs)
     plugins.closeAllEditors();                       // (the old project's plug-ins go with it)
     // the project that is open is saved first; if that fails nothing is changed (its unsaved changes would be lost with it: the person saves it
     // elsewhere, frees the drive, or closes it without saving first)
-    if (juce::String serr; ! saveNow (false, &serr)) { showError ("New project", "The project that is open could not be saved first, so nothing was changed.\n\n" + serr); return false; }
+    if (leaveDecision == 2) goBackToLastSave();      // (3.91.0: "Don't save" was answered)
+    else if (juce::String serr; ! saveNow (false, &serr)) { showError ("New project", "The project that is open could not be saved first, so nothing was changed.\n\n" + serr); return false; }
+    takesSinceSave = 0;
     auto insertFactory = project.insertFactory;
     project.createDefaultDesign();
     project.addDefaultMainBus();                     // an Ext Bus "Main" on outputs 1-2, so a new project is heard at once
@@ -1627,9 +1673,38 @@ bool AppContext::openBackupProject (const juce::File& bak)
     return openProject (target);
 }
 
+void AppContext::offerNewerBackup()
+{
+    if (project.projectFile == juce::File() || ! project.backupIsNewer()) return;
+    const auto file = project.projectFile;
+    const auto when = project.backupProjectFile().getLastModificationTime(), saved = file.getLastModificationTime();
+    juce::Logger::writeToLog ("Opening: an automatic backup newer than the project was found (" + when.toString (true, true) + "; the project was saved " + saved.toString (true, true) + ")");
+    backupQuestionOpen = true;
+    juce::AlertWindow::showAsync (juce::MessageBoxOptions().withIconType (juce::MessageBoxIconType::QuestionIcon).withTitle ("A newer automatic backup")
+                                      .withMessage ("Fermata was not closed properly last time, or was ended before this project was saved.\n\n"
+                                                    "Your last save: " + saved.toString (true, true, false) + "\nThe automatic backup: " + when.toString (true, true, false)
+                                                    + "\n\nThe backup has everything up to that moment, takes recorded after your last save among them. "
+                                                      "Opening it puts it in place of your last save (the files it replaces are kept beside them as .bak).")
+                                      .withButton ("Open the backup").withButton ("Keep my last save"),
+                                  [this, file, alive = saverAlive] (int r)
+                                  {
+                                      if (! *alive) return;
+                                      backupQuestionOpen = false;
+                                      if (project.projectFile != file) return;
+                                      if (r != 1) { project.forgetBackup(); juce::Logger::writeToLog ("The newer backup was not opened (the last save is kept)"); return; }
+                                      waitForSaves();
+                                      juce::String err;
+                                      if (! Project::putBackupInPlace (file, err)) { showError ("Open the backup", "The backup could not be put in place, so the project is as you last saved it.\n\n" + err); return; }
+                                      juce::Logger::writeToLog ("The newer backup was put in place of the project and is opened");
+                                      project.dirty = false; project.backupDirty = false;
+                                      openProject (file);
+                                  });
+}
+
 bool AppContext::openProject (const juce::File& file)
 {
     if (engine.isRecording()) { showError ("Recording", "Stop recording first."); return false; }
+    if (! askBeforeLeaving ("Open project", [this, file] { openProject (file); })) return false;     // (3.91.0: the open project is no longer saved without asking)
     if (saveHold > 0) { showError ("A fix is being tried out", "A ReTouch or Pitch window is still trying something out. Write it back or close it first."); return false; }   // (3.27.1: a preview must not be saved as the project)
     // The "please wait" window: up at once, told what is being read as it goes, and closed only after the windows have caught up with the new project.
     busy::begin ("Opening project", file.getFileNameWithoutExtension());
@@ -1639,7 +1714,9 @@ bool AppContext::openProject (const juce::File& file)
     plugins.closeAllEditors();                       // (the old project's plug-ins go with it)
     if (project.projectFile != juce::File()) busy::step ("Saving " + project.name + " first");
     // (as in newProject: a project that cannot be saved stays open, nothing is changed)
-    if (juce::String serr; ! saveNow (false, &serr)) { showError ("Open project", "The project that is open could not be saved first, so nothing was changed.\n\n" + serr); return false; }
+    if (leaveDecision == 2) goBackToLastSave();      // (3.91.0: "Don't save" was answered)
+    else if (juce::String serr; ! saveNow (false, &serr)) { showError ("Open project", "The project that is open could not be saved first, so nothing was changed.\n\n" + serr); return false; }
+    takesSinceSave = 0;
     juce::String err;
     // While the project is read: say which window is being read, and which plug-in is being loaded (a plug-in can take a few seconds to start).
     const auto realFactory = project.insertFactory;
@@ -1747,6 +1824,7 @@ bool AppContext::openProject (const juce::File& file)
     juce::MessageManager::callAsync ([this]
     {
         if (! hasProject()) return;
+        offerNewerBackup();                              // (3.91.0)
         if (project.audioRate() <= 0.0) askProjectRate ("This project has no sample rate yet. Choose the rate its takes will be recorded at.");
         else offerDeviceRate();
     });
@@ -1786,7 +1864,7 @@ bool AppContext::closeProject (bool save)
     {
         if (juce::String serr; ! saveNow (false, &serr, true)) { showError ("Close project", "The project could not be saved, so it stays open.\n\n" + serr); return false; }
     }
-    else { waitForSaves(); retryFailedSave(); }      // (the automatic saves are kept: one being written finishes first, one that failed is written again)
+    else goBackToLastSave();                         // 3.91.0: "Close without saving" - everything since the last save is let go of (new recordings are kept)
     props.saveIfNeeded();
     project.projectFile = juce::File();              // from here on nothing is written to it (the windows closing below may still mark changes)
     if (closeAllWindows) closeAllWindows();
@@ -2108,7 +2186,7 @@ void AppContext::toggleRecord (const juce::Uuid& takeWindowId)
     setAlignOwner (project.alignOwnerFor (false, takeWindowId));           // monitoring while recording: this piece's alignment
     auto err = engine.startRecording (*w);
     if (err.isNotEmpty()) showError ("Cannot record", err);
-    else saveNow (true);   // write the project at once so the new take is never lost
+    else { ++takesSinceSave; saveNow (true); }   // written at once (3.91.0: into the backup) so the new take is never lost; and it is kept even if the project is closed without saving
 }
 
 // ---------------------------------------------------------------------------- playback

@@ -2892,7 +2892,7 @@ bool Project::fromVar (const var& root)
     syncMixers();
     syncEditMixers();                                    // projects from before Edit mixers: every Edit gets one (a copy of the processing mixer)
     structureChanged();
-    dirty = false;
+    dirty = false; backupDirty = false; backupBooks = {}; backupStarted = false;
     return true;
 }
 
@@ -3997,7 +3997,7 @@ void Project::writeEditMixerFiles (var& root)
 void Project::planWindowFiles (var& root, SaveJob& job, std::map<String, WindowFile>& next, std::vector<OldWindowFile>& old)
 {
     next.clear(); old.clear();
-    const auto folder = projectFolder();
+    const auto folder = planFolder != juce::File() ? planFolder : projectFolder();      // (3.91.0: a backup save's files go to the backup folder)
     std::set<String> used;
     juce::Array<var> takeRefs, editRefs;
     std::set<String> editMixerIds;
@@ -4117,7 +4117,7 @@ std::unique_ptr<Project::SaveJob> Project::prepareSave (bool quick)
     if (projectFile == juce::File()) return nullptr;
     const auto t0 = juce::Time::getMillisecondCounterHiRes();
     auto job = std::make_unique<SaveJob>();
-    job->projectFile = projectFile; job->folder = projectFolder();
+    job->projectFile = projectFile; job->folder = planFolder != juce::File() ? planFolder : projectFolder(); job->pathsFrom = projectFolder();
     dirty = false;                                         // (cleared before the snapshot: a change made after it is kept for the next save)
     quickPluginState = quick;
     job->root = toVar (false);                             // (the windows go to their own files)
@@ -4178,8 +4178,8 @@ bool Project::writeSave (SaveJob& job, juce::String& error, bool* windowsFailed)
     for (auto& w : job.windows)
     {
         String text;
-        if (w.take != nullptr)      text = juce::JSON::toString (windowFileVar (kTakeFormat, "window", takeWindowToVarIn (*w.take, job.folder), var(), job), false);
-        else if (w.edit != nullptr) text = juce::JSON::toString (windowFileVar (kEditFormat, "edit", editToVarIn (*w.edit, job.folder), w.mixer, job), false);
+        if (w.take != nullptr)      text = juce::JSON::toString (windowFileVar (kTakeFormat, "window", takeWindowToVarIn (*w.take, job.pathsFrom != juce::File() ? job.pathsFrom : job.folder), var(), job), false);
+        else if (w.edit != nullptr) text = juce::JSON::toString (windowFileVar (kEditFormat, "edit", editToVarIn (*w.edit, job.pathsFrom != juce::File() ? job.pathsFrom : job.folder), w.mixer, job), false);
         else if (w.mixerFile.isObject()) text = juce::JSON::toString (w.mixerFile, false);
         else continue;
         if (! filesync::replaceTextSafely (w.file, text, true, &error))
@@ -4201,9 +4201,77 @@ bool Project::writeSave (SaveJob& job, juce::String& error, bool* windowsFailed)
 
 void Project::saveFailed (const SaveJob& job)
 {
-    dirty = true;
+    if (job.backup)                                        // 3.91.0: a backup save - the backup's own record, and the project is no more or less saved than it was
+    {
+        backupDirty = true;
+        for (auto& w : job.windows) { auto it = backupBooks.windowFiles.find (w.id); if (it != backupBooks.windowFiles.end()) it->second.hash = {}; }
+        backupBooks.oldWindowFiles.insert (backupBooks.oldWindowFiles.begin(), job.tidy.begin(), job.tidy.end());
+        return;
+    }
+    dirty = true; backupDirty = true;
     for (auto& w : job.windows) { auto it = windowFiles.find (w.id); if (it != windowFiles.end()) it->second.hash = {}; }    // (written again next time)
     oldWindowFiles.insert (oldWindowFiles.begin(), job.tidy.begin(), job.tidy.end());
+}
+
+std::unique_ptr<Project::SaveJob> Project::prepareBackupSave()
+{
+    if (projectFile == juce::File()) return nullptr;
+    const bool wasDirty = dirty.load();
+    if (! backupStarted)                                   // what an earlier session left in the backup folder: its window files and project file go (only files of those kinds)
+    {
+        backupStarted = true; backupBooks = {};
+        for (const auto& entry : juce::RangedDirectoryIterator (backupFolder(), true, "*", juce::File::findFiles))
+        {
+            const auto f = entry.getFile(); const auto nm = f.getFileName().toLowerCase();
+            if (nm.endsWith (".fmtake") || nm.endsWith (".fmedit") || nm.endsWith (".fmmix") || nm.endsWith (".bak") || nm.endsWith (".tmp") || f == backupProjectFile()) f.deleteFile();
+        }
+    }
+    std::swap (windowFiles, backupBooks.windowFiles); std::swap (oldWindowFiles, backupBooks.oldWindowFiles);     // (the backup's record in place of the project's while the files are planned)
+    planFolder = backupFolder();
+    backupDirty = false;                                   // (before the snapshot, as dirty is)
+    auto job = prepareSave (true);
+    planFolder = juce::File();
+    std::swap (windowFiles, backupBooks.windowFiles); std::swap (oldWindowFiles, backupBooks.oldWindowFiles);
+    if (wasDirty) dirty = true;                            // (the project's own files are as unsaved as they were)
+    if (job == nullptr) return nullptr;
+    job->backup = true;
+    job->projectFile = backupProjectFile();
+    for (auto& o : job->tidy) o.renamed = true;            // (a backup's old window file is simply deleted: nothing is kept in a _removed folder there)
+    return job;
+}
+
+bool Project::backupIsNewer() const
+{
+    if (projectFile == juce::File()) return false;
+    const auto b = backupProjectFile();
+    return b.existsAsFile() && b.getLastModificationTime() >= projectFile.getLastModificationTime();      // (a save of the project itself deletes it: forgetBackup; some drives keep times to the second only)
+}
+
+void Project::forgetBackup()
+{
+    backupDirty = false;
+    if (projectFile == juce::File()) return;
+    const auto b = backupProjectFile();
+    filesync::backupOf (b).deleteFile(); b.deleteFile();
+}
+
+bool Project::putBackupInPlace (const juce::File& projectFile, juce::String& error)
+{
+    const auto folder = projectFile.getParentDirectory(), from = folder.getChildFile (kBackupFolderName);
+    const auto top = from.getChildFile (projectFile.getFileName());
+    if (! top.existsAsFile()) { error = "There is no backup of this project."; return false; }
+    // the window files first, the project file last (as a save writes them): stopped half way, the project still opens as it was saved
+    for (const auto& entry : juce::RangedDirectoryIterator (from, true, "*", juce::File::findFiles))
+    {
+        const auto f = entry.getFile();
+        if (f == top || f.getFileName().endsWithIgnoreCase (".bak") || f.getFileName().endsWithIgnoreCase (".tmp")) continue;
+        const auto rel = f.getRelativePathFrom (from);
+        if (rel.startsWith ("_removed")) continue;
+        if (! filesync::replaceTextSafely (folder.getChildFile (rel), f.loadFileAsString(), true, &error)) return false;
+    }
+    if (! filesync::replaceTextSafely (projectFile, top.loadFileAsString(), true, &error)) return false;
+    filesync::backupOf (top).deleteFile(); top.deleteFile();
+    return true;
 }
 
 void Project::mergeWindowFiles (var& root)

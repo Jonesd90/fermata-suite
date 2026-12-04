@@ -633,6 +633,17 @@ private:
     static constexpr juce::uint32 kAutosaveGapMs = 30000, kAutosaveLatestMs = 300000;
     void autosaveIfIdle();
     void savedInBackground (BackgroundSaver::Result&, int generation, int snapshot);
+public:
+    // ---- 3.91.0: automatic saves go to the backup; the project's own files are written only by a save the person asks for
+    bool goBackToLastSave();
+    /** Before another project takes this one's place: asks Save / Don't save / Cancel when there are unsaved changes, and calls 'again' once answered
+        (leaveDecision then says which: 1 save, 2 don't). True: nothing to ask, carry on now. */
+    bool askBeforeLeaving (const juce::String& title, std::function<void()> again);
+    int leaveDecision = 0, takesSinceSave = 0;
+    bool backupQuestionOpen = false;
+    /** After a project has been opened: an automatic backup newer than the project itself (the program ended without a save) is offered. */
+    void offerNewerBackup();
+private:
     OnceSavedBin onceSaved;                          // 3.46.1: files to delete once a save without them is on the disk
     void savedWithout (int snapshot);                // the save made from that snapshot is on the disk
     bool projectNamesFile (const juce::File&) const;

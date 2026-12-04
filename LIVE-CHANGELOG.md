@@ -8,6 +8,12 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.29
+Built 4 December 2026 (the conversation for both programs), with fermata 3.91.0. Nothing of fermata:Live's own changed.
+- **Shared:** the project's saving code (`src/core/Project.h/.cpp`) can now write a save into a backup folder (`prepareBackupSave`; a save
+  job carries `pathsFrom` and `backup`; the "unsaved" marks also set `backupDirty`). fermata uses it for its automatic saves. fermata:Live
+  never calls it: it saves the project itself, when it always did. To test: a recording made in fermata:Live opens in fermata as before.
+
 ## 0.10.28
 Built 4 December 2026 (the conversation for both programs), with fermata 3.90.0. Nothing of fermata:Live's own changed.
 - **Shared:** the Display Organiser's list of the program's own layouts (`LayoutDef::builtIns`, `src/core/ScreenLayout.h`) has one more,

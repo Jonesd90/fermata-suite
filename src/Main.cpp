@@ -696,10 +696,10 @@ public:
         // one goes back to its kept state before the final save - the way to keep the work in one window and let go of the work in another
         const auto changed = ctx->project.windowsChangedSinceKept();
         auto* w = new juce::AlertWindow ("Quit Fermata",
-                                         changed.empty() ? juce::String ("Do you want to save your work before quitting?\n\n(The project is also saved automatically as you work; \"Quit without saving\" skips only the final save.)")
+                                         changed.empty() ? juce::String ("Do you want to save your work before quitting?\n\n\"Quit without saving\" lets go of everything since your last save (new recordings are always kept).")
                                                          : juce::String ("Do you want to save your work before quitting?\n\nThese windows have changed since you last saved them. A ticked window is saved as it is; "
                                                                          "untick a window to let its changes go - it goes back to your last save of it (new recordings are always kept).\n\n"
-                                                                         "(The project is also saved automatically as you work; \"Quit without saving\" skips only the final save and lets go of nothing.)"),
+                                                                         "\"Quit without saving\" lets go of everything since your last save in every window (new recordings are always kept)."),
                                          juce::MessageBoxIconType::QuestionIcon);
         // (the list and its ticks are owned here, not by the box - JUCE's AlertWindow does not own a custom component - and live as long as the answer)
         struct Ticks { juce::Viewport view; juce::Component list; juce::OwnedArray<juce::ToggleButton> boxes; std::vector<juce::Uuid> ids; };
@@ -733,7 +733,7 @@ public:
                                     if (ctx) for (int i = 0; i < ticks->boxes.size(); ++i) if (! ticks->boxes[i]->getToggleState()) ctx->revertWindow (ticks->ids[(size_t) i]);   // (unticked: back to what was kept)
                                     saveAndQuit();
                                 }
-                                else if (result == 2) { if (ctx) ctx->skipFinalSave = true; quit(); }           // Quit without saving
+                                else if (result == 2) { if (ctx) { ctx->goBackToLastSave(); ctx->skipFinalSave = true; } quit(); }           // Quit without saving (3.91.0: back to the last save; new takes are kept)
                                 // anything else (Cancel): carry on working
                             }), true);
     }
@@ -746,7 +746,7 @@ public:
         quitAsking = true;
         juce::AlertWindow::showAsync (juce::MessageBoxOptions().withIconType (juce::MessageBoxIconType::WarningIcon).withTitle ("Could not save project")
                                           .withMessage ("The project could not be saved:\n\n" + err + "\n\nFermata stays open so nothing is lost: free the drive and save again (Project > Save, or Save as... to another drive), "
-                                                        "or quit without this last save. What was saved automatically before is on the disk as it was.")
+                                                        "or quit without this last save. Your last save and the automatic backup are on the disk as they were.")
                                           .withButton ("Stay").withButton ("Quit without saving"),
                                       [this] (int r)
                                       {

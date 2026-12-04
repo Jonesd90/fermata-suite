@@ -537,7 +537,9 @@ public:
         old window files away. The program writes its automatic saves on a thread of its own (BackgroundSaver), so they no longer hold it up. */
     struct SaveJob
     {
-        juce::File projectFile, folder;                       // the project file and its folder (audio paths inside it are saved relative to it too)
+        juce::File projectFile, folder;                       // the project file and its folder
+        juce::File pathsFrom;                                 // the folder audio paths inside the files are saved relative to (the project's own, also for a backup save)
+        bool backup = false;                                  // 3.91.0: a save into the backup folder (see prepareBackupSave)
         juce::var root;                                       // the project file
         juce::var tracks; std::set<juce::String> trackIds;    // root's tracks (each window file lists the ones it uses)
         struct Window { juce::File file; juce::String id; std::shared_ptr<const TakeWindowDef> take; std::shared_ptr<const EditDef> edit; juce::var mixer; juce::var mixerFile; };
@@ -555,6 +557,27 @@ public:
     /** The program sets this: waits for the saves being written on the saver's thread (and takes in their results) before anything else writes,
         reads or moves the project's files (save, load, deleting a window's file). */
     std::function<void()> settleBackgroundSaves;
+    // ---- 3.91.0: the backup (asked for on 3 December 2026: "Can we make ALL auto saves be the backup save, and only the user selected 'save' ... be the
+    //      only time the main file is overwritten"). fermata's automatic saves go into the folder "Automatic backup" inside the project folder: the project file
+    //      and every window's file, at the same paths from there as the project's own have from the project folder, and with the same contents they
+    //      would have there (audio paths are still relative to the project folder) - so putting the backup in place of the project is copying it
+    //      over. The project's own files are written only by a save the person asks for. The backup has its own record of which window files it has
+    //      (backupBooks). fermata:Live does not use any of this: it saves the project itself, as a recorder must.
+    juce::File backupFolder() const { return projectFolder().getChildFile (kBackupFolderName); }
+    static constexpr const char* kBackupFolderName = "Automatic backup";
+    juce::File backupProjectFile() const { return backupFolder().getChildFile (projectFile.getFileName()); }
+    /** Changed since the last backup save (or the last save). */
+    std::atomic<bool> backupDirty { false };
+    /** Message thread: the snapshot of a save into the backup folder (nullptr without a project file). 'dirty' stays as it is. Written with writeSave;
+        a failure is told with saveFailed. */
+    std::unique_ptr<SaveJob> prepareBackupSave();
+    /** Is there a backup that was written after the project file was (the program ended without a save or a proper close)? */
+    bool backupIsNewer() const;
+    /** After a save of the project itself, or a proper close: the backup no longer says anything the project does not (its project file is deleted;
+        its window files stay for the next backup to build on). */
+    void forgetBackup();
+    /** Copies the backup over the project's own files (each replaced file keeps its .bak), the project file last. The project is to be loaded again after. */
+    static bool putBackupInPlace (const juce::File& projectFile, juce::String& error);
     bool saveAs (const juce::File&, juce::String& error);
     bool load (const juce::File&, juce::String& error);
 
@@ -562,6 +585,10 @@ public:
     //      The project file only lists them. The files are what is read when the project opens, and they are rewritten whenever the project is saved.
     struct WindowFile { juce::String rel; juce::String hash; };
     std::map<juce::String, WindowFile> windowFiles;     // window id -> its file (path from the project folder)
+    // 3.91.0: the backup's own record of its window files (see prepareBackupSave)
+    struct SaveBooks { std::map<juce::String, WindowFile> windowFiles; std::vector<OldWindowFile> oldWindowFiles; };
+    SaveBooks backupBooks;
+    bool backupStarted = false;                          // this session has written into the backup folder (what an earlier session left there is cleared first)
     std::vector<juce::var> missingWindowRefs;            // listed by the project file but not readable when it was opened: kept in the list so nothing is forgotten
     /** 3.46.1: the Mastering window's entries (the Virtual Master's items, the CD's clips) of edits whose file could not be read when the project was
         opened (missingWindowRefs), as the project file had them, each with its place in its list. They are not in 'mastering' - the windows only show
@@ -629,6 +656,7 @@ private:
     void planWindowFiles (juce::var& root, SaveJob& job, std::map<juce::String, WindowFile>& next, std::vector<OldWindowFile>& old);
     static void tidyWindowFiles (std::vector<OldWindowFile>&, const juce::File& folder);     // deletes renamed windows' old files, keeps gone windows' in _removed
     std::vector<OldWindowFile> oldWindowFiles;             // waiting to be tidied away by the next save that gets as far as writing the project file
+    juce::File planFolder;                                 // (3.91.0) while a backup save is prepared: the folder its files go to
     juce::String takeFileHash (const TakeWindowDef&, const juce::String& tracksHash) const;              // what WindowFile::hash holds
     juce::String editFileHash (const EditDef&, const juce::String& tracksHash, const juce::var& rootMixers, juce::var* mixerOut, juce::String* mixerHashOut = nullptr) const;  // (the edit's mixer var, from root, comes back too)
     /** 3.82.0: the mixer of every Edit also has a file of its own in Mixer Windows (the Edit's file still holds it, and that is the one read).
@@ -762,18 +790,18 @@ public:
         windows (which redraw everything) are told at most about every 100 ms, and always once more after the last change, so the display never stays out of date. */
     void changedLive()
     {
-        commitAllJoins(); resolveAllAutomation(); refreshNormalisedGains(); dirty = true; undoPending = true; undoDirtyAt = juce::Time::getMillisecondCounter();
+        commitAllJoins(); resolveAllAutomation(); refreshNormalisedGains(); dirty = true; backupDirty = true; undoPending = true; undoDirtyAt = juce::Time::getMillisecondCounter();
         const auto now = juce::Time::getMillisecondCounter();
         if (now - lastLiveSend >= 100u) { lastLiveSend = now; trail.stopTimer(); sendChangeMessage(); }
         else if (! trail.isTimerRunning()) trail.startTimer (100);
     }
-    void changed()          { commitAllJoins(); resolveAllAutomation(); refreshNormalisedGains(); dirty = true; undoPending = true; undoDirtyAt = juce::Time::getMillisecondCounter(); sendChangeMessage(); }
+    void changed()          { commitAllJoins(); resolveAllAutomation(); refreshNormalisedGains(); dirty = true; backupDirty = true; undoPending = true; undoDirtyAt = juce::Time::getMillisecondCounter(); sendChangeMessage(); }
     /** Tracks / effects channels / mixers / inputs / outputs / names changed: UI must rebuild, engine must re-plan. */
-    void structureChanged() { resolveAllAutomation(); dirty = true; undoPending = true; undoDirtyAt = juce::Time::getMillisecondCounter(); structure.sendChangeMessage(); sendChangeMessage(); }
-    void markDirty() noexcept { dirty = true; }          // value tweaks (faders etc.) that need saving but no UI refresh
+    void structureChanged() { resolveAllAutomation(); dirty = true; backupDirty = true; undoPending = true; undoDirtyAt = juce::Time::getMillisecondCounter(); structure.sendChangeMessage(); sendChangeMessage(); }
+    void markDirty() noexcept { dirty = true; backupDirty = true; }          // value tweaks (faders etc.) that need saving but no UI refresh
     /** A change that needs saving and is an undo step (the mastering list, which has its own hash), but tells no window: as markDirty, plus the undo
         tick (3.1.4: the mastering window's edits only called markDirty, so Ctrl+Z straight after one undid the step before it instead). */
-    void markDirtyForUndo() noexcept { dirty = true; undoPending = true; undoDirtyAt = juce::Time::getMillisecondCounter(); }
+    void markDirtyForUndo() noexcept { dirty = true; backupDirty = true; undoPending = true; undoDirtyAt = juce::Time::getMillisecondCounter(); }
     struct Trail : juce::Timer { Project& p; explicit Trail (Project& o) : p (o) {} void timerCallback() override { stopTimer(); p.lastLiveSend = juce::Time::getMillisecondCounter(); p.sendChangeMessage(); } };
     Trail trail { *this };
     juce::uint32 lastLiveSend = 0;

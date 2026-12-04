@@ -6,6 +6,37 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 3.91.0
+Built 4 December 2026 (the conversation for both programs), with Claude Fable. Asked for on 3 December 2026: "Can we make ALL auto saves, be
+the backup save, and only the user selected 'save' option (either by doing it manually at any time or after being prompted to when closing
+the file) be the only time the main file is overwritten. If I want to cancel everything I've done since the last time I saved the program,
+its not doing it at the moment ... I just want to give the user a bit more obvious route to go back to a known stage in the project
+process." And on 4 December: "New recordings are always kept, and would appear in the take window even if not saved."
+
+- **Shared:** **Automatic saves go to a backup; the project's own files are written only when you save.** The automatic save (at most
+  every 30 seconds when nothing is going on, and at Record and Stop) now writes into a folder "Automatic backup" inside the project folder:
+  a second copy of the project file and of each window's file. The project file and its window files are written by Project > Save, Save
+  and close, Save and quit, and Save as - and by the few commands that have always had to save at once because they move or delete files
+  (deleting a window with its file, relinking, mending recordings, writing a fix into a new project).
+- **Close without saving and Quit without saving go back to your last save.** Every take window, edit and mixer that changed is put back
+  as it was then. Before, they skipped only the last of the automatic saves, so the project opened as it was when you left it.
+- **New: Project > Go back to the last save...** does the same without closing (it asks first; it cannot be undone). It takes the place
+  of "Save this window", which is gone: the project's files are written whole or not at all. The list of windows with ticks in the Save
+  and quit box stays (an unticked window goes back to your last save before the rest is saved).
+- **New recordings are always kept.** A take recorded since your last save stays in its take window when you go back, close or quit
+  without saving, and the project is then saved with it (and with nothing else that changed).
+- **New project and Open project ask first** (Save / Don't save / Cancel) when the open project has unsaved changes. They used to save it
+  without asking.
+- **After a crash or a power cut**, the next opening of the project sees that the backup is newer than your last save and asks: Open the
+  backup / Keep my last save. Opening it puts the backup in place of your last save (each file it replaces is kept beside it as .bak).
+- Not put back by going back: what is not part of a take window, an edit or a mixer (the track list, the I/O design, the preamps).
+- Known limit: after a crash, takes recorded since your last save are in the backup only; "Keep my last save" then leaves them out of the
+  project (their audio stays on the disk).
+- Checked here: a new core test (a backup save leaves the project's own files untouched, lands at the same paths in the backup folder,
+  is written again after a failure, clears what an earlier session left there and nobody else's files, and opens as the changed project
+  once put in place), the six checks, and the window code compiles. Not tried here: the boxes and the menu with a mouse, a real crash, and
+  a project with plug-ins going back (their settings are put back the way the quit box's unticked windows always were).
+
 ## 3.90.0
 Built 4 December 2026 (the conversation for both programs), with Claude Fable.
 

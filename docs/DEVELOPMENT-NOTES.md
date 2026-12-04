@@ -2620,6 +2620,37 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 3.91.0 - automatic saves go to a backup; the project's files only on Save (4 December 2026)
+
+The request and what the user sees: CHANGELOG.md. How it is made:
+
+**Shared core (`Project`).** `prepareBackupSave()` is `prepareSave (true)` with three things changed for its length: the backup's own record
+of its window files and of the old ones to tidy (`backupBooks`) is swapped in for `windowFiles` / `oldWindowFiles`; `planFolder` (read by
+`prepareSave` and `planWindowFiles`) is the backup folder; `dirty` is put back after. The job then gets `backup = true`, the backup's project
+file, and `renamed` on everything to tidy (deleted, no `_removed` folder there). `SaveJob::pathsFrom` (always the project folder) is what
+`writeSave` makes audio paths relative to, so a backup's files have the very text the project's own would have: `putBackupInPlace` only
+copies them over (window files first, the project file last, each through `replaceTextSafely` so the replaced file is its .bak), then
+deletes the backup's project file. `backupIsNewer()`: the backup's project file exists and is newer than the project file. `forgetBackup()`
+deletes the backup's project file (its window files stay; the record still matches them). The first backup save of a session first clears
+what an earlier one left in the folder - only .fmtake / .fmedit / .fmmix / .bak / .tmp and the project file's namesake - so the new files get
+the same names as the project's (a file found in the way would have made it "name (2)"). `saveFailed` for a backup job touches only the
+backup's record and `backupDirty`. `changed()` and its kin set `backupDirty` with `dirty`. `load` resets all of it.
+
+**fermata (`AppContext`).** `saveNow (true)` is now always a backup save (on the saver's thread; here when there is no saver);
+`savedInBackground` handles a backup job apart (no `savedWithout`: files taken out of the project are only deleted once a save of the
+project itself is on the disk). `autosaveIfIdle` goes by `backupDirty`, and not while the newer-backup question is open or the program is
+closing. A save the person asks for ends with `forgetBackup()` and `takesSinceSave = 0`. `goBackToLastSave()`: every window of
+`windowsChangedSinceKept()` through `revertWindow` (3.19.0's kept snapshots: taken at load and at every asked-for save; they restore as undo
+does, so takes recorded since stay), then - if a take was recorded since the last save (`takesSinceSave`, counted at Record) - a save of the
+project, else nothing is written and `dirty` is cleared. It is what "Close without saving", "Quit without saving", "Don't save" (New / Open
+project: `askBeforeLeaving`, `leaveDecision`) and the menu command do. `offerNewerBackup()` runs after every opening.
+
+**Left as they were:** the `saveNow()` calls that follow a command which moves or deletes files (they still save the project itself, with
+whatever else is unsaved; they do not refresh the kept snapshots); the final save at shutdown when no question was asked (a forced quit).
+**Not covered by going back:** project-level things outside the windows. **Ideas:** write a take into the project file at Stop without the
+other changes (needs a save made from the kept snapshots); a "Permanently delete from the disk" choice when a take is removed (the user
+described it on 4 December; today a take can only be removed from its window, its files staying).
+
 ## 3.90.0 - a voice's own sound is shifted where it is heard alone; small things (4 December 2026)
 
 **The report** (3 December 2026): a short bulge in the flute's loudness towards the end of a moved note. The export sent was the fixed
@@ -2653,10 +2684,6 @@ back about 62 % of the amplitude; the 38 % left at the old pitch and the moved c
 `waveShape`, `showWaveCompressMenu` take the window kind.
 
 **"Edit above take"** is one line in `LayoutDef::builtIns` (shared: `src/core/ScreenLayout.h`), so fermata:Live is 0.10.28.
-
-**Waiting:** the saving change (automatic saves to a backup folder, main files only on Save, "Go back to the last save", the question at
-New / Open project, the choice after a crash). Explained on 3 December 2026; the user has not yet said whether new recordings are always
-kept. It touches `Project::prepareSave` / `writeSave` (shared) and is to be a build of its own.
 
 ## 3.89.0 - the voice move: each voice's start, its drift, its own-track loudness, every harmonic (2 December 2026)
 

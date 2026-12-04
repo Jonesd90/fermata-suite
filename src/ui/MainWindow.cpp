@@ -1287,7 +1287,8 @@ void MainComponent::showProjectMenu()
                 saveWindowName = (e.kind == "take" ? "take window " : e.kind == "edit" ? "edit window " : "mixer ") + e.title;
             }
     }
-    m.addItem (22, saveWindowName.isNotEmpty() ? "Save this window: " + saveWindowName : juce::String ("Save this window"), ! saveWindowId.isNull() && app.hasProject());
+    // 3.91.0: "Save this window" is gone - the project's files are written whole, by Save, or not at all. In its place: back to the last save.
+    m.addItem (22, "Go back to the last save...", app.hasProject() && app.project.dirty.load() && ! app.engine.isRecording());
     m.addItem (6, "Save as...");
     m.addItem (7, "Create copy of entire project...");
     m.addItem (10, "Close", app.hasProject());
@@ -1331,7 +1332,21 @@ void MainComponent::showProjectMenu()
     m.addCustomItem (11, std::make_unique<desk::SwatchRow> (desk::themeIndex(), picked), nullptr, "Colour theme");
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&projectButton), [this, workKey, picked, saveWindowId, saveWindowName] (int r)
     {
-        if (r == 22) { if (app.saveWindow (saveWindowId)) app.setNotice ("Saved the " + saveWindowName + ". The other windows are saved too, but what changed in them is still asked about when you quit."); return; }
+        if (r == 22)
+        {
+            juce::Component::SafePointer<MainComponent> safe (this);
+            juce::AlertWindow::showAsync (juce::MessageBoxOptions().withIconType (juce::MessageBoxIconType::WarningIcon).withTitle ("Go back to the last save")
+                                              .withMessage ("Everything you have done in \"" + app.project.name + "\" since you last saved it is let go of: its take windows, edits and mixers go back to how they were then.\n\n"
+                                                            "New recordings are always kept. This cannot be undone.")
+                                              .withButton ("Go back to the last save").withButton ("Cancel"),
+                                          [safe] (int a)
+                                          {
+                                              if (safe == nullptr || a != 1) return;
+                                              if (safe->app.goBackToLastSave()) safe->app.setNotice ("Back at your last save.");
+                                              else showError ("Go back to the last save", "That could not be done just now (a recording or a fix that is being tried out is in the way, or the new takes could not be saved: see the log).");
+                                          });
+            return;
+        }
         if (r == 24) { togglePostFaderSlots (app); return; }
         if (r == 26) { if (app.showAudioSettings) app.showAudioSettings(); return; }
         if (r == 11) { if (*picked >= 0) pickColour (*picked); return; }
@@ -1435,7 +1450,7 @@ void MainComponent::closeProjectDialog()
     juce::Component::SafePointer<MainComponent> safe (this);
     juce::AlertWindow::showAsync (juce::MessageBoxOptions().withIconType (juce::MessageBoxIconType::QuestionIcon).withTitle ("Close project")
                                       .withMessage ("Do you want to save \"" + app.project.name + "\" before closing it?\n\n"
-                                                    "(The project is also saved automatically as you work; \"Close without saving\" skips only this last save.) Fermata stays open, ready for a new or another project.")
+                                                    "\"Close without saving\" lets go of everything since your last save (new recordings are always kept). Fermata stays open, ready for a new or another project.")
                                       .withButton ("Save and close").withButton ("Close without saving").withButton ("Cancel"),
                                   [safe] (int r)
                                   {

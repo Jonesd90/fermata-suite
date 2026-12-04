@@ -4823,6 +4823,54 @@ int main()
         CHECK (p.importMixerFile (mf, msg) && p.mixers.size() == before + 1 && p.mixers[(size_t) p.cueEnd() - 1]->name == "Renamed in file");
         CHECK (p.save (er));
 
+        // ---- 3.91.0: a backup save goes into the "Automatic backup" folder and leaves the project's own files alone
+        {
+            auto* ed = p.edits.front().get(); auto* em = p.mixerOfEdit (ed->id);
+            CHECK (em != nullptr && ! em->stripPool.empty());
+            const auto mainText = p.projectFile.loadFileAsString();
+            const auto edFile = folder.getChildFile (p.windowFiles[ed->id.toString()].rel); const auto edText = edFile.loadFileAsString();
+            const auto mainBooks = p.windowFiles;
+            CHECK (! p.backupIsNewer() && ! p.dirty.load());
+            // a stale file an earlier session left in the backup folder, and somebody else's file there
+            p.backupFolder().getChildFile ("Edit Windows").createDirectory();
+            const auto stale = p.backupFolder().getChildFile ("Edit Windows/" + ed->name + ".fmedit"), theirs = p.backupFolder().getChildFile ("notes.txt");
+            stale.replaceWithText ("old"); theirs.replaceWithText ("mine");
+            const float was = em->stripPool.front()->gainDb.get();
+            em->stripPool.front()->gainDb.set (-3.25f); p.changed();
+            CHECK (p.dirty.load() && p.backupDirty.load());
+            juce::Thread::sleep (30);
+            { auto job = p.prepareBackupSave(); juce::String e; CHECK (job != nullptr && job->backup && ! job->windows.empty() && Project::writeSave (*job, e)); }
+            CHECK (p.dirty.load() && ! p.backupDirty.load());                                         // still unsaved; the backup is up to date
+            CHECK (p.projectFile.loadFileAsString() == mainText && edFile.loadFileAsString() == edText);   // the project's own files: untouched
+            CHECK (p.windowFiles.size() == mainBooks.size() && p.windowFiles[ed->id.toString()].hash == mainBooks.at (ed->id.toString()).hash);
+            CHECK (p.backupProjectFile().existsAsFile() && p.backupIsNewer() && theirs.loadFileAsString() == "mine");
+            const auto bEd = p.backupFolder().getChildFile (p.windowFiles[ed->id.toString()].rel);      // the same path from the backup folder as the project's own has
+            CHECK (bEd.existsAsFile() && bEd == stale && bEd.loadFileAsString() != "old" && bEd.loadFileAsString() != edText);
+            CHECK (juce::JSON::toString (juce::JSON::parse (bEd.loadFileAsString())["edit"]["regions"], true) == juce::JSON::toString (juce::JSON::parse (edText)["edit"]["regions"], true));   // audio paths: relative to the project folder still
+            // nothing changed since: the next backup writes no window file
+            { p.backupDirty = true; auto job = p.prepareBackupSave(); juce::String e; CHECK (job != nullptr && job->windows.empty() && Project::writeSave (*job, e)); }
+            // a backup save that fails is written again; the project's record is not touched by it
+            { p.changed(); em->stripPool.front()->gainDb.set (-3.5f); p.changed(); auto job = p.prepareBackupSave(); CHECK (job != nullptr && ! job->windows.empty()); p.saveFailed (*job); CHECK (p.backupDirty.load());
+              auto again = p.prepareBackupSave(); juce::String e; CHECK (again != nullptr && again->windows.size() >= job->windows.size() && Project::writeSave (*again, e));
+              CHECK (p.windowFiles[ed->id.toString()].hash == mainBooks.at (ed->id.toString()).hash); }
+            // opened as it is: the last save. With the backup put in place: the fader as the backup had it
+            { Project q; CHECK (q.load (p.projectFile, er)); auto* qm = q.mixerOfEdit (ed->id); CHECK (qm != nullptr && std::abs (qm->stripPool.front()->gainDb.get() - was) < 1e-4f && q.backupIsNewer()); }
+            {
+                const auto copyDir = folder.getSiblingFile (folder.getFileName() + " backup test"); copyDir.deleteRecursively(); CHECK (folder.copyDirectoryTo (copyDir));
+                const auto pf = copyDir.getChildFile (p.projectFile.getFileName());
+                pf.setLastModificationTime (p.projectFile.getLastModificationTime()); copyDir.getChildFile (Project::kBackupFolderName).getChildFile (pf.getFileName()).setLastModificationTime (juce::Time::getCurrentTime());
+                juce::String e; CHECK (Project::putBackupInPlace (pf, e));
+                Project q; CHECK (q.load (pf, er)); auto* qm = q.mixerOfEdit (ed->id);
+                CHECK (qm != nullptr && std::abs (qm->stripPool.front()->gainDb.get() + 3.5f) < 1e-4f && ! q.backupIsNewer() && q.loadNotes.isEmpty());
+                CHECK (filesync::backupOf (pf).existsAsFile());                                         // what it replaced is kept beside it
+                copyDir.deleteRecursively();
+            }
+            // a save of the project itself: the backup says nothing more
+            em->stripPool.front()->gainDb.set (was); p.changed(); CHECK (p.save (er)); p.forgetBackup();
+            CHECK (! p.backupIsNewer() && ! p.backupProjectFile().existsAsFile() && ! p.dirty.load() && ! p.backupDirty.load() && theirs.existsAsFile());
+            theirs.deleteFile();
+        }
+
         // ---- 3.82.0: the mixer of every Edit has a file of its own too
         {
             auto* ed = p.edits.front().get(); auto* em = p.mixerOfEdit (ed->id);
