@@ -577,6 +577,12 @@ MasteringComponent::MasteringComponent (AppContext& a)
     ddpTab.onClick = [this] { setView (1); };
     formTab.onClick = [this] { setView (2); };
     atmosTab.onClick = [this] { setView (3); };
+    // 4.2.0: the Full Session Export page (a panel of its own over everything under the tabs)
+    sessionTab.setClickingTogglesState (false); sessionTab.setColour (juce::TextButton::buttonOnColourId, theme::accent); addAndMakeVisible (sessionTab);
+    sessionTab.setTooltip ("A copy of every take of a take window, for someone to audition: each take's music (fermata finds where it starts and ends), through a mixer, all at one level.");
+    sessionTab.onClick = [this] { setView (4); };
+    sessionPanel = std::make_unique<SessionExportPanel> (app);
+    addChildComponent (*sessionPanel);
     atmosTab.setTooltip ("Dolby Atmos master files (ADM BWF) of the same pieces, written by Fermata itself: every ticked surround bus goes in as its own bed and objects. "
                          "Open them in the Fiedler Mastering Console for the binaural settings, the loudness and the delivery files.");
     buildAtmosTab();
@@ -1001,6 +1007,11 @@ juce::String MasteringComponent::signature() const
 void MasteringComponent::changeListenerCallback (juce::ChangeBroadcaster*) { projectDirty = true; refreshAll (false); }
 void MasteringComponent::timerCallback()
 {
+    if (app.sessionExportWanted && sessionPanel != nullptr)          // 4.2.0: a take window's Session button asked for its page
+    {
+        app.sessionExportWanted = false;
+        sessionPanel->showFor (app.sessionExportWindow); setView (4);       // (the window first: coming to the page looks at the takes of the one it is on)
+    }
     syncBusy();                                              // (3.74.0: MasterBusy.h)
     pollPlayback();
     // The renders are looked at when the window opens, shortly after the choice of pieces changes, and when something that the sound of a ticked piece depends on has
@@ -1786,13 +1797,18 @@ void MasteringComponent::refreshStemsButton()
 void MasteringComponent::setView (int v)
 {
     if (v != 1) stopPlay();
-    view = v; def().view = v;
+    view = v; if (v != 4) def().view = v;                     // (4.2.0: the Full Session Export page is not what the window opens on next time)
+    sessionTab.setToggleState (v == 4, juce::dontSendNotification);
+    sessionTab.setColour (juce::TextButton::buttonColourId, v == 4 ? theme::accent : theme::button);
+    if (sessionPanel != nullptr) { const bool was = sessionPanel->isVisible(); sessionPanel->setVisible (v == 4); if (v == 4) { sessionPanel->toFront (false); if (! was) sessionPanel->pageShown(); } }
     vmTab.setToggleState (v == 0, juce::dontSendNotification); ddpTab.setToggleState (v == 1, juce::dontSendNotification); formTab.setToggleState (v == 2, juce::dontSendNotification); atmosTab.setToggleState (v == 3, juce::dontSendNotification);
     vmTab.setColour (juce::TextButton::buttonColourId, v == 0 ? theme::accent : theme::button);
     ddpTab.setColour (juce::TextButton::buttonColourId, v == 1 ? theme::accent : theme::button);
     formTab.setColour (juce::TextButton::buttonColourId, v == 2 ? theme::accent : theme::button);
     atmosTab.setColour (juce::TextButton::buttonColourId, v == 3 ? theme::accent : theme::button);
     const bool vm = v == 0, dd = v == 1, fm = v == 2, at = v == 3;
+    for (juce::Component* c : std::initializer_list<juce::Component*> { &renderCaption, &tailCaption, &mixerBox, &sourceBox, &tailBox })      // (4.2.0: the Full Session Export page has its own mixer and output)
+        c->setVisible (v != 4);
     for (juce::Component* c : std::initializer_list<juce::Component*> { vmList.get(), &vmAll, &vmNone, &vmUp, &vmDown })      // the list of pieces: shared by the Virtual Master, the listening copies and the Atmos files
         c->setVisible (vm || fm || at);
     for (juce::Component* c : std::initializer_list<juce::Component*> { &atmosCaption, &atmosIntro, &atmosBusesCaption, &atmosBusesButton, &atmosLfeToggle, &atmosLfeSlider, &atmosLfeUnit, &atmosDitherToggle,
@@ -1849,6 +1865,8 @@ void MasteringComponent::resized()
         vmTab.setBounds (bar.removeFromLeft (150).withSizeKeepingCentre (146, grid::btnH + 4));
         ddpTab.setBounds (bar.removeFromLeft (110).withSizeKeepingCentre (106, grid::btnH + 4));
         atmosTab.setBounds (bar.removeFromLeft (110).withSizeKeepingCentre (106, grid::btnH + 4));
+        sessionTab.setBounds (bar.removeFromLeft (164).withSizeKeepingCentre (160, grid::btnH + 4));       // (4.2.0)
+        if (sessionPanel != nullptr) sessionPanel->setBounds (getLocalBounds().withTrimmedTop (46));
         // 3.83.0: "Give plug-ins time to prepare" beside the tabs - it is for every page's renders, and the row below has no room on the DDP
         // page (there it made the window scroll across at 1360 wide). The corner stays the pin and moon buttons' own: this ends 400 px short of it.
         bar.removeFromLeft (26);

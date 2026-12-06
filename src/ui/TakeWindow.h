@@ -106,11 +106,14 @@ private:
     juce::TextButton tempoMapButton { "Tempo map" };    // 4.0.0: this window's tempo map and its click (the 0 key starts and stops it); lit while it plays
     bool tempoMapLit = false;
     bool shownNames = true;                             // (4.1.0: the picture buttons were laid out with their names in them)
+    bool zoomKeysInFlow = false;                        // (4.2.0: a narrow window - the zoom keys are with the buttons under the head)
     ScoreButton scoreButton;                            // 3.72.0: the score (a PDF) of the edit this window's takes go into, as the edit window's PDF key
     IconButton editInButton { "Mark 1 [1]" }, editOutButton { "Mark 2 [2]" },
                toEditButton { "To edit [3]" }, toEditAtButton { "To playhead [4]" }, editWindowButton { "Edit window" },
                importButton { "Import takes..." }, exportProcButton { "Export for Processing..." }, barSearchButton { "Search for bar" },
-               alignButton { "Align spot mics" }, takeSheetButton { "Take sheet" };
+               alignButton { "Align spot mics" }, takeSheetButton { "Take sheet" },
+               sessionButton { "Session export" };       // 4.2.0: the Complete Session Takes export
+    int shownMusicGen = -1;
     IconButton overdubBox { "Overdub" }, markersToggle { "Markers" };         // (toggles)
     LoopButton loopToggle;
     PlayheadModeButton playheadMode;

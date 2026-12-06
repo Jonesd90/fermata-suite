@@ -125,6 +125,11 @@ one short sentence, and the full explanations are kept here, word for word as th
 - Tooltip now: Markers: shows or hides your markers.
 - In full (the tooltip until 4.1.0): Show or hide your own markers (the flags on the top line). Right-click that line to add one.
 
+### Session export
+- In the button: **Session**
+- Tooltip now: Session export: the music of every take here, through a mixer, as files for someone to audition.
+- In full (new in 4.2.0): Opens the Exports window on its Full Session Export page for this take window, and switches the music finder on for the window: fermata looks at each take between takes (never while recording) and finds where its music starts and ends - by pitched sound and breaths, not by loudness - and the take window greys the rest of each take. Drag an edge of the music to put it right, or right-click a take > Music. The export writes every take that has music (DUDs too), from a few seconds before its music to a few seconds after, through the mixer chosen, all with one gain so the loudest peak of them all is at the level asked for, into the project's Complete Session Takes folder.
+
 ## Edit window
 
 ### Play / Stop [Space]

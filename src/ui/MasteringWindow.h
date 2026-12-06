@@ -1,6 +1,7 @@
 #pragma once
 #include "AppContext.h"
 #include "MasterBusy.h"
+#include "SessionExportPanel.h"
 #include <map>
 #include <set>
 #include "../core/MasterExport.h"
@@ -123,6 +124,8 @@ private:
     AppContext& app;
     int view = 0;
     juce::TextButton vmTab { "Virtual Master" }, ddpTab { "DDP" }, formTab { "Listening copy" }, atmosTab { "Atmos" };
+    juce::TextButton sessionTab { "Full Session Export" };     // 4.2.0: view 4 - every take of a take window, for someone to audition (SessionExportPanel.h)
+    std::unique_ptr<SessionExportPanel> sessionPanel;          // (it covers everything under the tabs while its page is shown; the view is not saved as the window's)
     juce::Label renderCaption, tailCaption, renderNote;
     juce::ComboBox mixerBox, sourceBox, tailBox;
     juce::ToggleButton prepareToggle { "Give plug-ins time to prepare" };      // 3.83.0: MasteringDef::prepareOn / prepareSeconds

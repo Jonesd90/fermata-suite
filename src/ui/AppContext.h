@@ -12,6 +12,7 @@
 #include "../core/SaveWriter.h"
 #include "StallWatch.h"
 #include "TakeMatchService.h"
+#include "MusicFindService.h"
 #include "ClosingLog.h"
 #include "DeviceGuard.h"
 #include "OnceSavedBin.h"
@@ -121,6 +122,17 @@ struct AppContext : private juce::Timer, private juce::ChangeListener
     closing::Mark closedTakeMatch { "take matching stopped" };
     /** The fingerprints of the takes and their alignments, for "the same place in another take" (3.4.0): made in the background, kept in the project's Analysis folder. */
     TakeMatchService takeMatch { project, engine };
+    // 4.2.0: where the music is in each take (MusicFindService.h): looked for between takes, for the take windows it is switched on for
+    MusicFindService musicFind { project, engine };
+    int musicGen = 0;                                   // goes up when a take's music has been found: the take windows draw again
+    /** Switches the music finder on or off for a take window (on: its takes are looked at between takes, and the rest of each is greyed). */
+    void setFindMusic (const juce::Uuid& takeWindowId, bool on);
+    /** A take's music set by hand (the take's menu): what 0 = find it again, 1 = the whole take, 2 = none in it. */
+    void setTakeMusic (const juce::Uuid& takeWindowId, const juce::Uuid& takeId, int what);
+    /** Opens the Exports window on its Full Session Export page, for this take window. Set by the application. */
+    std::function<void (const juce::Uuid& takeWindowId)> showSessionExport;
+    juce::Uuid sessionExportWindow = juce::Uuid::null();   // the take window the Full Session Export page was last asked for (null: none asked)
+    bool sessionExportWanted = false;                      // the Exports window is to show that page (it looks at this on its timer)
     closing::Mark closedRest { "the rest of the program's helpers freed" };
     juce::ApplicationProperties props;
 

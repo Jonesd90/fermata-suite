@@ -15,6 +15,7 @@ namespace td
 {
 AppContext::AppContext()
 {
+    musicFind.onFound = [this] { ++musicGen; };                                              // (4.2.0: a take's music was found: the take windows draw again)
     waveColors.folder = [this] { return project.projectFolder().getChildFile ("Waveforms"); };
     waveColors.onReady = [this] { if (waveColour) project.sendChangeMessage(); };          // a file's colours are ready: draw them
     // 3.58.0: several files at once (a take window of an orchestral session asks for hundreds), leaving two cores free; none while recording
@@ -1455,6 +1456,7 @@ void AppContext::afterProjectReplaced()
 {
     ++saveGeneration;                                  // (what a save handed over before this did is not this project's)
     takeMatch.projectReplaced();                       // (the takes' fingerprints were the old project's; the new one's are found by its sweep)
+    musicFind.projectReplaced();                       // (4.2.0)
     waveColors.clear();                                // (3.18.2: and so were the waveform colours - they were kept for the whole run)
     tuningStore.setFolder (project.projectFile == juce::File() ? juce::File() : project.projectFolder().getChildFile ("Analysis"));     // 3.63.0
     {
@@ -2170,6 +2172,7 @@ void AppContext::setRecMode (bool on)
     if (! on && engine.isRecording()) { setNotice ("A take is recording: stop it first, then switch Rec off."); return; }
     recModeOn = on;
     takeMatch.setRecHeld (on);                                                 // (the only work Fermata does on its own: held while Rec is on)
+    musicFind.setRecHeld (on);                                                 // (4.2.0: and the music finder)
     juce::Logger::writeToLog (on ? "Rec mode ON: recording / tracking - the take matching is held and heavy work asks first"
                                  : "Rec mode off: editing - the take matching carries on where it was");
     project.sendChangeMessage();
@@ -2191,6 +2194,30 @@ bool AppContext::recModeHolds (const juce::String& what, std::function<void()> s
                                       if (startAgain) startAgain();
                                   });
     return true;
+}
+
+void AppContext::setFindMusic (const juce::Uuid& takeWindowId, bool on)
+{
+    auto* w = project.findTakeWindow (takeWindowId);
+    if (w == nullptr || w->findMusic == on) return;
+    w->findMusic = on;
+    juce::Logger::writeToLog ("Music finder switched " + juce::String (on ? "on" : "off") + " for the take window \"" + w->name + "\" (" + juce::String ((int) w->groups.size()) + " takes)");
+    project.markDirty();
+    ++musicGen;
+    if (on) musicFind.sweepNow();
+}
+
+void AppContext::setTakeMusic (const juce::Uuid& takeWindowId, const juce::Uuid& takeId, int what)
+{
+    auto* w = project.findTakeWindow (takeWindowId);
+    auto* g = w != nullptr ? w->findGroup (takeId) : nullptr;
+    if (g == nullptr) return;
+    if (what == 1)      { g->musicState = 1; g->musicIn = 0; g->musicOut = g->lengthSamples; g->musicByHand = true; }
+    else if (what == 2) { g->musicState = 2; g->musicIn = g->musicOut = 0; g->musicByHand = true; }
+    else                { g->musicState = 0; g->musicIn = g->musicOut = 0; g->musicByHand = false; musicFind.lookAgain (takeId); }
+    project.markDirty();
+    ++musicGen;
+    if (what == 0) { if (! w->findMusic) setFindMusic (takeWindowId, true); else musicFind.sweepNow(); }
 }
 
 void AppContext::setTakeMatching (const juce::Uuid& takeWindowId, bool on)
@@ -3058,6 +3085,7 @@ void AppContext::shutdown()
     plugins.closeAllEditors();
     closing::step ("plug-in windows closed");
     takeMatch.stop();                                  // 3.17.0: the background take analysis stops first (it was what kept a closed Fermata running)
+    musicFind.stop();                                  // (4.2.0: and the music finder)
     closing::step ("take matching stopped");
     closingProgram = true;
     if (! skipFinalSave) { juce::String err; saveNow (false, &err); }     // (a failure is in the log; no message box can be shown while the program closes - Save and quit asks before it gets here)

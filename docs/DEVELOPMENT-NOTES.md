@@ -2620,6 +2620,45 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.2.0 - the Complete Session Takes export, the music finder, the take window's head (6 December 2026)
+
+What the user sees: CHANGELOG.md. How it is made:
+- **The finder** (`src/core/MusicFind.h`, shared core, header only; the long comment at its top is the description). `Analyser` takes a track at
+  16 kHz in pieces (a 1024-point Hann FFT every 512 samples; the first 384 lines kept as 0.5 dB steps, 384 bytes a look, with a count for each
+  line of how often it was at each level) and `finish()` gives `Looks`: for every look, how many partials and steady partials sound, and how far
+  the 2 - 6 kHz band and the whole are over the track's own usual level (the 20th percentile). A peak: a local top, 11 dB over the median of
+  the 25 lines around it AND 6 dB over that line's 15th percentile over the take (which is what keeps a hum out). Peaks are followed look to
+  look within 5 % (0.7 to 5 lines); a partial is a track of 4 looks or more (seen in 3 of 4), a steady one 9 looks or more within 180 cents.
+  `merge` puts tracks' looks together (the most any shows); `decide` makes the stretches (6 of 17 looks pitched; joined when under 1.5 s apart;
+  10 pitched looks at least), calls one "like talking" when under a quarter of its pitched looks have a steady partial (and it is under 30 s),
+  takes the first and last that are not - or all of them when none is and there are 3 s of pitch or more - then goes back over a breath and on
+  through the reverb. `analyseFiles` reads the files (SincResampler to 16 kHz, 8 zero crossings) and gives samples of the take.
+  Why the numbers: for noise alone the chance of a line 11 dB over its neighbours' median is about 1 in 1000, and of four in a row at one
+  pitch next to nothing; the per-line floor is deliberately only a hum-stopper (a threshold over the take's own noise level would fail in a
+  take that is music from end to end). Not yet run on a real recording: the thresholds are from the made-up tests in `tests/musicfind_test.cpp`.
+- **The service** (`src/ui/MusicFindService.h`): modelled on TakeMatchService - a low-priority thread, a 2 s sweep on the message thread that
+  queues every take with `musicState == 0` in a window with `findMusic`, held while recording or Rec mode (work under way is dropped and
+  queued again), results applied on the message thread only if the take is still as it was. No cache file: the result is in the take
+  (`TakeGroup::musicState` 0 / 1 / 2, `musicIn`, `musicOut`, `musicByHand`), saved in the take window's file as `music` - one of the take's
+  "machine keys" (saved, never an undo step, like the recorder's fields). `AppContext::musicGen` goes up when anything changes; the take
+  windows repaint on their timer when it has.
+- **The take window**: the veil and the two edge lines are drawn at the end of each take's drawing; `musicEdgeAt` (5 px, over the tracks only,
+  after the marks' own hit test) starts a drag that writes `musicIn` / `musicOut` and sets `musicByHand`. The take's right-click menu has the
+  Music submenu (`AppContext::setTakeMusic`). `sessionButton` (Icon::Session) calls `setFindMusic` and `showSessionExport`.
+- **The export** (`src/core/SessionTakes.h`: `clean`, `fileName`, `folderFor`, `plan`; `src/ui/SessionExportPanel.h`: the page). The page is a
+  child of the Exports window laid over everything under its tabs (view 4, not saved as the window's view). The finder is switched on for the
+  page's take window by `showFor` (the Session button), by choosing a window in its box, and by `pageShown` (the tab) - not by the page being
+  made, which happens whenever the Exports window opens. Hidden, the page's timer does nothing; shown, it asks the disc for the folder every
+  2 s at most. The window's own "Render from" row is hidden on this page (it has its own mixer and output). Export: one `BounceJob` with an
+  item for each take (`segmentsForTake`, from `plan().from` to `.to`), `floatFiles` on, into `<folder>/_rendering`; its `peakDb` is the loudest
+  sample of all the files; then `Finisher` (a thread) gives every file the one gain and writes it as 24 bits with `DitherOut` under its name,
+  checks its length, and deletes the float file. Stopped or failed: every file of the set is deleted (all or nothing).
+- **The head**: `headbuttons::compact (items, level)` has levels 3 and 4, `choose` tries five ways, and `grid::flow` has `laterLinesExtra`
+  (the take window passes `grid::cornerReserve`). `Choice::lines` says how many lines the way chosen needs: when that is over two with the
+  names in the buttons, both windows build their items again at 34 x 26 (`itemsFor`) and use that if it needs fewer lines - `IconButton` draws
+  no name in a button under 30 high, so nothing else has to be told. `RecordLamps::setPairWidth`. The marks label sits at `buttonsBottom + 2` when the buttons
+  reach below the lamps' line; the zoom keys are placed with it (`zoomKeysInFlow` says when the window is narrow and they are in the flow).
+
 ## 4.1.0 - ten things from 6 December 2026
 
 What the user sees: CHANGELOG.md. How each is made:

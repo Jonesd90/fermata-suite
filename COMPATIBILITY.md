@@ -150,6 +150,11 @@ copies it like everything else, which is fine.
   `insertIndex`, as before): fermata:Live keeps it. An older fermata ignores `insertSample` and looks for bounces in `Bounced Media` (it makes
   that folder again, empty, beside the renamed one: harmless).
 
+- **Where the music is** (fermata 4.2.0, fermata:Live 0.10.32, still contract 3): a take in a take window's file may have `music`
+  (`{ "state": 1 or 2, "in": samples, "out": samples, "hand": true }` - 1: the music is [in, out) of the take, 2: none in it; absent: not looked
+  at yet) and the window `findMusic`. Both optional; fermata:Live keeps them; an older fermata ignores them (and drops them when it saves that
+  window - the finder then looks again). A project may have a folder `Complete Session Takes` of exported files: nothing reads it.
+
 ## Still to decide
 
 - **A project open in two programs at once.** Nothing stops fermata and fermata:Live from opening the same project together today, and their saves

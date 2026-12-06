@@ -68,6 +68,11 @@ $CXX "$OUT/takelist_test.o.x" "$OUT/juce_core.o" "$OUT/ct.o" -o "$OUT/takelist_t
 $CXX -c "$HERE/tests/tempo_map_test.cpp" -o "$OUT/tempo_map_test.o.x"
 $CXX "$OUT/tempo_map_test.o.x" "$OUT/juce_core.o" "$OUT/juce_audio_basics.o" "$OUT/ct.o" -o "$OUT/tempo_map_test" -lpthread -ldl -lrt
 "$OUT/tempo_map_test"
+# fermata 4.2.0: where the music is in a take (src/core/MusicFind.h) - made-up sound: a chord under the room's noise, a hum, coughs, talking, a breath,
+# a vibrato, reverb, two tracks, and through WAV files
+$CXX -c "$HERE/tests/musicfind_test.cpp" -o "$OUT/musicfind_test.o.x"
+$CXX "$OUT/musicfind_test.o.x" "$OUT"/juce_*.o "$OUT/ct.o" -o "$OUT/musicfind_test" -lpthread -ldl -lrt
+"$OUT/musicfind_test"
 # fermata 3.74.0: the Spectrogram Editing window's figures (src/core/WaveStats.h: true peak, RMS, clipped samples, loudness, loudness range) - plain C++, no JUCE
 g++ -std=c++17 -O2 "$HERE/tests/wavestats_test.cpp" -o "$OUT/wavestats_test"
 "$OUT/wavestats_test"

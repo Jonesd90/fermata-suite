@@ -6,6 +6,84 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.2.0
+Built 6 December 2026 (the conversation for both programs), with Claude Fable. The Complete Session Takes export and the music finder behind
+it, and the take window's head put back on two lines.
+
+### Complete Session Takes
+Asked for on 6 December 2026: "sometimes a person will ask me for a copy of ALL the takes we made from a session so they can audition them
+themselves. It would be nice to think that perhaps fermata can do like an analysis of each audio take, find the first musical entrance and
+where the last musical sound finishes and create a copy of that take, through the mixer, from those two points."
+- **fermata finds where the music is in each take.** Not by loudness ("some classical music can be really quiet ... it needs to look for
+  harmonic content or breaths"): it looks for PITCHED sound.
+  - A note stands out as a narrow peak 11 dB or more above the noise around it at its own pitch, at that moment - a pianissimo note in a
+    quiet room stands out as far as a forte one in a loud room. In the tests a chord is found exactly when each of its notes is 4 dB quieter
+    than the room's noise as a whole; 8 dB quieter, part of it; 12 dB quieter, not.
+  - A hum, a lamp's whine or a fan's tone that is there all the time is not music. Coughs, creaks, clicks and page turns are not music.
+  - **Talking** before the first music and after the last is left out, as well as fermata can tell: talking's pitch slides and its vowels
+    are short, music holds its notes. Talking BETWEEN pieces of music in a take is inside the music and stays. It will not always be right.
+  - A **breath** - up to a second of airy noise ending within 0.4 s of the first note - is taken in. The end goes on through the reverb.
+  - A false start, or several goes in one take: the music runs from the first musical sound to the last.
+  - Every track of the take is looked at (not the LTC track): a spot microphone hears a soft entry the main pair may not.
+  - Taken as music, so drag past it: a tuning note. Not found: music that is all unpitched percussion (say so from the take's menu).
+- **Between takes, never while recording** (nor while Rec is on), in the background, for the take windows it is switched on for. What it
+  finds is saved with each take, so nothing is looked at twice.
+- **In the take window** the part of each take before its music and after it is **greyed, subtly**. **Drag either edge of the music** (a
+  white line with a small corner at its top) to put it right; fermata then leaves that take alone. A take with no music is greyed all over
+  and says "no music".
+  - Right-click a take > **Music**: "The whole take is music", "No music in this take", "Find it again", and the switch that shows or hides
+    the grey for the window.
+- **A "Session" button** in the take window opens the Exports window on its new page for that take window (and switches the finder on).
+  The finder is also switched on for a take window by choosing it on that page, or by coming to the page; merely opening the Exports window
+  starts nothing. The tick box on the page ("Find the music in this take window's takes ...") switches it off again.
+- **Exports > Full Session Export.** Choose the take window; the mixer (any mixer: it starts on the mixer of the edit that take window sends
+  to) and its output; the **loudest peak** in dBFS (-1.0 to begin with; a plain sample peak); the **extra time before and after** the music
+  (5 seconds each to begin with). The page lists every file it will write with its length and where its music is, and says how many takes
+  have none. Export waits until every take has been looked at.
+  - Every take with music is written - **DUDs too**. Takes with no music are left out.
+  - **One gain for all of them**: every take is played through the mixer, the loudest sample of them all is found, and every take is turned
+    up or down by the same amount so that sample is at the level asked for. The gain is after the mixer.
+  - 24-bit WAV, at the takes' sample rate (takes at another rate than the first are left out, and said).
+  - The output is one of the project's Ext buses (the mixer's Main one to begin with). "Give plug-ins time to prepare", beside the tabs,
+    counts here as for every render.
+  - All or nothing: stopped part-way (Cancel, or the Exports window closed), or a file that could not be written, and no file of the set
+    is left.
+- **Where they go**: `<project>/Complete Session Takes/<take window's name>/`. If that folder already holds files, the new set goes into
+  `<name> - 2`, then `<name> - 3`: nothing is replaced.
+- **Their names**: `Take 105 - Bars 15-45 - DUD - Movement 1 - Concert.WAV` - the take's number (three digits; four for every take once
+  any take in the project has four), its bars if entered ("Bar 15" for one bar), DUD if it is one, the take window's name, the project's
+  name. A part that is missing goes with its hyphen. Characters Windows does not allow in a name become underscores.
+- **Shared:** a take gained `music` (where its music is) and a take window `findMusic`, in the take window's file; `src/core/MusicFind.h` and
+  `src/core/SessionTakes.h` are new shared-core headers.
+
+### The take window's head
+Asked for on 6 December 2026, with a picture of 4.1.0: "The 'Matching - READY' lamp/button should be the same width as the Next Take box. The
+double box Main Idle - 2nd Off should (combined) be the same width as the Rec box. The Align, sheet and tempo map buttons have spilled onto a
+third line. I REALLY want to avoid that. Can we make space for them so we are just on two lines and can make that section a bit smaller in
+the vertical plane".
+- **MATCHING is as wide as Next Take, and MAIN | 2ND together as wide as REC**, each under its box; DEVICE follows.
+- **Two lines of buttons.** The named buttons are 32 high (38), and two more ways of squeezing were added to the three there were (the
+  buttons down to 36 wide, the gaps to 2). The second line is 58 pixels longer than the first: the zoom keys (- and +) that stood at its end
+  are now at the right-hand end of the marks' line.
+- **The head is a line shorter**: the marks / playhead text is beside the lamps again (4.1.0 had given it a line of its own), just under
+  the buttons' second line.
+- The edit window's named buttons are 32 high too, with the same extra squeezing.
+- **A window too narrow for two lines of named buttons loses the names, not the two lines**: when none of the five ways puts the named
+  buttons on two lines, the window tries them without their names (as with Project > Names on buttons off), and uses that if it needs
+  fewer lines. Drawn here: the edit window 1264 wide is on two lines that way (three with names). The take window has two lines with names
+  from about 1420 wide; at 1264 it needs three lines with or without names (the name box, Next Take, REC and the two readouts leave under
+  530 pixels a line), so it keeps the names there.
+
+### Checked here
+- A new test of the music finder on made-up sound (25 checks): a chord under the room's noise, the room alone, a hum, coughs and clicks,
+  talking before, after and between, talking alone, a breath, a wide vibrato, music from end to end, reverb, digital silence, two tracks, and
+  through WAV files. The core tests have new checks for the names, the folders, the plan of what is written, and the saved music.
+- The program was built for Linux and its take and edit windows drawn off the screen at 1536, 1440 and 1280 pixels wide: two lines of
+  buttons at each, the lamps at their new widths.
+- **Not tried here: any real recording.** The finder has only heard made-up sound - where it puts the start and end of real takes, and how
+  well it tells talking from music, is to be seen. Nothing was heard, and nothing tried with a mouse (dragging an edge, the export itself
+  from the page).
+
 ## 4.1.0
 Built 6 December 2026 (the conversation for both programs), with Claude Fable (the driver lines' first part with Claude Opus). Ten things asked for
 on 6 December 2026, most of them with a picture, in one build.

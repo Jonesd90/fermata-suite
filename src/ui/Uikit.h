@@ -207,20 +207,22 @@ struct FlowItem
     line and a narrow one spills over onto two or three). Returns the height used. With place = false nothing is moved (it only measures).
     keepGroups: a group (the items up to one with a wide gap after it) that would be split at the end of a line starts on the next line instead,
     when it fits on a line of its own (so the transport buttons stay together). */
-inline int flow (juce::Rectangle<int> area, const std::vector<FlowItem>& items, bool place = true, int* linesUsed = nullptr, bool keepGroups = false)
+inline int flow (juce::Rectangle<int> area, const std::vector<FlowItem>& items, bool place = true, int* linesUsed = nullptr, bool keepGroups = false, int laterLinesExtra = 0)
 {
+    // (4.2.0: laterLinesExtra - every line after the first is this much wider: the first keeps clear of the pin and sun / moon buttons in the corner)
     std::vector<std::vector<const FlowItem*>> lines (1);
     int x = 0;
     for (size_t i = 0; i < items.size(); ++i)
     {
         const auto& it = items[i];
+        const int room = area.getWidth() + (lines.size() > 1 ? laterLinesExtra : 0), nextRoom = area.getWidth() + laterLinesExtra;
         if (keepGroups && x > 0 && (i == 0 || items[i - 1].gapAfter >= 10))       // a group starts here: how wide is it?
         {
             int gw = 0;
             for (size_t j = i; j < items.size(); ++j) { gw += items[j].w; if (items[j].gapAfter >= 10) break; gw += items[j].gapAfter; }
-            if (x + gw > area.getWidth() && gw <= area.getWidth()) { lines.emplace_back(); x = 0; }
+            if (x + gw > room && gw <= nextRoom) { lines.emplace_back(); x = 0; }
         }
-        if (x > 0 && x + it.w > area.getWidth()) { lines.emplace_back(); x = 0; }
+        if (x > 0 && x + it.w > (lines.size() > 1 ? area.getWidth() + laterLinesExtra : area.getWidth())) { lines.emplace_back(); x = 0; }
         lines.back().push_back (&it);
         x += it.w + it.gapAfter;
     }
@@ -1441,7 +1443,8 @@ public:
 enum class Icon { Start, Rewind, Play, Stop, Forward, End, Record, Trim, Bounce, Pitch, Repair, Reharm, Tracks, Feedback, Mixer, Earlier, Later, Delete, Undo, Automation,
                   ExportProc, ImportMulti, Markers, FeedbackMarkers, SlipLeft, SlipRight, Shuffle, InsertFlag, NextAtEnd,
                   Overdub, Mark1, Mark2, ToEdit, ToPlayhead, Flag, EditWin, ArmAll, ArmNone, ImportTakes, Search, Denoise, Align, TakeSheet, RoomTone, NoiseMode, ReTimEr, VideoExport, AafExport, Guide,
-                  Snip, Glue };            // (3.35.0: the edit window's Snip - scissors - and Glue - a glue pot; added at the end, so the others keep their numbers)
+                  Snip, Glue,              // (3.35.0: the edit window's Snip - scissors - and Glue - a glue pot; added at the end, so the others keep their numbers)
+                  Session };               // (4.2.0: the take window's Session export - a stack of takes with a note on the top one)
 
 inline void drawIcon (juce::Graphics& g, Icon ic, juce::Rectangle<float> area, juce::Colour ink = theme::text)
 {
@@ -1720,6 +1723,16 @@ inline void drawIcon (juce::Graphics& g, Icon ic, juce::Rectangle<float> area, j
             g.setColour (Rd); g.fillEllipse (11.0f, 9.6f, 2.0f, 2.0f);           // the pivot
             break;
         }
+        case Icon::Session:
+        {
+            // every take of the session, to send: three cards one behind the other, a quaver on the front one
+            rect (8.0f, 3.0f, 13.0f, 12.0f, 1.6f, Colour (0xff6b7480));
+            rect (5.5f, 5.5f, 13.0f, 12.0f, 1.6f, Colour (0xff9aa3ad));
+            { P c; c.addRoundedRectangle (3.0f, 8.0f, 13.0f, 13.0f, 1.6f); fill (c, Colour (0xfff4f1ea)); g.setColour (W); g.strokePath (c, juce::PathStrokeType (1.1f)); }
+            g.setColour (Bl.darker (0.35f)); g.fillEllipse (6.2f, 15.6f, 4.0f, 3.2f);
+            seg (9.9f, 17.0f, 9.9f, 10.6f, 1.2f, Bl.darker (0.35f)); seg (9.9f, 10.6f, 13.0f, 12.0f, 1.4f, Bl.darker (0.35f));
+            break;
+        }
         case Icon::Glue:
         {
             // a pot of superglue, tilted so its nozzle points to the top left (it is also the mouse pointer in glue mode): F3, glue a snip back together
@@ -1878,14 +1891,14 @@ public:
             g.drawText (txt, top.withTrimmedTop (3), juce::Justification::centred, false);
             picture = b.withTrimmedTop ((float) top.getHeight()).reduced (3.0f, 3.0f);
         }
-        else if (showNames() && caption.isNotEmpty() && getHeight() >= 34)       // 4.1.0: the picture a little smaller, its name under it
+        else if (showNames() && caption.isNotEmpty() && getHeight() >= 30)       // 4.1.0: the picture a little smaller, its name under it (4.2.0: 32 high, was 38)
         {
-            auto all = getLocalBounds().reduced (2, 1);
-            auto words = all.removeFromBottom (12);
-            picture = all.toFloat().reduced (3.0f, 1.0f).withTrimmedTop (1.0f);
+            auto all = getLocalBounds().reduced (1, 1);
+            auto words = all.removeFromBottom (11);
+            picture = all.toFloat().reduced (3.0f, 0.0f).withTrimmedTop (1.0f);
             g.setColour (theme::inkOn (base));
-            g.setFont (juce::FontOptions (9.5f, juce::Font::bold));
-            g.drawFittedText (ic == Icon::Stop ? juce::String ("Stop") : caption, words.withTrimmedBottom (1), juce::Justification::centred, 1, 0.7f);
+            g.setFont (juce::FontOptions (9.0f, juce::Font::bold));
+            g.drawFittedText (ic == Icon::Stop ? juce::String ("Stop") : caption, words.withTrimmedBottom (1), juce::Justification::centred, 1, 0.65f);
         }
         drawIcon (g, ic, picture, theme::inkOn (base));          // dark pictures on the light keys, light ones on a lit key
         if (dim) g.endTransparencyLayer();

@@ -781,6 +781,33 @@ public:
                     useFlags.push_back ({ x0 + (int) ((double) rg.srcIn / rg.sampleRate * pixelsPerSecond), y0, y1, true, usedEdit->editNumberAt ((int) ri), usedEdit->isSnipJoin ((int) ri) });     // the same numbers as the edit window shows
                     useFlags.push_back ({ x0 + (int) ((double) rg.srcOut / rg.sampleRate * pixelsPerSecond), y0, y1, false, usedEdit->editNumberAt ((int) ri + 1), usedEdit->isSnipJoin ((int) ri + 1) });
                 }
+            // 4.2.0 (asked for on 6 December 2026: "a sort of overlay, that shows where the audio content of each take begins and stops ... a subtle
+            // greying out of the area before the music starts and after the music stops of each take. The user will be able to click and drag the area
+            // in the case that fermata got it wrong"): while the music finder is on for this window, the part of each take that is not music is veiled
+            // in grey; the two edges of the music have a line that can be dragged. A take with no music is veiled all over and says so.
+            if (w->findMusic && ! live && ! finishing && grp.musicState != 0 && grp.sampleRate > 0.0 && y1 > y0)
+            {
+                const auto veil = juce::Colour (0xff8a9099).withAlpha (0.42f);
+                if (grp.hasMusic())
+                {
+                    const int xa = x0 + (int) ((double) grp.musicIn / grp.sampleRate * pixelsPerSecond), xb = x0 + (int) ((double) grp.musicOut / grp.sampleRate * pixelsPerSecond);
+                    g.setColour (veil);
+                    if (xa > x0) g.fillRect (x0, y0, xa - x0, y1 - y0);
+                    if (x0 + wpx > xb) g.fillRect (xb, y0, x0 + wpx - xb, y1 - y0);
+                    const bool held = musicDrag != 0 && musicDragTake == grp.id;
+                    g.setColour (juce::Colours::white.withAlpha (held ? 0.95f : grp.musicByHand ? 0.75f : 0.5f));
+                    g.fillRect (xa, y0, 1, y1 - y0); g.fillRect (xb - 1, y0, 1, y1 - y0);
+                    juce::Path in, out;                                               // (small corners at the top, pointing into the music: where to take hold)
+                    in.addTriangle ((float) xa, (float) y0, (float) xa + 7.0f, (float) y0, (float) xa, (float) y0 + 7.0f);
+                    out.addTriangle ((float) xb, (float) y0, (float) xb - 7.0f, (float) y0, (float) xb, (float) y0 + 7.0f);
+                    g.fillPath (in); g.fillPath (out);
+                }
+                else
+                {
+                    g.setColour (veil); g.fillRect (x0, y0, wpx, y1 - y0);
+                    if (wpx > 60) { g.setColour (juce::Colours::white.withAlpha (0.8f)); g.setFont (juce::FontOptions (11.5f, juce::Font::bold)); g.drawText ("no music", x0 + 4, y0 + 2, wpx - 8, 16, juce::Justification::centredLeft, true); }
+                }
+            }
             // playhead
             if (shownPhX != kNoLine && playhead >= 0 && app.playInfo.kind != AppContext::PlayInfo::Kind::Edit && ! app.playInfo.windowTimeline && app.playInfo.windowId == windowId && app.playInfo.id == grp.id)
                 theme::paintPlayhead (g, shownPhX, rulerH, y1 - rulerH);    // (where movePlayhead last put it)
@@ -957,6 +984,7 @@ public:
         if (w->showMarkers && markH > 0 && markers.mouseDown (e)) return;                    // the marker strip along the top: right-click for Add Marker / Clear All; drag a marker
         flagDrag = 0;
         if (! e.mods.isPopupMenu() && (flagDrag = editFlagAt (*w, e.getPosition(), ! e.mods.isAnyModifierKeyDown())) != 0) return;       // grab mark 1 / 2 (its flag, or 3.25.0 its line) to move it
+        if (! e.mods.isPopupMenu() && ! e.mods.isAnyModifierKeyDown() && (musicDrag = musicEdgeAt (*w, e.getPosition(), musicDragTake)) != 0) return;      // 4.2.0: an edge of a take's music
         if (e.mods.isPopupMenu() && e.x >= kNameW)                         // right-click on a part waiting for corrected audio: re-link it
             if (auto* wg = groupAt (e.getPosition()))
                 if (wg->sampleRate > 0)
@@ -1010,6 +1038,18 @@ public:
                 if (auto* t = app.project.findTrack (tid)) clipTrack = t->name;
                 pm.addSeparator();
                 pm.addItem (6, "Use as edit window visual guide track  (" + (hasClip ? clipTrack + (marksHere ? ", marks 1 - 2" : ", the whole take") : juce::String ("right-click a track's clip")) + ")", hasClip);
+                {   // 4.2.0: where the music is (the Complete Session Takes export): say so by hand when the finder has it wrong
+                    juce::PopupMenu mm;
+                    mm.addItem (7, "The whole take is music", true, bg->musicByHand && bg->musicState == 1 && bg->musicIn == 0 && bg->musicOut == bg->lengthSamples);
+                    mm.addItem (8, "No music in this take (left out of the session export)", true, bg->musicByHand && bg->musicState == 2);
+                    mm.addItem (9, "Find it again" + juce::String (bg->musicByHand ? "  (forget what I set)" : ""));
+                    mm.addSeparator();
+                    mm.addItem (10, "Show where the music is in this window's takes (grey outside it)", true, w->findMusic);
+                    pm.addSeparator();
+                    pm.addSubMenu (bg->musicState == 0 ? juce::String ("Music: not looked at yet") : bg->hasMusic() ? "Music: " + timefmt::minSecText ((double) bg->musicIn / juce::jmax (1.0, bg->sampleRate)) + " to "
+                                                                                                                           + timefmt::minSecText ((double) bg->musicOut / juce::jmax (1.0, bg->sampleRate)) + (bg->musicByHand ? "  (set by hand)" : "")
+                                                                                                                    : juce::String (bg->musicByHand ? "Music: none  (set by hand)" : "Music: none found"), mm);
+                }
                 const auto gid = bg->id; const auto pos = e.getPosition();
                 juce::Component::SafePointer<juce::Component> self (this);
                 pm.showMenuAsync (juce::PopupMenu::Options(), [this, self, files, gid, pos, tid] (int r)
@@ -1018,6 +1058,8 @@ public:
                     if (r == 1) app.redrawWaveforms (files);
                     else if (r == 2) showBars (gid, pos);
                     else if (r >= 3 && r <= 5) markRoomTone (gid, r);
+                    else if (r >= 7 && r <= 9) { app.setTakeMusic (windowId, gid, r == 7 ? 1 : r == 8 ? 2 : 0); repaint(); }                   // 4.2.0
+                    else if (r == 10) { if (auto* tw = def()) app.setFindMusic (windowId, ! tw->findMusic); repaint(); }
                     else if (r == 6)
                     {
                         juce::Uuid eid;
@@ -1190,6 +1232,19 @@ public:
             }
             return;
         }
+        if (musicDrag != 0)                                       // 4.2.0: an edge of a take's music goes with the mouse (the finder then leaves this take alone)
+        {
+            if (auto* mg = w->findGroup (musicDragTake); mg != nullptr && mg->sampleRate > 0.0)
+            {
+                const auto least = (juce::int64) (0.05 * mg->sampleRate);
+                const auto at = juce::jlimit ((juce::int64) 0, mg->lengthSamples, (juce::int64) std::llround ((double) (e.x - xOf (mg->startSeconds)) / pixelsPerSecond * mg->sampleRate));
+                if (musicDrag == 1) mg->musicIn = juce::jmax ((juce::int64) 0, juce::jmin (at, mg->musicOut - least));
+                else                mg->musicOut = juce::jmin (mg->lengthSamples, juce::jmax (at, mg->musicIn + least));
+                mg->musicByHand = true;
+                repaint();
+            }
+            return;
+        }
         if (flagDrag != 0)
         {
             if (auto* eg = w->findGroup (w->editTake))
@@ -1240,7 +1295,8 @@ public:
     {
         auto* w = def(); bool isIn = true;
         if (std::abs (e.x - (viewport.getViewPositionX() + kNameW)) <= 4 && e.y >= rulerH) { setMouseCursor (juce::MouseCursor::LeftRightResizeCursor); return; }
-        setMouseCursor (w != nullptr && (fadeHandleAt (*w, e.getPosition(), isIn) != nullptr || editFlagAt (*w, e.getPosition(), ! e.mods.isAnyModifierKeyDown()) != 0) ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::NormalCursor);
+        juce::Uuid musicTake;
+        setMouseCursor (w != nullptr && (fadeHandleAt (*w, e.getPosition(), isIn) != nullptr || editFlagAt (*w, e.getPosition(), ! e.mods.isAnyModifierKeyDown()) != 0 || musicEdgeAt (*w, e.getPosition(), musicTake) != 0) ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::NormalCursor);
     }
 
     void mouseUpImpl (const juce::MouseEvent& e)
@@ -1289,6 +1345,7 @@ public:
                     }
                 }
         if (markActive) { markActive = false; app.project.changed(); }
+        if (musicDrag != 0) { musicDrag = 0; app.project.markDirty(); ++app.musicGen; repaint(); return; }      // (4.2.0)
         if (flagDrag != 0) { flagDrag = 0; app.project.changed(); }
         markDragTake = juce::Uuid::null();
         if (fadeDrag != 0) { fadeDrag = 0; app.project.changed(); }
@@ -2354,6 +2411,23 @@ private:
     juce::Uuid dragId = juce::Uuid::null(); bool dragging = false; double dragOriginSeconds = 0.0;
     int flagDrag = 0;                                      // 1 = dragging the Edit IN flag, 2 = the Edit OUT flag
     /** 1 / 2: p is on the Mark 1 / Mark 2 flag at the top of the marked take - or (3.25.0, 'lines') within 5 px of its line further down, over the tracks. */
+    /** 4.2.0: is the mouse on an edge of a take's music (1 its start, 2 its end; 0 no)? Over the take's tracks only, while the finder is on. */
+    int musicEdgeAt (TakeWindowDef& w, juce::Point<int> p, juce::Uuid& takeId) const
+    {
+        if (! w.findMusic || p.y < rulerH + laneH || p.x <= viewport.getViewPositionX() + kNameW + 4) return 0;
+        int best = 0, bestD = 5;
+        for (auto& g : w.groups)
+        {
+            if (! g.hasMusic() || g.sampleRate <= 0.0) continue;
+            const int gx = xOf (g.startSeconds);
+            const int xa = gx + (int) ((double) g.musicIn / g.sampleRate * pixelsPerSecond), xb = gx + (int) ((double) g.musicOut / g.sampleRate * pixelsPerSecond);
+            if (p.x < xa - 5 || p.x > xb + 5) continue;
+            if (std::abs (p.x - xa) < bestD) { bestD = std::abs (p.x - xa); best = 1; takeId = g.id; }
+            if (std::abs (p.x - xb) < bestD) { bestD = std::abs (p.x - xb); best = 2; takeId = g.id; }
+        }
+        return best;
+    }
+    int musicDrag = 0; juce::Uuid musicDragTake;         // (an edge being dragged: 1 the start, 2 the end)
     int editFlagAt (TakeWindowDef& w, juce::Point<int> p, bool lines = false) const
     {
         if (p.y < rulerH) return 0;
@@ -2567,6 +2641,10 @@ TakeWindowComponent::TakeWindowComponent (AppContext& a, const juce::Uuid& wid) 
     alignButton.onClick = [this] { if (app.showAlign) app.showAlign (false, windowId); };
     takeSheetButton.setTooltip ("Take sheet: every take of this window with its time, length, bars, markers and duds, as a PDF to print or send (and a CSV for a spreadsheet)");
     takeSheetButton.onClick = [this] { exportTakeSheet (app, windowId); };
+    // 4.2.0: the Complete Session Takes export (the Exports window's Full Session Export page), for this take window. It switches the music finder
+    // on for the window: the part of each take that is not music is greyed, and the edges of the music can be dragged.
+    sessionButton.onClick = [this] { app.setFindMusic (windowId, true); if (app.showSessionExport) app.showSessionExport (windowId); };
+    sessionButton.setWantsKeyboardFocus (false); addAndMakeVisible (sessionButton);
     // 4.0.0: the tempo map - a click that follows a map of tempos, built for this take window (src/ui/TempoMapWindow.h); the 0 key starts and stops it
     tempoMapButton.setTooltip ("Tempo map: build a click that follows the piece's tempos and time signatures (with tempo changes and a count-in) for this take window. "
                                "The 0 key starts and stops it, recording or not; it is never recorded. Lit while it plays.");
@@ -2586,13 +2664,13 @@ TakeWindowComponent::TakeWindowComponent (AppContext& a, const juce::Uuid& wid) 
     overdubBox.setIcon (Icon::Overdub, "Overdub"); markersToggle.setIcon (Icon::Flag, "Markers");
     armAllButton.setIcon (Icon::ArmAll, "Arm all"); armNoneButton.setIcon (Icon::ArmNone, "Arm none");
     importButton.setIcon (Icon::ImportTakes, "Import takes"); exportProcButton.setIcon (Icon::ImportMulti, "Export for Processing"); barSearchButton.setIcon (Icon::Search, "Search for bar");
-    alignButton.setIcon (Icon::Align, "Align spot mics"); takeSheetButton.setIcon (Icon::TakeSheet, "Take sheet");
+    alignButton.setIcon (Icon::Align, "Align spot mics"); takeSheetButton.setIcon (Icon::TakeSheet, "Take sheet"); sessionButton.setIcon (Icon::Session, "Session export");
     for (auto* t : { &overdubBox, &markersToggle }) { t->setClickingTogglesState (true); t->setColour (juce::TextButton::buttonOnColourId, theme::accent); }
     for (auto* c : std::initializer_list<juce::Component*> { &recordButton, &zoomInButton, &zoomOutButton, &playButton,
-                                                              &editInButton, &editOutButton, &toEditButton, &toEditAtButton, &editWindowButton, &bounceButton, &importButton, &pitchButton, &repairButton, &exportProcButton, &undoFixButton, &barSearchButton, &alignButton, &takeSheetButton, &lengthClock, &statusLabel, &markLabel })
+                                                              &editInButton, &editOutButton, &toEditButton, &toEditAtButton, &editWindowButton, &bounceButton, &importButton, &pitchButton, &repairButton, &exportProcButton, &undoFixButton, &barSearchButton, &alignButton, &takeSheetButton, &sessionButton, &lengthClock, &statusLabel, &markLabel })
         addAndMakeVisible (c);
     for (auto* b : std::initializer_list<juce::Button*> { &recordButton, &zoomInButton, &zoomOutButton, &playButton,
-                                                          &editInButton, &editOutButton, &toEditButton, &toEditAtButton, &editWindowButton, &bounceButton, &importButton, &pitchButton, &repairButton, &exportProcButton, &undoFixButton, &barSearchButton, &alignButton, &takeSheetButton })
+                                                          &editInButton, &editOutButton, &toEditButton, &toEditAtButton, &editWindowButton, &bounceButton, &importButton, &pitchButton, &repairButton, &exportProcButton, &undoFixButton, &barSearchButton, &alignButton, &takeSheetButton, &sessionButton })
         b->setWantsKeyboardFocus (false);       // keep the keyboard shortcuts working after a button click
     // the take's length: a quieter box of the same kind as the time readout (fixed digit cells, 30 times a second, so it counts as smoothly);
     // grey with softer digits, always h:m:s.ms, dashes when nothing is recording here
@@ -2662,6 +2740,7 @@ TakeWindowComponent::TakeWindowComponent (AppContext& a, const juce::Uuid& wid) 
     barSearchButton.setWords ("Find bar", "Search for bar: frames every take that contains the bar you type.");
     alignButton.setWords ("Align", "Align spot mics: measures and sets each spot mic's delay against the main pair.");
     takeSheetButton.setWords ("Sheet", "Take sheet: every take of this window as a PDF and a CSV.");
+    sessionButton.setWords ("Session", "Session export: the music of every take here, through a mixer, as files for someone to audition.");
     overdubBox.setWords ("Overdub", "Overdub: pieces sent to the edit are laid over what is already there.");
     markersToggle.setWords ("Markers", "Markers: shows or hides your markers.");
     setSize (juce::jlimit (900, 1700, juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()->userArea.getWidth() - 60), 520);
@@ -2711,17 +2790,21 @@ void TakeWindowComponent::resized()
     auto r = getLocalBounds().reduced (6);
     using grid::FlowItem;
     shownNames = IconButton::showNames();                         // (4.1.0: with their names in them the picture buttons are bigger)
-    const int IW = shownNames ? 46 : 34, IH = shownNames ? 38 : 26;   // the picture buttons
+    // the picture buttons: 46 x 32 with their names in them (4.2.0: 32 high, was 38 - two lines of them reach less far down), 34 x 26 without
     const int clockW = clock.getIdealWidth (kClockH) + 4;
     // the picture buttons: to the right of the time readout, on as many lines as they need (two fit in the readout's height)
-    const std::vector<FlowItem> items
+    auto itemsFor = [&] (const int IW, const int IH)
     {
-        { &startButton, IW, IH, 2 }, { &backButton, IW, IH, 2 }, { &playButton, IW, IH, 2 }, { &fwdButton, IW, IH, 2 }, { &endTransportButton, IW, IH, 6 }, { &playheadMode, 34, grid::btnH, 2 }, { &waveColourBtn, 34, grid::btnH, 2 }, { &waveCompressBtn, 34, grid::btnH, 2 }, { &tuningBtn, 34, grid::btnH, 2 }, { &loopToggle, 34, grid::btnH, 14 },
-        { &editInButton, IW, IH, 2 }, { &editOutButton, IW, IH, 6 }, { &toEditButton, IW, IH, 2 }, { &toEditAtButton, IW, IH, 2 }, { &overdubBox, IW, IH, 6 }, { &markersToggle, IW, IH, 14 },
-        { &editWindowButton, IW, IH, 2 }, { &bounceButton, IW, IH, 6 }, { &scoreButton, 44, grid::btnH, 14 },
-        { &ltcButton, 74, grid::btnH, 14 }, { &armAllButton, IW, IH, 2 }, { &armNoneButton, IW, IH, 14 },
-        { &importButton, IW, IH, 6 }, { &pitchButton, IW, IH, 2 }, { &repairButton, IW, IH, 6 }, { &exportProcButton, IW, IH, 2 }, { &undoFixButton, IW, IH, 14 }, { &barSearchButton, IW, IH, 14 }, { &alignButton, IW, IH, 2 }, { &takeSheetButton, IW, IH, 14 }, { &tempoMapButton, 88, grid::btnH, 14 }
+        return std::vector<FlowItem>
+        {
+            { &startButton, IW, IH, 2 }, { &backButton, IW, IH, 2 }, { &playButton, IW, IH, 2 }, { &fwdButton, IW, IH, 2 }, { &endTransportButton, IW, IH, 6 }, { &playheadMode, 34, grid::btnH, 2 }, { &waveColourBtn, 34, grid::btnH, 2 }, { &waveCompressBtn, 34, grid::btnH, 2 }, { &tuningBtn, 34, grid::btnH, 2 }, { &loopToggle, 34, grid::btnH, 14 },
+            { &editInButton, IW, IH, 2 }, { &editOutButton, IW, IH, 6 }, { &toEditButton, IW, IH, 2 }, { &toEditAtButton, IW, IH, 2 }, { &overdubBox, IW, IH, 6 }, { &markersToggle, IW, IH, 14 },
+            { &editWindowButton, IW, IH, 2 }, { &bounceButton, IW, IH, 6 }, { &scoreButton, 44, grid::btnH, 14 },
+            { &ltcButton, 74, grid::btnH, 14 }, { &armAllButton, IW, IH, 2 }, { &armNoneButton, IW, IH, 14 },
+            { &importButton, IW, IH, 6 }, { &pitchButton, IW, IH, 2 }, { &repairButton, IW, IH, 6 }, { &exportProcButton, IW, IH, 2 }, { &undoFixButton, IW, IH, 14 }, { &barSearchButton, IW, IH, 14 }, { &alignButton, IW, IH, 2 }, { &takeSheetButton, IW, IH, 2 }, { &sessionButton, IW, IH, 14 }, { &tempoMapButton, 88, grid::btnH, 14 }
+        };
     };
+    auto items = itemsFor (shownNames ? 46 : 34, shownNames ? 32 : 26);
     const std::vector<FlowItem> zoomItems { { &zoomOutButton, 34 }, { &zoomInButton, 34 } };
     // the head, left to right: the window's name and where "To edit" goes (one column, a line between them), Next Take, REC, the take's length, the time readout
     const int y0 = r.getY() + 4;                                  // (the 58-high boxes sit 4 below the top, like a line of the old flowing bar)
@@ -2730,7 +2813,16 @@ void TakeWindowComponent::resized()
     // then 160 when the groups may split too
     const int tlH = 44, tlW = lengthClock.getIdealWidth (tlH);     // the take's length: smaller than the readout beside it, its bottom level with it
     auto colWAt = [] (int level) { return level == 0 ? 200 : level == 1 ? 170 : 160; };
-    const auto way = headbuttons::choose (items, [&] (int level) { return btnRight - (r.getX() + colWAt (level) + 10 + 84 + 6 + 84 + 6 + tlW + 6 + clockW + 14); });
+    // 4.2.0 ("the Align, sheet and tempo map buttons have spilled onto a third line. I REALLY want to avoid that"): the second line has the corner's
+    // room too (the zoom keys that stood at its end are at the end of the marks' line now), and there are two tighter ways (HeadButtons.h)
+    auto roomAt = [&] (int level) { return btnRight - (r.getX() + colWAt (level) + 10 + 84 + 6 + 84 + 6 + tlW + 6 + clockW + 14); };
+    auto way = headbuttons::choose (items, roomAt, grid::cornerReserve);
+    if (shownNames && way.lines > 2)                             // a window too narrow for two lines of NAMED buttons: two lines come first, the names go
+    {
+        auto plain = itemsFor (34, 26);
+        auto plainWay = headbuttons::choose (plain, roomAt, grid::cornerReserve);
+        if (plainWay.lines < way.lines) { items = std::move (plain); way = std::move (plainWay); }
+    }
     const int colW = colWAt (way.level);
     int x = r.getX();
     nameBlock.setBounds (x, getLocalBounds().getY() + 1, colW, nameBlock.idealHeight()); x += colW + 10;     // (the column starts right at the top of the window, a row above the boxes)
@@ -2742,9 +2834,9 @@ void TakeWindowComponent::resized()
     int buttonsBottom = r.getY();                                 // how far down the buttons right of the readout reach (none there: the top)
     if (btnRight - x >= 300)                                  // the buttons to the right of the readout, a group never split between two lines
     {
-        const int flowH = grid::flow (juce::Rectangle<int> (x, r.getY(), btnRight - x, headH), way.items, true, nullptr, way.keepGroups);
+        const int flowH = grid::flow (juce::Rectangle<int> (x, r.getY(), btnRight - x, headH), way.items, true, nullptr, way.keepGroups, grid::cornerReserve);
         headH = juce::jmax (headH, flowH);
-        lanefold::placeZoomKeys (r, zoomOutButton, zoomInButton, IH);         // 3.72.0: - and + on the second line, under the corner's buttons
+        zoomKeysInFlow = false;                                       // (4.2.0: placed with the marks' line, below)
         // 3.65.0: the bottom of the buttons themselves - the flow's lines are 8 taller than their buttons, so the line under them looked taken and the
         // marks' text stopped at the readout's edge, with the room to its right empty ("EDIT 002 - Cathedral 01 - W...")
         for (auto& it : way.items) if (it.c != nullptr && it.c->isVisible()) buttonsBottom = juce::jmax (buttonsBottom, it.c->getBottom());
@@ -2753,6 +2845,7 @@ void TakeWindowComponent::resized()
     {
         auto all = items; all.insert (all.end(), zoomItems.begin(), zoomItems.end());
         headH += grid::flow (juce::Rectangle<int> (r.getX(), r.getY() + headH, r.getWidth(), 0), all, true, nullptr, true);
+        zoomKeysInFlow = true;
     }
     // the marks (or the playhead) on the same line as the "To edit goes into" box, under Next Take, REC and the readouts: the row it had of its own
     // under the head is the timeline's now. A recording problem is shown in the same place while there is one.
@@ -2761,16 +2854,27 @@ void TakeWindowComponent::resized()
         const int h = sb.getHeight(), y = sb.getY();
         // 3.18.1: the lamps first, from under Next Take - MATCHING (3.18.0), then the recording monitor's MAIN / 2ND / DEVICE (3.2.0): always there, so the
         // state of the drives and the device is a glance away - and the marks to the right of them, where they have room to be written out
-        matchLamp.setBounds (takeBox.getX(), y, TakeMatchLamp::idealWidth (h), h);
-        recordLamps.setBounds (matchLamp.getRight() + 4, y, RecordLamps::idealWidth (h), h);
+        // 4.2.0 (asked for on 6 December 2026, with a picture): MATCHING is as wide as the Next Take box above it, and MAIN | 2ND together as wide as
+        // the REC box above them; DEVICE follows at its own width
+        matchLamp.setBounds (takeBox.getX(), y, takeBox.getWidth(), h);
+        recordLamps.setPairWidth (recordButton.getWidth());
+        recordLamps.setBounds (recordButton.getX(), y, recordButton.getWidth() + RecordLamps::kGap + RecordLamps::lampWidth (h), h);
         const int lx = recordLamps.getRight() + 12;
-        const int right = buttonsBottom <= y - 2 ? r.getRight() - 6 : clock.getRight();       // (to the window's edge when the buttons above leave the line free)
-        if (shownNames && buttonsBottom > y - 2)              // 4.1.0: with their names in them the buttons reach down past this line - the marks would have only the
-        {                                                     // room up to the readout's edge and be cut short ("Playhead: 00:00.000 (betwee..."): a line of their own
-            markLabel.setBounds (takeBox.getX(), r.getY() + headH + 1, juce::jmax (80, r.getRight() - 6 - takeBox.getX()), 20);
-            headH += 21;
+        // the zoom keys: at the right-hand end of this line (they stood at the end of the buttons' second line, which now has that room for buttons)
+        int right = r.getRight() - 6;
+        const bool below = buttonsBottom > y - 2;                 // the buttons reach down past the top of this line (with their names in them they do)
+        const int ly = below ? juce::jmax (y, buttonsBottom + 2) : y, lh = below ? juce::jmax (16, y + h - ly + 4) : h;
+        if (! zoomKeysInFlow)
+        {
+            const int zw = 28, zh = juce::jmin (grid::btnH, lh);
+            zoomInButton.setBounds (r.getRight() - zw, ly + (lh - zh) / 2, zw, zh);
+            zoomOutButton.setBounds (zoomInButton.getX() - 2 - zw, ly + (lh - zh) / 2, zw, zh);
+            right = zoomOutButton.getX() - 8;
         }
-        else markLabel.setBounds (lx, y, juce::jmax (80, right - lx), h);
+        // the marks' text: beside the lamps, to the window's edge - just under the buttons when they reach down past the top of this line (4.1.0 gave it
+        // a line of its own then, which made the head a line taller: "make that section a bit smaller in the vertical plane")
+        markLabel.setBounds (lx, ly, juce::jmax (80, right - lx), lh);
+        headH = juce::jmax (headH, ly + lh + 2 - r.getY());
         statusLabel.setBounds (markLabel.getBounds());
     }
     r.removeFromTop (headH + 4);
@@ -3104,6 +3208,7 @@ void TakeWindowComponent::timerCallback()
 {
     if (auto* fc = juce::Component::getCurrentlyFocusedComponent(); fc != nullptr && isParentOf (fc)) app.setTransportHandler (this, [this] { togglePlay(); });   // the Stream Deck's Play uses the window you last worked in
     if (shownNames != IconButton::showNames()) resized();        // (4.1.0: Project menu > Names on buttons was switched)
+    if (shownMusicGen != app.musicGen) { shownMusicGen = app.musicGen; if (timeline != nullptr) timeline->repaint(); }      // (4.2.0: a take's music was found, or the finder switched)
     const bool rec = app.engine.isRecording();
     if (auto* tw = dynamic_cast<juce::TopLevelWindow*> (getTopLevelComponent())) if (tw->isActiveWindow() && ! app.engine.isRecording()) app.recordTarget = windowId;
     if (const bool lit = app.tempoClickRunning (windowId); lit != tempoMapLit) { tempoMapLit = lit; tempoMapButton.setToggleState (lit, juce::dontSendNotification); }      // (4.0.0: lit while its click plays)

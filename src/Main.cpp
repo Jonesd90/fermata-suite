@@ -383,6 +383,11 @@ public:
             if (auto* t = dynamic_cast<TakeWindowComponent*> (c)) t->deskAct (what);
             else if (auto* e = dynamic_cast<EditWindowComponent*> (c)) e->deskAct (what);
         };
+        ctx->showSessionExport = [this] (const juce::Uuid& id)        // 4.2.0: the Exports window on its Full Session Export page, for this take window
+        {
+            ctx->sessionExportWindow = id; ctx->sessionExportWanted = true;
+            if (ctx->showMastering) ctx->showMastering();
+        };
         ctx->showTempoMap = [this] (const juce::Uuid& id)             // 4.0.0: a take window's tempo map (one window for each take window)
         {
             auto* tw = ctx->project.findTakeWindow (id);

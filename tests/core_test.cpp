@@ -19,6 +19,7 @@
 #include "../src/core/CrashReport.h"
 #include "../src/core/WavRepair.h"
 #include "../src/core/TakeWriter.h"
+#include "../src/core/SessionTakes.h"
 #include "../src/core/ProjectCopy.h"
 #include "../src/core/Ltc.h"
 #include "../src/core/Mtc.h"
@@ -4655,6 +4656,77 @@ int main()
         base.deleteRecursively();
         Project m; juce::String me; CHECK (m.load (moved.getChildFile ("Concert.fermata"), me));
         CHECK (m.takeWindows.back()->groups[0].files[0].file == moved.getChildFile ("Recorded Media").getChildFile (wav.getFileName()));
+    }
+    // ---- 4.2.0: where the music is in a take is saved with it (no undo step), and the Complete Session Takes export's names, folders and plan
+    {
+        std::printf ("4.2.0 the session export's names and the takes' music\n");
+        using namespace sessiontakes;
+        CHECK (fileName (105, 3, 15, 45, true, "Movement 1", "Concert") == "Take 105 - Bars 15-45 - DUD - Movement 1 - Concert.WAV");      // (the example as it was given)
+        CHECK (fileName (105, 3, 15, 45, false, "Movement 1", "Concert") == "Take 105 - Bars 15-45 - Movement 1 - Concert.WAV");
+        CHECK (fileName (7, 3, 0, 0, false, "Movement 1", "Concert") == "Take 007 - Movement 1 - Concert.WAV");                              // (no bars: they and their hyphen go)
+        CHECK (fileName (7, 3, 15, 15, true, "Movement 1", "") == "Take 007 - Bar 15 - DUD - Movement 1.WAV" && fileName (7, 3, 15, 0, false, "", "") == "Take 007 - Bar 15.WAV");
+        CHECK (fileName (7, 4, 1, 9, false, "A", "B") == "Take 0007 - Bars 1-9 - A - B.WAV" && fileName (1234, 4, 0, 0, false, "A", "B") == "Take 1234 - A - B.WAV");
+        CHECK (fileName (12, 3, 0, 0, false, "Act 1/2: \"Finale\"?", "Opera <live> | 2026*") == "Take 012 - Act 1_2_ _Finale__ - Opera _live_ _ 2026_.WAV");     // (what Windows refuses: underscores)
+        CHECK (clean ("  name. ") == "name" && clean ("a\\b") == "a_b" && clean ("...").isEmpty());
+        auto base = tmp.getChildFile ("Session takes"); base.deleteRecursively(); base.createDirectory();
+        Project p; p.projectFile = base.getChildFile ("Concert.fermata"); p.name = "Concert"; p.setInputCount (2); p.setOutputCount (2); p.tracks.clear();
+        p.addTrack ("main", TrackFormat::Mono, 0);
+        auto& w = p.addTakeWindow ("Movement 1");
+        auto take = [&] (int number, juce::int64 len, int state, juce::int64 in, juce::int64 out, bool dud, int barIn, int barOut, double rate = 48000.0)
+        {
+            TakeGroup g; g.id = juce::Uuid(); g.number = number; g.lengthSamples = len; g.sampleRate = rate; g.dud = dud; g.barIn = barIn; g.barOut = barOut;
+            g.musicState = state; g.musicIn = in; g.musicOut = out;
+            TakeFile f; f.trackId = p.tracks[0].id; f.trackName = "main"; f.file = base.getChildFile ("t" + juce::String (number) + ".wav"); f.numChannels = 1; g.files.push_back (f);
+            w.groups.push_back (g); return w.groups.back().id;
+        };
+        const juce::int64 S = 48000;
+        take (3, 60 * S, 1, 20 * S, 40 * S, false, 1, 44);        // music 20 - 40 s
+        take (1, 60 * S, 1, 2 * S, 58 * S, true, 15, 45);         // a DUD with music: in (and its 5 s either side are cut at the take's ends)
+        take (2, 60 * S, 2, 0, 0, false, 0, 0);                   // no music: out
+        take (4, 60 * S, 0, 0, 0, false, 0, 0);                   // not looked at yet: out, and counted
+        take (5, 30 * S, 1, 5 * S, 9 * S, false, 0, 0, 96000.0);  // another rate: out, and said
+        take (3, 60 * S, 1, 10 * S, 20 * S, false, 0, 0);         // a second take 3
+        CHECK (digitsFor (p) == 3);
+        const auto pl = plan (p, w, 5.0, 5.0);
+        CHECK (pl.items.size() == 3 && pl.noMusic == 1 && pl.notLooked == 1 && pl.mixedRates && pl.rate == 48000.0);
+        CHECK (pl.items[0].number == 1 && pl.items[0].from == 0 && pl.items[0].to == 60 * S && pl.items[0].file == "Take 001 - Bars 15-45 - DUD - Movement 1 - Concert.WAV");
+        CHECK (pl.items[1].number == 3 && pl.items[1].from == 15 * S && pl.items[1].to == 45 * S && pl.items[1].file == "Take 003 - Bars 1-44 - Movement 1 - Concert.WAV");
+        CHECK (pl.items[2].number == 3 && pl.items[2].from == 5 * S && pl.items[2].to == 25 * S && pl.items[2].file == "Take 003 - Movement 1 - Concert.WAV");
+        CHECK (std::abs (pl.seconds - 110.0) < 1e-9);
+        CHECK (plan (p, w, 0.0, 2.5).items[1].from == 20 * S && plan (p, w, 0.0, 2.5).items[1].to == 42 * S + S / 2);
+        w.groups.back().barIn = 1; w.groups.back().barOut = 44;                                     // the two takes 3 now have the same name: the second says (2)
+        CHECK (plan (p, w, 5.0, 5.0).items[2].file == "Take 003 - Bars 1-44 - Movement 1 - Concert (2).WAV");
+        w.groups.front().number = 1003; CHECK (digitsFor (p) == 4 && plan (p, w, 5.0, 5.0).items[0].file.startsWith ("Take 0001 - "));      // one take of four digits: all of them four
+        w.groups.front().number = 3;
+        // the folder: the take window's, or the first numbered one that holds no files yet
+        CHECK (folderFor (base, "Movement 1") == base.getChildFile ("Complete Session Takes").getChildFile ("Movement 1"));
+        base.getChildFile ("Complete Session Takes").getChildFile ("Movement 1").createDirectory();
+        CHECK (folderFor (base, "Movement 1").getFileName() == "Movement 1");                              // (there, but empty: used)
+        base.getChildFile ("Complete Session Takes").getChildFile ("Movement 1").getChildFile ("x.WAV").create();
+        CHECK (folderFor (base, "Movement 1").getFileName() == "Movement 1 - 2");
+        base.getChildFile ("Complete Session Takes").getChildFile ("Movement 1 - 2").getChildFile ("x.WAV").create();
+        CHECK (folderFor (base, "Movement 1").getFileName() == "Movement 1 - 3" && folderFor (base, "Act 1/2").getFileName() == "Act 1_2" && folderFor (base, "").getFileName() == "Take window");
+        // saved with the take and read back; inside the take whatever the file says; and the finder's switch with the window
+        w.findMusic = true; w.groups[1].musicByHand = true;
+        juce::String er; p.markDirty(); CHECK (p.save (er));
+        Project q; CHECK (q.load (p.projectFile, er));
+        auto* qw = q.findTakeWindow (w.id);
+        CHECK (qw != nullptr && qw->findMusic && qw->groups.size() == 6);
+        if (qw != nullptr && qw->groups.size() == 6)
+        {
+            auto byNumber = [qw] (int n) -> const TakeGroup* { for (auto& g : qw->groups) if (g.number == n) return &g; return nullptr; };
+            CHECK (byNumber (1) != nullptr && byNumber (1)->musicState == 1 && byNumber (1)->musicIn == 2 * S && byNumber (1)->musicOut == 58 * S && byNumber (1)->musicByHand && byNumber (1)->hasMusic());
+            CHECK (byNumber (2) != nullptr && byNumber (2)->musicState == 2 && ! byNumber (2)->hasMusic() && ! byNumber (2)->musicByHand);
+            CHECK (byNumber (4) != nullptr && byNumber (4)->musicState == 0);
+        }
+        CHECK (! folderFor (base, "x").exists());                                                     // (asking where it would go makes nothing)
+        {   // what the finder writes is no undo step, and is not undone with one
+            Project u; u.setInputCount (2); u.setOutputCount (2); u.tracks.clear(); u.addTrack ("main", TrackFormat::Mono, 0);
+            auto& uw = u.addTakeWindow ("W"); TakeGroup g; g.id = juce::Uuid(); g.number = 1; g.lengthSamples = 10 * S; g.sampleRate = 48000.0; uw.groups.push_back (g);
+            const auto h0 = Project::undoHash (uw);
+            uw.groups[0].musicState = 1; uw.groups[0].musicIn = S; uw.groups[0].musicOut = 5 * S; uw.findMusic = true;
+            CHECK (Project::undoHash (uw) == h0);
+        }
     }
     // ---- 4.1.0: several tracks moved together (the Project designer's drag)
     {

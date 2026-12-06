@@ -2215,6 +2215,7 @@ var Project::takeWindowToVarIn (const TakeWindowDef& w, const juce::File& base)
     if (! w.markers.empty()) put (o, "markers", markersToVar (w.markers));
     if (! w.showMarkers) put (o, "showMarkers", false);
     if (w.pieceBars > 0) put (o, "pieceBars", w.pieceBars);                // (3.8.0: the take chart)
+    if (w.findMusic) put (o, "findMusic", true);                          // (4.2.0: the music finder is on for this window)
     if (w.takeMatching) put (o, "takeMatching", true);                    // (3.18.0: switched on for this window; older projects: off)
     if (! w.tempoClick.isDefault()) put (o, "tempoClick", w.tempoClick.toVar());      // (4.0.0: the tempo map click)
     if (! w.fixVersions.empty())                                             // (fermata:Live's fixes, contract 3)
@@ -2232,6 +2233,12 @@ var Project::takeWindowToVarIn (const TakeWindowDef& w, const juce::File& base)
         put (go, key::k_fadeIn, g.fadeInSeconds); put (go, key::k_fadeOut, g.fadeOutSeconds); put (go, key::k_dud, g.dud); put (go, key::k_barIn, g.barIn); put (go, key::k_barOut, g.barOut);
         if (g.verified) put (go, key::k_verified, true);
         if (g.notes.isNotEmpty()) put (go, key::k_takeNotes, g.notes);
+        if (g.musicState != 0)                                             // 4.2.0: where the music is (only once it has been looked for)
+        {
+            var mo = obj(); put (mo, "state", g.musicState); put (mo, "in", (juce::int64) g.musicIn); put (mo, "out", (juce::int64) g.musicOut);
+            if (g.musicByHand) put (mo, "hand", true);
+            put (go, "music", mo);
+        }
         if (g.roomTone) { put (go, key::k_roomTone, true); put (go, key::k_roomToneIn, g.roomToneIn); put (go, key::k_roomToneOut, g.roomToneOut); }
         if (g.overruns > 0) { put (go, key::k_overruns, g.overruns); put (go, key::k_lost, (juce::int64) g.lostSamples); }
         if (g.writeFailed) put (go, key::k_writeFailed, true);
@@ -2892,6 +2899,7 @@ bool Project::fromVar (const var& root)
             markersFromVar (v["markers"], w->markers); w->showMarkers = v["showMarkers"].isVoid() ? true : (bool) v["showMarkers"];
             w->pieceBars = juce::jlimit (0, kMaxBar, (int) v["pieceBars"]);
             w->takeMatching = v.hasProperty ("takeMatching") && (bool) v["takeMatching"];
+            w->findMusic = v.hasProperty ("findMusic") && (bool) v["findMusic"];
             w->tempoClick = TempoClickDef::fromVar (v["tempoClick"]);
             if (auto* fv = v["fixVersions"].getArray()) for (auto& f : *fv) w->fixVersions.push_back (fixVersionFromVar (f, base, &moved));     // (fermata:Live's fixes, contract 3)
             if (auto* hid = v["hiddenTracks"].getArray()) for (auto& h : *hid) w->hiddenTracks.push_back (juce::Uuid (h.toString()));
@@ -2918,6 +2926,14 @@ bool Project::fromVar (const var& root)
                             g.files.push_back (f);
                         }
                     if (auto* ws = gv[key::k_waiting].getArray()) for (auto& wv : *ws) g.waiting.push_back (waitingFromVar (wv, base));
+                    if (const auto mo = gv["music"]; mo.isObject())                 // 4.2.0: where the music is (kept inside the take, whatever the file says)
+                    {
+                        g.musicState = juce::jlimit (0, 2, (int) mo["state"]);
+                        g.musicIn = juce::jlimit ((juce::int64) 0, juce::jmax ((juce::int64) 0, g.lengthSamples), samplesFromVar (mo["in"]));
+                        g.musicOut = juce::jlimit (g.musicIn, juce::jmax (g.musicIn, g.lengthSamples), samplesFromVar (mo["out"]));
+                        g.musicByHand = (bool) mo["hand"];
+                        if (g.musicState == 1 && g.musicOut <= g.musicIn) g.musicState = 0;      // (nothing left of it: looked at again)
+                    }
                     w->groups.push_back (std::move (g));
                 }
             return w;
@@ -3138,6 +3154,8 @@ juce::uint64 Project::saveHash (const TakeWindowDef& w)
 {
     UndoHasher h; h.mix (undoHash (w));                    // everything the history looks at, plus the view state that is saved with the window
     for (auto& g : w.groups) { h.add (g.lengthSamples); h.add (g.overruns); h.add (g.lostSamples); h.add (g.writeFailed); h.add (g.verified); }     // (the recorder's fields: saved, not undone)
+    for (auto& g : w.groups) { h.add (g.musicState); h.add (g.musicIn); h.add (g.musicOut); h.add (g.musicByHand); }                              // (4.2.0: where the music is - the same)
+    h.add (w.findMusic);
     h.add (w.editTake); h.add (w.editIn); h.add (w.editOut); h.count (w.editTracks.size()); for (auto& t : w.editTracks) h.add (t);
     h.add (w.cursorTake); h.add (w.cursorSeconds); h.add (w.playheadSeconds); h.add (w.overdub); h.add (w.showMarkers); h.add (w.takeMatching);
     if (! w.tempoClick.isDefault()) h.add (juce::JSON::toString (w.tempoClick.toVar(), true));
@@ -3177,8 +3195,8 @@ void strip (const var& o, std::initializer_list<const char*> keys)
 {
     if (auto* d = o.getDynamicObject()) for (auto* k : keys) d->removeProperty (juce::Identifier (k));
 }
-const std::initializer_list<const char*> kTakeViewKeys = { "editTake", "editIn", "editOut", "editTracks", "cursorTake", "cursorSeconds", "playhead", "hiddenTracks", "overdub", "markers", "showMarkers", "takeMatching", "fixVersions", "tempoClick" };   // (fixVersions: fermata:Live's, made outside - saved, never undone)
-const std::initializer_list<const char*> kTakeMachineKeys = { "length", "overruns", "lost", "writeFailed", "verified" };     // per take: the recorder's, not the person's (3.1.4)
+const std::initializer_list<const char*> kTakeViewKeys = { "editTake", "editIn", "editOut", "editTracks", "cursorTake", "cursorSeconds", "playhead", "hiddenTracks", "overdub", "markers", "showMarkers", "takeMatching", "findMusic", "fixVersions", "tempoClick" };   // (fixVersions: fermata:Live's, made outside - saved, never undone)
+const std::initializer_list<const char*> kTakeMachineKeys = { "length", "overruns", "lost", "writeFailed", "verified", "music" };     // per take: the recorder's, not the person's (3.1.4)
 const std::initializer_list<const char*> kEditViewKeys = { "markIn", "markOut", "fixIn", "fixOut", "fixTracks", "playhead", "insertIndex", "insertSample", "markers", "feedback", "showFeedback", "showMarkers", "showFxJoins", "laneRows", "showGuide", "autoBefore",
                                                            "versions", "subheading", "compareWith",
                                                            "score", "scoreTop", "scoreZoom", "scoreFirstPage", "scoreLastPage",          // (3.42.0: the frozen versions are saved, never undone)

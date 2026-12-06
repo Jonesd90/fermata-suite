@@ -63,7 +63,7 @@ public:
                 }
         });
         add ("media", [this] { if (app.showMedia) app.showMedia(); });
-        add ("mastering", [this] { if (app.showMastering) app.showMastering(); }, { "Listening copy", "Virtual Master", "DDP", "Atmos" });
+        add ("mastering", [this] { if (app.showMastering) app.showMastering(); }, { "Listening copy", "Virtual Master", "DDP", "Atmos", "Full Session Export" });
         add ("organiser", [this] { if (app.showOrganiser) app.showOrganiser(); });
         add ("takedisplay", [this] { if (app.showTakeDisplay) app.showTakeDisplay(); });
         add ("pitchpipe", [this] { if (app.showPitchPipe) app.showPitchPipe(); });

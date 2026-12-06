@@ -43,9 +43,11 @@ public:
     /** 4.1.0 (asked for on 6 December 2026: "The 'MAIN' and '2ND' buttons ... should be sort of one button rather than two separate ones ... split
         into two halves ... A small vertical line separates them and each is lit or unlit independently as they do now"): MAIN and 2ND are one box
         with a line down its middle, each half in its own colour; DEVICE is a box of its own beside it. */
+    /** 4.2.0: how wide MAIN | 2ND are together (the take window makes them as wide as its REC box); 0 = two thirds of the width, as before. */
+    void setPairWidth (int w) { if (pairW != w) { pairW = w; repaint(); } }
     juce::Rectangle<int> boxOf (int i) const
     {
-        const int w = (getWidth() - 2 * kGap) / 3, pair = 2 * w + kGap;
+        const int w = (getWidth() - 2 * kGap) / 3, pair = pairW > 0 ? juce::jmin (pairW, getWidth() - kGap - 20) : 2 * w + kGap;
         if (i == 2) return { pair + kGap, 0, getWidth() - pair - kGap, getHeight() };
         return i == 0 ? juce::Rectangle<int> (0, 0, pair / 2, getHeight()) : juce::Rectangle<int> (pair / 2, 0, pair - pair / 2, getHeight());
     }
@@ -117,7 +119,7 @@ private:
         if (changed) repaint();
     }
     AppContext& app;
-    bool big;
+    bool big; int pairW = 0;
     AppContext::Lamp lamps[3];
 };
 

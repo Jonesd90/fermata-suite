@@ -8,6 +8,16 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.32
+Built 6 December 2026 (the conversation for both programs), with fermata 4.2.0. Nothing of fermata:Live's own changed.
+- **Shared:** fermata's music finder and Complete Session Takes export are in the shared core: `src/core/MusicFind.h` and
+  `src/core/SessionTakes.h` (new, header only; fermata:Live uses neither), `TakeGroup::musicState / musicIn / musicOut / musicByHand` and
+  `TakeWindowDef::findMusic` in `src/core/Takes.h`, saved in the take window's file as each take's `music` and the window's `findMusic` (only
+  when set). fermata:Live reads them and writes them back unchanged.
+- **Shared:** `grid::flow` (src/ui/Uikit.h) takes one more argument, with a default that leaves every use as it was; the picture buttons'
+  names (`IconButton`) are drawn in buttons 30 high or more (34). fermata:Live's buttons have no names in them, so nothing shows there.
+- To test: a project whose takes have had their music found in fermata still has it after fermata:Live has opened and saved that project.
+
 ## 0.10.31
 Built 6 December 2026 (the conversation for both programs), with fermata 4.1.0. Nothing of fermata:Live's own changed but one line of text.
 - **Shared:** the bounce folder is **"_Bounced Media"** (`Project::bouncedFolder()`), so that it is first in File Explorer: fermata:Live's Bounce

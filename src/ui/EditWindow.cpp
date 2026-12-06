@@ -5208,20 +5208,24 @@ void EditWindowComponent::resized()
     auto r = getLocalBounds().reduced (6);
     using grid::FlowItem;
     shownNames = IconButton::showNames();                         // (4.1.0: with their names in them the picture buttons are bigger)
-    const int IW = shownNames ? 46 : 34, IH = shownNames ? 38 : 26;   // the picture buttons
+    int ih = shownNames ? 32 : 26;                                // the picture buttons: 46 x 32 with their names in them (4.2.0: 32 high, was 38), 34 x 26 without
     const int clockW = clock.getIdealWidth (kClockH) + 4;
     // the picture buttons: to the right of the time readout, on as many lines as they need (two fit in the readout's height)
-    const std::vector<FlowItem> items
+    auto itemsFor = [&] (const int IW, const int IH)
     {
-        { &startButton, IW, IH, 2 }, { &backButton, IW, IH, 2 }, { &playButton, IW, IH, 2 }, { &fwdButton, IW, IH, 2 }, { &endTransportButton, IW, IH, 6 }, { &playheadMode, 34, grid::btnH, 2 }, { &waveColourBtn, 34, grid::btnH, 2 }, { &waveCompressBtn, 34, grid::btnH, 2 }, { &tuningBtn, 34, grid::btnH, 2 }, { &loopToggle, 34, grid::btnH, 14 },
-        { &trimButton, IW, IH, 2 }, { &snipButton, IW, IH, 2 }, { &glueButton, IW, IH, 8 }, { &deleteButton, IW, IH, 14 },
-        { &leftButton, IW, IH, 2 }, { &rightButton, IW, IH, 6 }, { &endButton, IW, IH, 14 },
-        { &bounceButton, IW, IH, 2 }, { &videoButton, IW, IH, 2 }, { &aafButton, IW, IH, 2 }, { &mixerButton, IW, IH, 6 }, { &ltcButton, 74, grid::btnH, 6 }, { &guideToggle, IW, IH, 14 },
-        { &automationButton, IW, IH, 14 },
-        { &pitchButton, IW, IH, 2 }, { &repairButton, IW, IH, 2 }, { &roomToneButton, IW, IH, 2 }, { &noiseModeButton, IW, IH, 2 }, { &reharmoniserButton, IW, IH, 2 }, { &retimerButton, IW, IH, 10 }, { &exportProcButton, IW + 8, IH, 2 }, { &undoFixButton, IW, IH, 14 }, { &alignButton, IW, IH, 14 },
-        { &tracksButton, IW, IH, 2 }, { &importButton, IW + 8, IH, 14 }, { &feedbackButton, IW, IH, 8 }, { &markersToggle, IW, IH, 2 }, { &feedbackToggle, IW + 8, IH, 8 }, { &scoreButton, 44, grid::btnH, 2 }, { &pictureButton, 52, grid::btnH, 14 },
-        { &slipLeftToggle, IW + 8, IH, 2 }, { &slipRightToggle, IW + 8, IH, 6 }, { &shuffleToggle, IW, IH, 2 }, { &insertFlagToggle, IW, IH, 14 }
+        return std::vector<FlowItem>
+        {
+            { &startButton, IW, IH, 2 }, { &backButton, IW, IH, 2 }, { &playButton, IW, IH, 2 }, { &fwdButton, IW, IH, 2 }, { &endTransportButton, IW, IH, 6 }, { &playheadMode, 34, grid::btnH, 2 }, { &waveColourBtn, 34, grid::btnH, 2 }, { &waveCompressBtn, 34, grid::btnH, 2 }, { &tuningBtn, 34, grid::btnH, 2 }, { &loopToggle, 34, grid::btnH, 14 },
+            { &trimButton, IW, IH, 2 }, { &snipButton, IW, IH, 2 }, { &glueButton, IW, IH, 8 }, { &deleteButton, IW, IH, 14 },
+            { &leftButton, IW, IH, 2 }, { &rightButton, IW, IH, 6 }, { &endButton, IW, IH, 14 },
+            { &bounceButton, IW, IH, 2 }, { &videoButton, IW, IH, 2 }, { &aafButton, IW, IH, 2 }, { &mixerButton, IW, IH, 6 }, { &ltcButton, 74, grid::btnH, 6 }, { &guideToggle, IW, IH, 14 },
+            { &automationButton, IW, IH, 14 },
+            { &pitchButton, IW, IH, 2 }, { &repairButton, IW, IH, 2 }, { &roomToneButton, IW, IH, 2 }, { &noiseModeButton, IW, IH, 2 }, { &reharmoniserButton, IW, IH, 2 }, { &retimerButton, IW, IH, 10 }, { &exportProcButton, IW + 8, IH, 2 }, { &undoFixButton, IW, IH, 14 }, { &alignButton, IW, IH, 14 },
+            { &tracksButton, IW, IH, 2 }, { &importButton, IW + 8, IH, 14 }, { &feedbackButton, IW, IH, 8 }, { &markersToggle, IW, IH, 2 }, { &feedbackToggle, IW + 8, IH, 8 }, { &scoreButton, 44, grid::btnH, 2 }, { &pictureButton, 52, grid::btnH, 14 },
+            { &slipLeftToggle, IW + 8, IH, 2 }, { &slipRightToggle, IW + 8, IH, 6 }, { &shuffleToggle, IW, IH, 2 }, { &insertFlagToggle, IW, IH, 14 }
+        };
     };
+    auto items = itemsFor (shownNames ? 46 : 34, ih);
     const std::vector<FlowItem> zoomItems { { &zoomOutButton, 34 }, { &zoomInButton, 34 } };
     // the head: the edit's name (its caption above it), then the time readout; the buttons to the right of the readout, a group never split between two lines
     const int y0 = r.getY() + 4;
@@ -5229,7 +5233,14 @@ void EditWindowComponent::resized()
     // 3.73.0: the buttons on two lines whenever squeezing can do it (HeadButtons.h) - narrower buttons and gaps, and the name box 170 wide (240),
     // then 150 when the groups may split too
     auto nameWAt = [] (int level) { return level == 0 ? 240 : level == 1 ? 170 : 150; };
-    const auto way = headbuttons::choose (items, [&] (int level) { return btnRight - (r.getX() + nameWAt (level) + 10 + clockW + 14); });
+    auto roomAt = [&] (int level) { return btnRight - (r.getX() + nameWAt (level) + 10 + clockW + 14); };
+    auto way = headbuttons::choose (items, roomAt);
+    if (shownNames && way.lines > 2)                           // 4.2.0: a window too narrow for two lines of NAMED buttons: two lines come first, the names go
+    {
+        auto plain = itemsFor (34, 26);
+        auto plainWay = headbuttons::choose (plain, roomAt);
+        if (plainWay.lines < way.lines) { items = std::move (plain); way = std::move (plainWay); ih = 26; }
+    }
     const int nameW = nameWAt (way.level);
     int x = r.getX();
     nameBlock.setBounds (x, y0, nameW, nameBlock.idealHeight()); x += nameW + 10;
@@ -5238,7 +5249,7 @@ void EditWindowComponent::resized()
     if (btnRight - x >= 300)
     {
         headH = juce::jmax (headH, grid::flow (juce::Rectangle<int> (x, r.getY(), btnRight - x, headH), way.items, true, nullptr, way.keepGroups));
-        lanefold::placeZoomKeys (r, zoomOutButton, zoomInButton, IH);         // 3.72.0: - and + on the second line, under the corner's buttons
+        lanefold::placeZoomKeys (r, zoomOutButton, zoomInButton, ih);         // 3.72.0: - and + on the second line, under the corner's buttons
     }
     else                                                       // a narrow window: the buttons go under the head, across the whole width
     {

@@ -39,6 +39,12 @@ struct TakeGroup
     bool         roomTone = false;          // marked (right-click) as the take that holds the room tone: nothing but the room, on every track (one take per take window)
     double       roomToneIn = -1.0, roomToneOut = -1.0;   // seconds of the take that are the room tone (-1 = the whole take)
     juce::String notes;                     // free text about this take (right-click the take); empty = none. Shown on hover and in the take sheet
+    // 4.2.0: where the music is in this take (found by MusicFind.h between takes, or set by the person): the take window greys the rest, and the
+    // Complete Session Takes export writes this part (with a few seconds either side). Saved with the take; not an undo step (like the recorder's fields).
+    int          musicState = 0;            // 0 not looked at yet; 1 the music is [musicIn, musicOut); 2 looked at - no music in it
+    juce::int64  musicIn = 0, musicOut = 0; // samples of the take (state 1)
+    bool         musicByHand = false;       // the person set it (dragged an edge, or said so from the take's menu): the finder leaves it alone
+    bool hasMusic() const { return musicState == 1 && musicOut > musicIn; }
 
     double lengthSeconds() const { return sampleRate > 0 ? (double) lengthSamples / sampleRate : 0.0; }
 };
@@ -137,6 +143,7 @@ struct TakeWindowDef
     int pieceBars = 0;                            // how many bars the piece has (the take chart, 3.8.0); 0 = not entered (the chart then runs to the last bar any take reaches)
     TempoClickDef tempoClick;                     // 4.0.0: this window's tempo map click (which map, from where to where, its sound and outputs); a setting, not part of undo
     bool takeMatching = false;                    // 3.18.0: this window's takes are analysed for J and Find other versions (off until switched on; a setting, not part of undo)
+    bool         findMusic = false;         // 4.2.0: the music finder is on for this window (its takes are looked at between takes, and the rest of each is greyed)
     std::vector<FixVersion> fixVersions;          // fermata:Live (contract 3): the Fixer's fixes of this window's takes, each a version (saved, not part of undo)
 
     bool isHidden (const juce::Uuid& trackId) const
