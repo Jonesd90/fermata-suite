@@ -8,6 +8,18 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.30
+Built 6 December 2026 (the conversation for both programs), with fermata 4.0.0. Nothing of fermata:Live's own changed.
+- **Shared:** fermata's tempo map click is in the shared core: `src/core/TempoMap.h` (new: the map, its file, a take window's settings for it),
+  `MapClick` and its place in `AuxSounds` in `src/core/PitchPipe.h` (silent until it is started; fermata:Live never starts it),
+  `TakeWindowDef::tempoClick` in `src/core/Takes.h` and `Project::tempoMapsFolder()`. A take window's file gained the key `tempoClick`, written
+  only when it is set: fermata:Live reads it and writes it back unchanged.
+- **Shared:** `src/core/Project.h/.cpp` has three new functions fermata uses after a crash (`backupTakeWindows`, `takesOnlyInBackup`,
+  `adoptBackupTakes`), and `recoverTakeNotes` keeps a take's notes file while a newer backup is waiting to be asked about. fermata:Live writes
+  no backup, so none of it runs there.
+- To test: a recording made in fermata:Live opens in fermata as before, and a project whose take window has a tempo map in fermata still has
+  it after fermata:Live has opened and saved that project.
+
 ## 0.10.29
 Built 4 December 2026 (the conversation for both programs), with fermata 3.91.0. Nothing of fermata:Live's own changed.
 - **Shared:** the project's saving code (`src/core/Project.h/.cpp`) can now write a save into a backup folder (`prepareBackupSave`; a save

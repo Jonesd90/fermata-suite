@@ -64,6 +64,10 @@ $CXX "$OUT/remote_hub_test.o.x" "$OUT/CrashReport.o" "$OUT/juce_core.o" "$OUT/ct
 $CXX -c "$HERE/tests/takelist_test.cpp" -o "$OUT/takelist_test.o.x"
 $CXX "$OUT/takelist_test.o.x" "$OUT/juce_core.o" "$OUT/ct.o" -o "$OUT/takelist_test" -lpthread -ldl -lrt
 (cd "$HERE" && "$OUT/takelist_test")
+# fermata 4.0.0: the tempo map and its click (src/core/TempoMap.h, MapClick in src/core/PitchPipe.h; only needs juce_core and juce_audio_basics)
+$CXX -c "$HERE/tests/tempo_map_test.cpp" -o "$OUT/tempo_map_test.o.x"
+$CXX "$OUT/tempo_map_test.o.x" "$OUT/juce_core.o" "$OUT/juce_audio_basics.o" "$OUT/ct.o" -o "$OUT/tempo_map_test" -lpthread -ldl -lrt
+"$OUT/tempo_map_test"
 # fermata 3.74.0: the Spectrogram Editing window's figures (src/core/WaveStats.h: true peak, RMS, clipped samples, loudness, loudness range) - plain C++, no JUCE
 g++ -std=c++17 -O2 "$HERE/tests/wavestats_test.cpp" -o "$OUT/wavestats_test"
 "$OUT/wavestats_test"

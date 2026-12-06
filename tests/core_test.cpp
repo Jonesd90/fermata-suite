@@ -4189,6 +4189,8 @@ int main()
         expectW ("take number", [&] { g.number = 7; }, true);
         expectW ("take start", [&] { g.startSeconds += 1.0; }, true);
         expectW ("take length", [&] { g.lengthSamples += 10; }, false);           // (3.1.4: the recorder's fields are saved, not undone - a take ending is no undo step)
+        expectW ("tempo map click", [&] { w.tempoClick.mapFile = "Scherzo.fmtempo"; w.tempoClick.startBar = 5; w.tempoClick.outputs = { 2, 3 }; }, false);   // (4.0.0: saved with the window, and no undo step)
+        expectW ("tempo map click level", [&] { w.tempoClick.levelDb = -9.0f; }, false);
         expectW ("take rate", [&] { g.sampleRate = 96000.0; }, true);
         expectW ("take time", [&] { g.recordedAt = juce::Time (5555); }, true);
         expectW ("fade in", [&] { g.fadeInSeconds = 0.5; }, true);
@@ -4823,6 +4825,23 @@ int main()
         CHECK (p.importMixerFile (mf, msg) && p.mixers.size() == before + 1 && p.mixers[(size_t) p.cueEnd() - 1]->name == "Renamed in file");
         CHECK (p.save (er));
 
+        // ---- 4.0.0: a take window's tempo map settings are in its file and come back; the maps' folder is in the project's
+        if (! p.takeWindows.empty())
+        {
+            auto& tw = *p.takeWindows.front();
+            tw.tempoClick.mapFile = "Scherzo.fmtempo"; tw.tempoClick.startBar = 9; tw.tempoClick.endBar = 40; tw.tempoClick.sound = 3; tw.tempoClick.levelDb = -8.5f;
+            tw.tempoClick.quaverTicks = true; tw.tempoClick.outputs = { 4, 5 }; tw.tempoClick.toTalkback = true; tw.tempoClick.accent = false;
+            p.markDirty(); CHECK (p.save (er));
+            Project q3; CHECK (q3.load (p.projectFile, er));
+            auto* qt = q3.findTakeWindow (tw.id); const std::vector<int> outs45 { 4, 5 };
+            CHECK (qt != nullptr && qt->tempoClick.mapFile == "Scherzo.fmtempo" && qt->tempoClick.startBar == 9 && qt->tempoClick.endBar == 40 && qt->tempoClick.sound == 3 && qt->tempoClick.levelDb == -8.5f
+                   && qt->tempoClick.quaverTicks && qt->tempoClick.outputs == outs45 && qt->tempoClick.toTalkback && ! qt->tempoClick.accent);
+            CHECK (p.tempoMapsFolder() == folder.getChildFile ("Tempo maps") && q3.tempoMapsFolder() == p.tempoMapsFolder());
+            tw.tempoClick = TempoClickDef(); p.markDirty(); CHECK (p.save (er));                       // (and gone again: a window without one is saved as it always was)
+            Project q4; CHECK (q4.load (p.projectFile, er) && q4.findTakeWindow (tw.id) != nullptr && q4.findTakeWindow (tw.id)->tempoClick.isDefault());
+            CHECK (! folder.getChildFile (p.windowFiles[tw.id.toString()].rel).loadFileAsString().contains ("tempoClick"));
+        }
+        else CHECK (false);
         // ---- 3.91.0: a backup save goes into the "Automatic backup" folder and leaves the project's own files alone
         {
             auto* ed = p.edits.front().get(); auto* em = p.mixerOfEdit (ed->id);
@@ -4864,6 +4883,48 @@ int main()
                 CHECK (qm != nullptr && std::abs (qm->stripPool.front()->gainDb.get() + 3.5f) < 1e-4f && ! q.backupIsNewer() && q.loadNotes.isEmpty());
                 CHECK (filesync::backupOf (pf).existsAsFile());                                         // what it replaced is kept beside it
                 copyDir.deleteRecursively();
+            }
+            // ---- 4.0.0: takes recorded after the last save are only in the backup: counted, and placed in their take window or left on the disk
+            {
+                auto* tw = p.takeWindows.front().get(); CHECK (! tw->groups.empty());
+                const size_t had = tw->groups.size(), hadWindows = p.takeWindows.size(), hadMarkers = tw->markers.size();
+                CHECK (p.takesOnlyInBackup() == 0);
+                // a take in a window the project has, with a marker on it, and a take in a window made since - then the backup
+                TakeGroup g = tw->groups.back(); g.id = juce::Uuid(); g.number = tw->nextNumber++; g.startSeconds += 500.0; g.barIn = 7; g.barOut = 9; g.verified = true;
+                const auto gid = g.id; tw->groups.push_back (g);
+                Marker mk; mk.id = juce::Uuid(); mk.name = "since"; mk.seconds = g.startSeconds + 0.5; tw->markers.push_back (mk);
+                auto& nw = p.addTakeWindow ("Made since"); const auto nwId = nw.id;
+                TakeGroup g2 = g; g2.id = juce::Uuid(); g2.number = 1; g2.startSeconds = 0.0; const auto g2id = g2.id; nw.groups.push_back (g2);
+                tw = p.takeWindows.front().get();
+                p.changed();
+                { auto job = p.prepareBackupSave(); juce::String e; CHECK (job != nullptr && Project::writeSave (*job, e)); }
+                // the crash: the project is opened as it was last saved
+                for (int pass = 0; pass < 2; ++pass)
+                {
+                    Project q; CHECK (q.load (p.projectFile, er));
+                    auto* qw = q.findTakeWindow (tw->id);
+                    CHECK (qw != nullptr && qw->groups.size() == had && q.takeWindows.size() == hadWindows && q.findTakeWindow (nwId) == nullptr);
+                    CHECK (q.takesOnlyInBackup() == 2 && q.backupTakeWindows().size() == hadWindows + 1);
+                    const auto got = q.adoptBackupTakes (pass == 0);
+                    CHECK (got.takes == 2 && got.names.size() == 2 && got.strangeTracks == 0);
+                    qw = q.findTakeWindow (tw->id);
+                    if (pass == 0)                                                           // placed in their take windows
+                    {
+                        CHECK (got.newWindows == 1 && qw->groups.size() == had + 1 && q.takeWindows.size() == hadWindows + 1 && q.dirty.load());
+                        auto* ng = qw->findGroup (gid);
+                        CHECK (ng != nullptr && ng->barIn == 7 && ng->barOut == 9 && ! ng->verified && ng->files.size() == g.files.size());
+                        if (ng != nullptr && ! g.files.empty()) CHECK (ng->files.front().file == g.files.front().file);       // the audio where it is
+                        CHECK (qw->markers.size() == hadMarkers + 1 && findMarker (qw->markers, mk.id) != nullptr && qw->nextNumber == tw->nextNumber);
+                        auto* qn = q.findTakeWindow (nwId);
+                        CHECK (qn != nullptr && qn->name == "Made since" && qn->groups.size() == 1 && qn->groups.front().id == g2id);
+                        CHECK (q.takesOnlyInBackup() == 0);
+                    }
+                    else                                                                     // left on the disk only: the project is as it was saved
+                        CHECK (got.newWindows == 0 && qw->groups.size() == had && q.takeWindows.size() == hadWindows && ! q.dirty.load());
+                }
+                // back as it was for what follows
+                for (size_t i = 0; i < p.takeWindows.size(); ++i) if (p.takeWindows[i]->id == nwId) { p.takeWindows.erase (p.takeWindows.begin() + (long) i); break; }
+                tw = p.takeWindows.front().get(); tw->groups.pop_back(); tw->markers.pop_back(); --tw->nextNumber; p.changed();
             }
             // a save of the project itself: the backup says nothing more
             em->stripPool.front()->gainDb.set (was); p.changed(); CHECK (p.save (er)); p.forgetBackup();

@@ -6,6 +6,75 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.0.0
+Built 6 December 2026 (the conversation for both programs), with Claude Fable. Two things in one build: the **tempo map click** (asked for on
+5 and 6 December 2026: "a way to build a click tempo map ... a button in each specific take window, and actually separate from the 'click'
+option in the main window menu"), and the **three choices after a crash** that were built on 5 December and held back for it.
+
+### The tempo map click
+- **A "Tempo map" button in every take window** (at the end of its button row; lit while its click plays). It opens that take window's
+  Tempo map window. The main menu's Click is as it was.
+- **The lines.** One line for each stretch of bars: the number of bars, the time signature and the tempo. Click a box to type in it. Add line
+  (it carries on from the line before), Duplicate, Up, Down, Delete. Each line shows the bars it covers and how long it lasts; under the table,
+  the whole map's bars and length. Example: 20 bars of 4/4 at 120, then 60 bars of 5/4 at 120.
+- **Tempo change.** Type the tempo a line should end up at in its "Tempo change" box: the tempo slides across the line's bars and arrives
+  there on the first beat of the next line. The slide is even to the ear - every beat is the same percentage faster (or slower) than the one
+  before ("it should feel like it is changing speed at an even rate").
+- **Custom speed change.** Select one line that has a tempo change, press "Custom speed change" and draw the tempo on the graph with the
+  mouse. "Smooth" takes the wobbles out (press again for more); "Even again" goes back to the even change. Where the drawing ends becomes the
+  line's end tempo.
+- **The graph** shows the tempo along the whole map, the selected lines tinted, and a line where the click is while it plays.
+- **Count-in** (6 December: "We must have a 'Count-In' section ... either a number of beats or (default) bars ... a different tempo, time
+  signature and number of bars ... Each map built has its own Count-In"). Every map has its own: so many **bars or beats** heard before the
+  start bar. Left alone it is in the tempo and time signature of the bar the click starts at; tick "Its own time signature and tempo" to type
+  others. A new map starts with 1 bar; 0 is no count-in. Counted in beats, it ends where a bar would (2 beats of 4/4 are heard as the bar's 3rd
+  and 4th). The line beside it says how many beats and how long. It is saved in the map's file.
+- **Start bar and End bar** (to begin with: the map's first and last bar). **The 0 key** - top row or number pad - in the take window starts
+  the click: the count-in, then from the start bar, at the moment the key is pressed. It stops by itself after the end bar. Pressing 0 again
+  stops it. It works **recording or not**; stopping the click never stops the recording, and stopping the recording stops the click. The
+  window's green Play button does the same. The key can be changed in the keys window (Take window, "0").
+- **Play selected lines**: click a line's number (Ctrl or Shift + click for several) to hear those lines alone, straight in, with no count-in.
+- **The same sound choices as the Click**: the five sounds, the accent on the first beat, the quiet hi-hat on every quaver with its level, the
+  level, "Plays to" (any outputs, one or several) and "To talkback". They are the take window's own and are saved with it. The click is never
+  recorded.
+- **Maps are files of their own**, in the project's new **"Tempo maps"** folder (`<name>.fmtempo`), like the mixer, edit and take window
+  files. The list at the top of the window shows the project's maps: choose one to use it here (two take windows can use the same map). New,
+  Save, Save as, **Import** (a map from anywhere, copied into the project) and **Export** (this map to a file anywhere).
+- **Saving.** Saving the project saves the maps that have changes too (a map that never had a name gets its take window's). In between, an
+  automatic save keeps a map's changes beside it as "<name> (automatic backup)" - choose that one from the list after a crash - and takes it
+  away again once the map is saved. A map changed and not saved when the project closes is kept as "<name> (not saved)".
+- One take window's map plays at a time: pressing 0 in another take window stops the first and starts that one's.
+- Not in this build: reading a tempo map from a MIDI file or from Sibelius.
+- **Shared:** the map and its player are in the shared core (`src/core/TempoMap.h`, `MapClick` in `src/core/PitchPipe.h`), and a take window's
+  file gained `tempoClick`. fermata:Live has no window for it and plays none; it keeps the setting when it saves a take window.
+- Checked here (tempo map): a new test of 101 checks (`tests/tempo_map_test.cpp`: bars and lengths, the even change and its arrival, a drawn
+  change and Smooth, the count-in in bars, in beats and with its own tempo, the file there and back and a damaged file put right, and the click
+  itself played into a buffer: every beat at its sample, the accent, the quavers, stopping at the end bar). The window, the take window and
+  the saving were compiled here. **Not tried here: anything by ear or with a mouse** - the sound on real outputs, drawing on the graph, typing
+  in the boxes, the file chooser, the 0 key during a real recording.
+- The six checks were run on this build and pass: the compatibility check, fermata:Live's recorder tests (plain, and under the address,
+  thread and real-time checks), the Windows-code check, every window file of both programs compiled with warnings on (50 files, none), and
+  the long test run (core, stress, long session and the smaller tests).
+
+### After a crash
+Asked for on 5 December 2026: after a crash, when audio was recorded since the last save, "the user should get the option to 'Leave recovered
+recordings ONLY on disc' as well as 'Place new audio files since last save into previously used take window'."
+
+- **Shared:** **After a crash, three choices instead of two when takes were recorded after your last save.** The box that offers the newer
+  automatic backup now says how many such takes there are, and offers:
+  - **Open the backup**: everything as the backup has it, as before.
+  - **Last save + new recordings**: your edits and mixers as you last saved them, and each new take placed in the take window it was
+    recorded in, with its bars, name, note and the markers made from then on. A take window that was itself made after your last save is
+    made again, holding those takes alone. The project is then saved with them, and a box lists what came back.
+  - **Last save, recordings on disk only**: the project exactly as you last saved it. The takes' files stay in the audio folder; the log
+    names them.
+  With no takes recorded since, the box is as it was (Open the backup / Keep my last save).
+- **A take that was still recording at the crash is put right in all three.** In 3.91.0, "Keep my last save" left its file with a header
+  that says 'empty'. What was written on that take while it recorded (markers, bars, name, note, Dud) comes back with it when it is placed.
+- Known limit: a new take recorded on a track that was added after your last save is placed, but that track has no row; the box says so.
+- Checked here (crash recovery): a new core test (two takes only in the backup, one of them in a window made since: counted, placed with bars and marker and
+  the window made again, or left out with the project untouched). Not tried here: the box with a mouse, and a real crash while recording.
+
 ## 3.91.0
 Built 4 December 2026 (the conversation for both programs), with Claude Fable. Asked for on 3 December 2026: "Can we make ALL auto saves, be
 the backup save, and only the user selected 'save' option (either by doing it manually at any time or after being prompted to when closing

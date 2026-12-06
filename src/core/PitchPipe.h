@@ -1,6 +1,7 @@
 #pragma once
 #include "Common.h"
 #include <array>
+#include <memory>
 #include <vector>
 
 namespace td
@@ -587,6 +588,171 @@ private:
     std::atomic<float> level { 0.25f }, tickGain { 0.1f };
 };
 
+/** fermata 4.0.0 - one click of a tempo map as the player below is given it (TempoMapDef::events makes the list): a beat, or a quaver between two
+    beats, at its sample from the start. */
+struct MapClickEvent
+{
+    juce::int64 at = 0;
+    juce::uint8 kind = 0;                 // 0: a beat; 1: a quaver between beats (played only while the quaver ticks are on)
+    juce::uint8 beat = 0, perBar = 4;     // the beat in its bar (from 0), and the bar's beats
+    bool        tickToo = false;          // a beat a quaver tick falls on as well
+    int         bar = 1;                  // for the display (a count-in's bars are 0 and below)
+    float       bpm = 120.0f;
+};
+
+/** fermata 4.0.0 - the tempo map's click: plays a list of clicks made beforehand (a tempo map from one bar to another), each at its sample, in the
+    Click's sounds. Started and stopped from the message thread; it stops by itself after the last beat. The sound, the accent, the level and the
+    quaver ticks can be changed while it plays. Never recorded: the engine adds it to the outputs chosen for it, like the Click.
+
+    The list is handed over under a lock the audio thread only ever TRIES (a start that finds it held is picked up a block later), and the audio
+    thread never frees a list: the one it stops using is left for the next start() to free. */
+class MapClick
+{
+public:
+    using List = std::shared_ptr<const std::vector<MapClickEvent>>;
+
+    void prepare (double sampleRate)
+    {
+        prepared.store (false);
+        sr = sampleRate > 0.0 ? sampleRate : 48000.0;
+        for (int s = 0; s < ClickTrack::NumSounds; ++s)
+            for (int a = 0; a < 2; ++a) hits[(size_t) s][(size_t) a] = s == ClickTrack::DrumKit ? std::vector<float>() : ClickTrack::makeHit (s, a == 1, sr);
+        for (int d = 0; d < ClickTrack::NumDrums; ++d) drums[(size_t) d] = ClickTrack::makeDrum (d, sr);
+        tickHit = ClickTrack::makeTick (sr);
+        for (auto& v : playing) v = Playing();
+        current.reset(); idx = 0; pos = 0; active = false; runFlag.store (false);          // (a new rate: the list was made for the old one)
+        prepared.store (true);
+    }
+    double sampleRate() const noexcept { return sr; }
+
+    // ---- message thread
+    /** Plays this list from its start ('total' samples long: it stops itself there). */
+    void start (List list, juce::int64 total)
+    {
+        if (list == nullptr || list->empty()) { stop(); return; }
+        List freeOld, freeRetired;
+        {
+            const juce::SpinLock::ScopedLockType sl (handover);
+            freeOld = std::move (pending); freeRetired = std::move (retired);              // (freed here, on this thread, once the lock is let go)
+            pending = std::move (list); pendingTotal = total; hasPending = true;
+        }
+        stopFlag.store (false, std::memory_order_release);
+        runFlag.store (true, std::memory_order_release);
+    }
+    void stop() noexcept { stopFlag.store (true, std::memory_order_release); runFlag.store (false, std::memory_order_release); }
+    bool running() const noexcept { return runFlag.load (std::memory_order_relaxed); }
+    void setAccent (bool on) noexcept { accent.store (on, std::memory_order_relaxed); }
+    void setSound (int s) noexcept { sound.store (juce::jlimit (0, (int) ClickTrack::NumSounds - 1, s), std::memory_order_relaxed); }
+    void setLevelDb (float db) noexcept { level.store (db <= -60.0f ? 0.0f : juce::Decibels::decibelsToGain (db), std::memory_order_relaxed); }
+    void setQuaverTicks (bool on) noexcept { ticks.store (on, std::memory_order_relaxed); }
+    void setTickDb (float db) noexcept { tickGain.store (juce::Decibels::decibelsToGain (juce::jlimit (-60.0f, 0.0f, db)), std::memory_order_relaxed); }
+    /** For the display: goes up by one at every beat; the bar and beat it was, and its tempo; how far it has played (samples). */
+    int beatCount() const noexcept { return beatCounter.load (std::memory_order_relaxed); }
+    int barNow() const noexcept { return lastBar.load (std::memory_order_relaxed); }
+    int beatNow() const noexcept { return lastBeat.load (std::memory_order_relaxed); }
+    int perBarNow() const noexcept { return lastPerBar.load (std::memory_order_relaxed); }
+    float bpmNow() const noexcept { return lastBpm.load (std::memory_order_relaxed); }
+    juce::int64 position() const noexcept { return shownPos.load (std::memory_order_relaxed); }
+
+    // ---- audio thread
+    /** Renders n samples into dst (overwrites it). False (dst untouched) when nothing sounds. */
+    bool render (float* dst, int n) noexcept
+    {
+        if (! prepared.load (std::memory_order_acquire)) return false;
+        if (hasPending.load (std::memory_order_acquire))
+        {
+            const juce::SpinLock::ScopedTryLockType tl (handover);
+            if (tl.isLocked() && hasPending.load (std::memory_order_relaxed))
+            {
+                if (retired == nullptr) retired = std::move (current); else std::swap (retired, current);     // (never freed here; a second one waiting is swapped, not dropped)
+                current = std::move (pending); total = pendingTotal; hasPending.store (false, std::memory_order_release);
+                idx = 0; pos = 0; active = true;
+                for (auto& v : playing) v = Playing();
+            }
+        }
+        if (stopFlag.exchange (false, std::memory_order_acquire)) active = false;       // (what is sounding rings out; no more clicks are started)
+        bool any = false;
+        for (auto& p : playing) any = any || p.data != nullptr;
+        if (! active && ! any) return false;
+        juce::FloatVectorOperations::clear (dst, n);
+        const float g = level.load (std::memory_order_relaxed), tg = tickGain.load (std::memory_order_relaxed);
+        const bool acc = accent.load (std::memory_order_relaxed), quavers = ticks.load (std::memory_order_relaxed);
+        const int snd = sound.load (std::memory_order_relaxed);
+        int start = 0;
+        while (start < n)
+        {
+            const auto* list = active && current != nullptr ? current.get() : nullptr;
+            const bool more = list != nullptr && idx < list->size();
+            if (active && ! more && pos >= total) { active = false; runFlag.store (false, std::memory_order_release); }      // the end of the last beat: it stops itself
+            int until = n;
+            if (active)
+            {
+                const juce::int64 gap = (more ? (*list)[idx].at : total) - pos;
+                if (gap < (juce::int64) (n - start)) until = start + (int) juce::jmax ((juce::int64) 0, gap);
+            }
+            mix (dst, start, until - start, g);
+            if (active) pos += (juce::int64) (until - start);
+            start = until;
+            if (! (active && more) || (*list)[idx].at > pos || start >= n) continue;     // (a click that falls on the block's last sample is started in the next block)
+            const auto& e = (*list)[idx++];
+            if (e.kind == 0)
+            {
+                const int perBar = juce::jmax (1, (int) e.perBar), beat = (int) e.beat;
+                if (snd == ClickTrack::DrumKit)
+                {
+                    const int d = ClickTrack::drumFor (beat, perBar);
+                    trigger (drums[(size_t) d], d == ClickTrack::Kick ? (acc ? 1.0f : 0.8f) : d == ClickTrack::Snare ? 0.8f : 0.5f);
+                }
+                else trigger (hits[(size_t) snd][acc && beat == 0 && perBar > 1 ? 1u : 0u], 1.0f);
+                if (quavers && e.tickToo) trigger (tickHit, tg);
+                lastBar.store (e.bar, std::memory_order_relaxed); lastBeat.store (beat, std::memory_order_relaxed); lastPerBar.store (perBar, std::memory_order_relaxed);
+                lastBpm.store (e.bpm, std::memory_order_relaxed); beatCounter.fetch_add (1, std::memory_order_relaxed);
+            }
+            else if (quavers) trigger (tickHit, tg);
+        }
+        shownPos.store (pos, std::memory_order_relaxed);
+        return true;
+    }
+
+private:
+    struct Playing { const float* data = nullptr; int len = 0, pos = 0; float gain = 1.0f; };
+    void trigger (const std::vector<float>& h, float gain) noexcept
+    {
+        if (h.empty()) return;
+        Playing* slot = &playing[0];
+        for (auto& p : playing) if (p.data == nullptr) { slot = &p; break; }
+        slot->data = h.data(); slot->len = (int) h.size(); slot->pos = 0; slot->gain = gain;
+    }
+    void mix (float* dst, int from, int count, float g) noexcept
+    {
+        if (count <= 0) return;
+        for (auto& p : playing)
+        {
+            if (p.data == nullptr) continue;
+            const int m = juce::jmin (count, p.len - p.pos);
+            const float gg = g * p.gain;
+            for (int i = 0; i < m; ++i) dst[from + i] += p.data[p.pos + i] * gg;
+            p.pos += m;
+            if (p.pos >= p.len) p = Playing();
+        }
+    }
+
+    double sr = 48000.0;
+    std::array<std::array<std::vector<float>, 2>, ClickTrack::NumSounds> hits;
+    std::array<std::vector<float>, ClickTrack::NumDrums> drums;
+    std::vector<float> tickHit;
+    std::array<Playing, 8> playing {};
+    juce::SpinLock handover;
+    List pending, retired;                                   // under 'handover'
+    juce::int64 pendingTotal = 0;
+    std::atomic<bool> hasPending { false };
+    List current; size_t idx = 0; juce::int64 pos = 0, total = 0; bool active = false;       // audio thread
+    std::atomic<bool> runFlag { false }, stopFlag { false }, accent { true }, ticks { false }, prepared { false };
+    std::atomic<int> sound { (int) ClickTrack::Soft }, beatCounter { 0 }, lastBar { 1 }, lastBeat { 0 }, lastPerBar { 4 };
+    std::atomic<float> level { 0.25f }, tickGain { 0.1f }, lastBpm { 120.0f };
+    std::atomic<juce::int64> shownPos { 0 };
+};
+
 /** The two sources together, as the engine adds them to the driver outputs: each to the outputs ticked for it, after everything else (they are
     heard, never recorded, and never reach a bounce). */
 class AuxSounds
@@ -594,15 +760,19 @@ class AuxSounds
 public:
     PitchPipeVoices pipe;
     ClickTrack click;
+    MapClick mapClick;                 // 4.0.0: a take window's tempo map (its own outputs; in the talkback pair at the Click box's level)
 
     void prepare (double sampleRate, int maxBlock)
     {
-        pipe.prepare (sampleRate); click.prepare (sampleRate);
+        pipe.prepare (sampleRate); click.prepare (sampleRate); mapClick.prepare (sampleRate);
+        bufMap.assign ((size_t) juce::jmax (1, maxBlock), 0.0f);
         bufPipe.assign ((size_t) juce::jmax (1, maxBlock), 0.0f); bufClick.assign ((size_t) juce::jmax (1, maxBlock), 0.0f); bufTb.assign ((size_t) juce::jmax (1, maxBlock), 0.0f);
     }
     /** The outputs (0-based driver output channels) each source goes to. */
     void setPipeOutputs (const std::vector<int>& outs) noexcept  { setMask (pipeTo, outs); }
     void setClickOutputs (const std::vector<int>& outs) noexcept { setMask (clickTo, outs); }
+    void setMapClickOutputs (const std::vector<int>& outs) noexcept { setMask (mapTo, outs); }
+    void setMapClickToTalkback (bool on) noexcept { mapTb.store (on, std::memory_order_relaxed); }
     bool pipeGoesTo (int ch) const noexcept  { return juce::isPositiveAndBelow (ch, kMaxInputs) && pipeTo[(size_t) ch].load (std::memory_order_relaxed); }
     bool clickGoesTo (int ch) const noexcept { return juce::isPositiveAndBelow (ch, kMaxInputs) && clickTo[(size_t) ch].load (std::memory_order_relaxed); }
 
@@ -619,6 +789,7 @@ public:
         made = n > 0 && n <= (int) bufPipe.size() ? n : 0;                  // (a block longer than prepared for: silence, as always)
         pipeMade  = made > 0 && pipe.render (bufPipe.data(), n);
         clickMade = made > 0 && click.render (bufClick.data(), n);
+        mapMade   = made > 0 && mapClick.render (bufMap.data(), n);
     }
     /** Audio thread, after render(): what the talkback pair gets this block - the sources whose To talkback button is on, each at its own level, mixed
         (mono) - or nullptr when that is silence. A button switched on or off, or a level moved, glides over the block, so it never clicks. */
@@ -626,10 +797,11 @@ public:
     {
         const float pT = pipeTb.load (std::memory_order_relaxed) ? pipeTbGain.load (std::memory_order_relaxed) : 0.0f;
         const float cT = clickTb.load (std::memory_order_relaxed) ? clickTbGain.load (std::memory_order_relaxed) : 0.0f;
-        const bool usePipe = pipeMade && (pT > 0.0f || tbPrevPipe > 0.0f), useClick = clickMade && (cT > 0.0f || tbPrevClick > 0.0f);
-        const float p0 = tbPrevPipe, c0 = tbPrevClick;
-        tbPrevPipe = pT; tbPrevClick = cT;
-        if ((! usePipe && ! useClick) || made != n) return nullptr;
+        const float mT = mapTb.load (std::memory_order_relaxed) ? clickTbGain.load (std::memory_order_relaxed) : 0.0f;       // (the tempo map's click: at the Click box's level)
+        const bool usePipe = pipeMade && (pT > 0.0f || tbPrevPipe > 0.0f), useClick = clickMade && (cT > 0.0f || tbPrevClick > 0.0f), useMap = mapMade && (mT > 0.0f || tbPrevMap > 0.0f);
+        const float p0 = tbPrevPipe, c0 = tbPrevClick, m0 = tbPrevMap;
+        tbPrevPipe = pT; tbPrevClick = cT; tbPrevMap = mT;
+        if ((! usePipe && ! useClick && ! useMap) || made != n) return nullptr;
         juce::FloatVectorOperations::clear (bufTb.data(), n);
         auto addRamp = [this, n] (const float* src, float a0, float a1)
         {
@@ -639,6 +811,7 @@ public:
         };
         if (usePipe)  addRamp (bufPipe.data(), p0, pT);
         if (useClick) addRamp (bufClick.data(), c0, cT);
+        if (useMap)   addRamp (bufMap.data(), m0, mT);
         return bufTb.data();
     }
     /** Audio thread, after everything else: adds the block render() made to the outputs chosen for each source (Plays to). */
@@ -651,6 +824,9 @@ public:
         if (clickMade)
             for (int c = 0; c < numOut && c < kMaxInputs; ++c)
                 if (out[c] != nullptr && clickTo[(size_t) c].load (std::memory_order_relaxed)) juce::FloatVectorOperations::add (out[c], bufClick.data(), n);
+        if (mapMade)
+            for (int c = 0; c < numOut && c < kMaxInputs; ++c)
+                if (out[c] != nullptr && mapTo[(size_t) c].load (std::memory_order_relaxed)) juce::FloatVectorOperations::add (out[c], bufMap.data(), n);
     }
     /** Audio thread: both sources onto their outputs in one go (render, then addToOutputs) - for anything that has no talkback pair to feed. */
     void process (float* const* out, int numOut, int n) noexcept { render (n); addToOutputs (out, numOut, n); }
@@ -662,11 +838,11 @@ private:
         for (int o : outs) if (juce::isPositiveAndBelow (o, kMaxInputs)) want[o] = true;
         for (int c = 0; c < kMaxInputs; ++c) m[(size_t) c].store (want[c], std::memory_order_relaxed);
     }
-    std::array<std::atomic<bool>, kMaxInputs> pipeTo {}, clickTo {};
-    std::atomic<bool> pipeTb { false }, clickTb { false };
+    std::array<std::atomic<bool>, kMaxInputs> pipeTo {}, clickTo {}, mapTo {};
+    std::atomic<bool> pipeTb { false }, clickTb { false }, mapTb { false };
     std::atomic<float> pipeTbGain { 1.0f }, clickTbGain { 1.0f };
-    std::vector<float> bufPipe, bufClick, bufTb;
-    int made = 0; bool pipeMade = false, clickMade = false;          // audio thread: what render() made this block
-    float tbPrevPipe = 0.0f, tbPrevClick = 0.0f;                      // audio thread: last block's talkback gains (button x level: a change glides over a block)
+    std::vector<float> bufPipe, bufClick, bufMap, bufTb;
+    int made = 0; bool pipeMade = false, clickMade = false, mapMade = false;          // audio thread: what render() made this block
+    float tbPrevPipe = 0.0f, tbPrevClick = 0.0f, tbPrevMap = 0.0f;                      // audio thread: last block's talkback gains (button x level: a change glides over a block)
 };
 } // namespace td

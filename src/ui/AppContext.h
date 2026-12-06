@@ -255,6 +255,7 @@ struct AppContext : private juce::Timer, private juce::ChangeListener
     std::function<void()> showHotKeys;                   // Project > HotKeys: every key and what it does (3.0.1)
     /** The Align window (spot-mic time alignment), measuring on a take window (isEdit false) or an edit. */
     std::function<void (bool isEdit, const juce::Uuid& id)> showAlign;
+    std::function<void (const juce::Uuid& takeWindowId)> showTempoMap;      // 4.0.0: a take window's Tempo map window
     /** Gives the engine the pitch pipe's and the click's settings from the project (outputs, level, tempo ...). */
     void applyAux();
     /** Spot-mic alignment: the mixers use this piece's set from now on (a take window's id, or an edit's: see Project::alignOwnerFor). */
@@ -634,6 +635,34 @@ private:
     void autosaveIfIdle();
     void savedInBackground (BackgroundSaver::Result&, int generation, int snapshot);
 public:
+    // ---- 4.0.0: the tempo map click (TempoMap.h). Each take window has a map it works on here - read from its file in the project's "Tempo maps"
+    //      folder the first time it is wanted, changed in the Tempo map window, written back by Save there. The click plays the map as it is here
+    //      (so a change can be tried before it is saved). One take window's map plays at a time.
+    struct TempoWork { TempoMapDef map; juce::String file; bool dirty = false;          // file: its name in the folder ("" = never saved)
+                       juce::String backupFile; juce::int64 backupHash = 0; };          // (its unsaved changes as an automatic save wrote them: saveTempoMaps)
+    TempoWork& tempoWorkFor (const juce::Uuid& takeWindowId);
+    /** The maps in the project's folder (file names, sorted). */
+    juce::StringArray tempoMapFiles() const;
+    /** Writes the window's map to this file name in the project's folder (and makes it the window's map). Other windows that use the same file
+        unchanged get the new version. */
+    bool saveTempoWork (const juce::Uuid& takeWindowId, const juce::String& fileName, juce::String& error);
+    /** Makes this file (in the project's folder) the window's map; "" = a new, empty map. */
+    bool loadTempoWork (const juce::Uuid& takeWindowId, const juce::String& fileName);
+    /** Starts the window's click from bar to bar (0, 0: as the window has them set), or stops it when it plays. False with 'why' when it cannot. */
+    bool toggleTempoClick (const juce::Uuid& takeWindowId, juce::String* why = nullptr);
+    bool startTempoClick (const juce::Uuid& takeWindowId, int fromBar, int toBar, juce::String* why = nullptr);
+    void stopTempoClick();
+    bool tempoClickRunning (const juce::Uuid& takeWindowId) { return tempoClickOwner == takeWindowId && engine.auxSounds().mapClick.running(); }
+    /** The sound, level and outputs of the window's click, to the engine (only while it is the one that plays, or is about to). */
+    void applyTempoClick (const juce::Uuid& takeWindowId);
+    /** The maps with changes, when the project is saved. A save the person asks for writes each to its file (one that never had a name gets its
+        take window's). An automatic save leaves the maps' own files alone, as it does the project's: the changes go into the folder beside them as
+        "<name> (automatic backup)", there to be chosen after a crash, and taken away again once the map is saved. */
+    void saveTempoMaps (bool automatic);
+    /** Before the project goes: a map changed and not saved is kept in the folder as "<name> (not saved)". */
+    void settleTempoMaps();
+    std::map<juce::String, TempoWork> tempoWork;
+    juce::Uuid tempoClickOwner;
     // ---- 3.91.0: automatic saves go to the backup; the project's own files are written only by a save the person asks for
     bool goBackToLastSave();
     /** Before another project takes this one's place: asks Save / Don't save / Cancel when there are unsaved changes, and calls 'again' once answered

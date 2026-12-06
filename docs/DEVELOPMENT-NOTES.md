@@ -2620,6 +2620,49 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.0.0 - the tempo map click (6 December 2026)
+
+What the user sees: CHANGELOG.md. How it is made:
+- **The map** (`src/core/TempoMap.h`, shared core, header only). `TempoSection`: bars, beats per bar, beat unit, bpm, `endBpm` (0 = steady),
+  `custom` + `curve` (65 evenly spaced tempos, ends pinned to bpm and endBpm). `tempoAt (x)`: steady, or `bpm * (endBpm / bpm)^x` (the same
+  ratio from every beat to the next - "even to the ear"), or the drawn curve, linear between points. Each beat lasts 60 / the tempo AT that
+  beat; the section's first beat is at x = 0 and x = 1 is the first beat after it, so the end tempo is arrived at on the next line's downbeat.
+  `TempoCountIn` (the map's own): amount, bars or beats, own tempo and signature or the start bar's; counted in beats it is numbered backwards
+  from the bar line, so the accent still falls on a bar's first beat. `TempoMapDef::beats (from, to, withCountIn)` makes the beat list;
+  `events()` turns it into `MapClickEvent`s (beats and the quavers between them) at sample positions.
+- **The player** (`MapClick`, `src/core/PitchPipe.h`): plays a ready-made event list from position 0. The list is a `shared_ptr` handed over
+  under a `SpinLock` that the audio thread only ever try-locks; the audio thread never frees a list (the old one is kept until the next
+  `start` / `stop` on the message thread). It stops itself at the list's total length. The sounds are the Click's (`ClickTrack`'s hit tables).
+  `AuxSounds` renders it to its own outputs and, if asked, to the talkback outputs at the Click box's level. Starting it is not tied to the
+  transport: the 0 key starts it at the next audio block.
+- **Where things are kept.** The map: `<project>/Tempo maps/<name>.fmtempo` (JSON, format "Fermata tempo map", version 1). The take window:
+  `TakeWindowDef::tempoClick` (`TempoClickDef`: the map's file name, start and end bar, sound, level, outputs, talkback) - in the take window's
+  file, in the save hash, and among the keys that are saved but not undone. The map being worked on: `AppContext::tempoWork` (one for each take
+  window, read from its file when first wanted), so the window can be closed and the 0 key plays unsaved changes.
+- **Saving.** `saveTempoMaps (false)` runs before `project.save` in a save the person asks for (dirty maps to their files; a never-named one
+  under its take window's name); `saveTempoMaps (true)` in an automatic save writes a dirty map's copy as "<name> (automatic backup)" when it
+  changed since the last one, and `saveTempoWork` deletes that copy. `settleTempoMaps()` (project closing, after the save or the "don't save")
+  keeps what is still dirty as "<name> (not saved)". "Go back to the last save" leaves maps alone: they are files of their own.
+- **The window** (`src/ui/TempoMapWindow.h`, key `tempomap:<take window id>`): closes with its take window, hands unused keys on like a mixer
+  does (so R and Space work from it, and a changed 0 key is translated), handles 0 itself.
+- Left for later: MIDI / Sibelius import; a map's click following the take window's playback position (it is free-running by design: the
+  request was for a key that starts it "at any time").
+
+## 4.0.0 (built as 3.92.0) - after a crash: the new recordings placed, or left on the disk (5 December 2026)
+
+Shared core (`Project`): `backupTakeWindows()` reads the backup's project file and take window files (old in-file windows too) and parses them
+with a private project whose `readingFrom` is the project folder (a backup's audio paths are relative to it) - no tracks' plug-ins, edits or
+mixers are set up. `takesOnlyInBackup()` counts groups whose id no window of the project has. `adoptBackupTakes (intoWindows)`: placed - the
+group is copied into the window of the same id (`verified` off, so the caller's `repairInterruptedRecordings` looks at it), `nextNumber`
+raised, the backup window's markers from the earliest new take on that the project lacks are added, a missing window is copied without its
+other groups and markers, then `recoverTakeNotes()` and `structureChanged()`; not placed - each take's WAV files go through
+`wavrepair::inspect (file, true, wasRecording && ours)` and nothing joins the project. `recoverTakeNotes` no longer deletes the notes file of
+a take the project does not have while `backupIsNewer()`.
+fermata (`AppContext::offerNewerBackup`): three buttons when `takesOnlyInBackup() > 0` (answers 1, 2 and 0; Escape is 0, the choice that
+changes least). Placed: adopt, mend, `saveNow (false, .., true)` (which lets go of the backup), a box with the list. On disk only: adopt
+(false), `forgetBackup()`, a notice.
+Still open from 4 December: a "Permanently delete from the disk" choice when a take is removed.
+
 ## 3.91.0 - automatic saves go to a backup; the project's files only on Save (4 December 2026)
 
 The request and what the user sees: CHANGELOG.md. How it is made:

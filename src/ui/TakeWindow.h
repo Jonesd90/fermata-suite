@@ -103,6 +103,8 @@ private:
     IconButton recordButton { "REC  [R]" }, playButton { "Play [Space]" }, startButton { "|<" }, backButton { "<<" }, fwdButton { ">>" }, endTransportButton { ">|" }, bounceButton { "Bounce Out..." },
                pitchButton { "Pitch..." }, repairButton { "Repair & DeClick..." }, undoFixButton { "Undo fix" };
     juce::TextButton zoomInButton { "+" }, zoomOutButton { "-" };
+    juce::TextButton tempoMapButton { "Tempo map" };    // 4.0.0: this window's tempo map and its click (the 0 key starts and stops it); lit while it plays
+    bool tempoMapLit = false;
     ScoreButton scoreButton;                            // 3.72.0: the score (a PDF) of the edit this window's takes go into, as the edit window's PDF key
     IconButton editInButton { "Mark 1 [1]" }, editOutButton { "Mark 2 [2]" },
                toEditButton { "To edit [3]" }, toEditAtButton { "To playhead [4]" }, editWindowButton { "Edit window" },

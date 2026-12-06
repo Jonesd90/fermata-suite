@@ -2550,6 +2550,13 @@ TakeWindowComponent::TakeWindowComponent (AppContext& a, const juce::Uuid& wid) 
     alignButton.onClick = [this] { if (app.showAlign) app.showAlign (false, windowId); };
     takeSheetButton.setTooltip ("Take sheet: every take of this window with its time, length, bars, markers and duds, as a PDF to print or send (and a CSV for a spreadsheet)");
     takeSheetButton.onClick = [this] { exportTakeSheet (app, windowId); };
+    // 4.0.0: the tempo map - a click that follows a map of tempos, built for this take window (src/ui/TempoMapWindow.h); the 0 key starts and stops it
+    tempoMapButton.setTooltip ("Tempo map: build a click that follows the piece's tempos and time signatures (with tempo changes and a count-in) for this take window. "
+                               "The 0 key starts and stops it, recording or not; it is never recorded. Lit while it plays.");
+    tempoMapButton.setColour (juce::TextButton::buttonOnColourId, theme::accent);
+    tempoMapButton.onClick = [this] { if (app.showTempoMap) app.showTempoMap (windowId); };
+    tempoMapButton.setWantsKeyboardFocus (false);
+    addAndMakeVisible (tempoMapButton);
     undoFixButton.setTooltip ("Undo the last pitch correction, repair, de-click, denoise or export for processing (the original audio files were never touched)");
     undoFixButton.onClick = [this] { fixtools::undoLastFix (app); };
     bounceButton.setTooltip ("Make a master file of the marked take (or the marked part of it) through the processing mixer");
@@ -2670,7 +2677,7 @@ void TakeWindowComponent::resized()
         { &editInButton, IW, IH, 2 }, { &editOutButton, IW, IH, 6 }, { &toEditButton, IW, IH, 2 }, { &toEditAtButton, IW, IH, 2 }, { &overdubBox, IW, IH, 6 }, { &markersToggle, IW, IH, 14 },
         { &editWindowButton, IW, IH, 2 }, { &bounceButton, IW, IH, 6 }, { &scoreButton, 44, grid::btnH, 14 },
         { &ltcButton, 74, grid::btnH, 14 }, { &armAllButton, IW, IH, 2 }, { &armNoneButton, IW, IH, 14 },
-        { &importButton, IW, IH, 6 }, { &pitchButton, IW, IH, 2 }, { &repairButton, IW, IH, 6 }, { &exportProcButton, IW, IH, 2 }, { &undoFixButton, IW, IH, 14 }, { &barSearchButton, IW, IH, 14 }, { &alignButton, IW, IH, 2 }, { &takeSheetButton, IW, IH, 14 }
+        { &importButton, IW, IH, 6 }, { &pitchButton, IW, IH, 2 }, { &repairButton, IW, IH, 6 }, { &exportProcButton, IW, IH, 2 }, { &undoFixButton, IW, IH, 14 }, { &barSearchButton, IW, IH, 14 }, { &alignButton, IW, IH, 2 }, { &takeSheetButton, IW, IH, 14 }, { &tempoMapButton, 88, grid::btnH, 14 }
     };
     const std::vector<FlowItem> zoomItems { { &zoomOutButton, 34 }, { &zoomInButton, 34 } };
     // the head, left to right: the window's name and where "To edit" goes (one column, a line between them), Next Take, REC, the take's length, the time readout
@@ -3009,6 +3016,12 @@ bool TakeWindowComponent::keyPressed (const juce::KeyPress& k)
     }
     if (! k.getModifiers().isAnyModifierKeyDown())
     {
+        if (c == '0' || k.getKeyCode() == juce::KeyPress::numberPad0)        // 4.0.0: this window's tempo map click, on / off (recording or not; it never stops a recording)
+        {
+            juce::String why; app.toggleTempoClick (windowId, &why);
+            if (why.isNotEmpty()) app.setNotice (why);
+            return true;
+        }
         if (c == '1') { editMarkIn();  return true; }
         if (c == '2') { editMarkOut(); return true; }
         if (c == '5') { if (auto* w5 = def()) { w5->editTake = juce::Uuid::null(); w5->editIn = w5->editOut = -1.0; w5->editTracks.clear(); app.project.changed(); } return true; }     // 5: take both Edit flags away
@@ -3043,6 +3056,7 @@ void TakeWindowComponent::timerCallback()
     if (auto* fc = juce::Component::getCurrentlyFocusedComponent(); fc != nullptr && isParentOf (fc)) app.setTransportHandler (this, [this] { togglePlay(); });   // the Stream Deck's Play uses the window you last worked in
     const bool rec = app.engine.isRecording();
     if (auto* tw = dynamic_cast<juce::TopLevelWindow*> (getTopLevelComponent())) if (tw->isActiveWindow() && ! app.engine.isRecording()) app.recordTarget = windowId;
+    if (const bool lit = app.tempoClickRunning (windowId); lit != tempoMapLit) { tempoMapLit = lit; tempoMapButton.setToggleState (lit, juce::dontSendNotification); }      // (4.0.0: lit while its click plays)
     { int n = 1; const bool r = app.takeBoxInfo (n); if (auto* d = def(); d != nullptr && ! r) n = d->nextNumber; takeBox.set (r, n); }
     const bool hereRec = rec && def() != nullptr && def()->findGroup (app.engine.currentTakeId()) != nullptr;
     {   // (3.69.0: the keys in use - HotKeys)

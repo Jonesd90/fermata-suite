@@ -516,6 +516,7 @@ public:
     /** 3.51.0: the scores. Each edit can have one PDF (EditDef::score); the file is COPIED into the project's "PDFs" folder when it is chosen, so
         that it is copied, moved and archived with the project. addScore returns an error text, or "" when the edit now has that score. */
     juce::File pdfsFolder() const;                   // PDFs
+    juce::File tempoMapsFolder() const;              // Tempo maps (4.0.0: the tempo map files, see TempoMap.h)
     juce::File scoreFileFor (const EditDef&) const;  // the edit's score in that folder (a file that may not exist), or no file when it has none
     juce::String addScore (EditDef&, const juce::File& pdf);
     juce::File masteredFolder() const;               // Bounced Media/Mastered Audio
@@ -578,6 +579,20 @@ public:
     void forgetBackup();
     /** Copies the backup over the project's own files (each replaced file keeps its .bak), the project file last. The project is to be loaded again after. */
     static bool putBackupInPlace (const juce::File& projectFile, juce::String& error);
+    /** 4.0.0 (asked for on 5 December 2026: after a crash the person keeps the last save, and chooses whether the recordings made since go
+        "into previously used take window" or stay "ONLY on disc"). The take windows as the backup has them, read without touching this project
+        (empty when there is no backup or it cannot be read). */
+    std::vector<std::unique_ptr<TakeWindowDef>> backupTakeWindows() const;
+    /** How many takes the backup has that this project does not (by their ids). */
+    int takesOnlyInBackup() const;
+    /** What was done with the takes only the backup has. */
+    struct BackupTakes { int takes = 0, newWindows = 0, mended = 0, strangeTracks = 0; juce::StringArray names; };
+    /** intoWindows: each take only the backup has is added to the take window it was recorded in, as the backup has it (its bars, name, note; the
+        window's markers from that take on that this project does not have). A window this project does not have is made again, with those takes
+        alone. What was written on a take that was still recording comes back (recoverTakeNotes); the caller then mends the files
+        (repairInterruptedRecordings) and saves. Not intoWindows: nothing joins the project; the takes' files have their headers put right, so
+        that they play (a take cut off by the crash says 'empty' otherwise). */
+    BackupTakes adoptBackupTakes (bool intoWindows);
     bool saveAs (const juce::File&, juce::String& error);
     bool load (const juce::File&, juce::String& error);
 

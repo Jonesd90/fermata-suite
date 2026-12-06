@@ -29,6 +29,7 @@
 #include "ui/SurfacePanel.h"
 #include "ui/PitchPipeWindow.h"
 #include "ui/ClickWindow.h"
+#include "ui/TempoMapWindow.h"
 #include "ui/AlignWindow.h"
 #include "ui/CpuCoresPanel.h"
 #include "ui/PluginManager.h"
@@ -380,6 +381,12 @@ public:
             auto* c = it->second->getContentComponent();
             if (auto* t = dynamic_cast<TakeWindowComponent*> (c)) t->deskAct (what);
             else if (auto* e = dynamic_cast<EditWindowComponent*> (c)) e->deskAct (what);
+        };
+        ctx->showTempoMap = [this] (const juce::Uuid& id)             // 4.0.0: a take window's tempo map (one window for each take window)
+        {
+            auto* tw = ctx->project.findTakeWindow (id);
+            if (tw == nullptr) return;
+            showWindow ("tempomap:" + id.toString(), "Tempo map - " + tw->name, [this, id] { return new TempoMapComponent (*ctx, id); });
         };
         ctx->showAlign = [this] (bool isEdit, const juce::Uuid& id)
         {
@@ -876,7 +883,8 @@ private:
         if (auto* host = dynamic_cast<CornerStripHost*> (content)) host->content->setWantsKeyboardFocus (true);
         w->setIcon (makeFermataIcon (256));
         w->isTransportWindow = key.startsWith ("take:") || key.startsWith ("edit:");
-        w->forwardKeys = key.startsWith ("video:") || key.startsWith ("mixer:") || key.startsWith ("scope:") || key == "bridge" || key == "media" || key == "takedisplay" || key == "organiser" || key == "pitchpipe" || key == "click" || key == "align" || key == "hotkeys" || key.startsWith ("score:");
+        w->forwardKeys = key.startsWith ("video:") || key.startsWith ("mixer:") || key.startsWith ("scope:") || key == "bridge" || key == "media" || key == "takedisplay" || key == "organiser" || key == "pitchpipe" || key == "click" || key == "align" || key == "hotkeys" || key.startsWith ("score:")
+                         || key.startsWith ("tempomap:");                 // (4.0.0: R, Space and the rest still work with the Tempo map window in front; its own 0 it uses itself)
         juce::Rectangle<int> mixerRemembered;                                         // a mixer's size when it was last closed (put back by fitWindowToStrips)
         {   // where it was left last time (kept in the project), or else over the window you clicked in; never wider than the screen, nor taller.
             // 3.64.0: the remembered place only when it is on the same screen as the window you clicked in (a place on the other screen - which may be
@@ -1362,6 +1370,11 @@ private:
             {
                 if (auto* e = ctx->project.findEdit (juce::Uuid (key.fromFirstOccurrenceOf (":", false, false))))
                     w->setName ((key.startsWith ("edit:") ? "Edit - " + e->versionTitle (e->versionNumber()) : "Trim - " + e->name));     // (3.42.0: the edit window says which version: "Edit - The Lion - Edit 2 - More reverb")
+                else dead.push_back (key);
+            }
+            else if (key.startsWith ("tempomap:"))                                // 4.0.0: a take window's tempo map goes when the take window goes
+            {
+                if (auto* d = ctx->project.findTakeWindow (juce::Uuid (key.fromFirstOccurrenceOf (":", false, false)))) w->setName ("Tempo map - " + d->name);
                 else dead.push_back (key);
             }
             else if (key.startsWith ("score:"))                                   // 3.51.0: an edit's score goes when the edit goes

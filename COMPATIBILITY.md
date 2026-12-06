@@ -137,6 +137,12 @@ copies it like everything else, which is fine.
   as it always did - and nothing reads the folder but fermata's offer after a start that follows no proper close (`Project::backupIsNewer`,
   `putBackupInPlace`).
 
+- **Tempo maps** (fermata 4.0.0, fermata:Live 0.10.30, still contract 3): a project may have a folder `Tempo maps` holding `<name>.fmtempo`
+  files (JSON, `"format": "Fermata tempo map"`, `"version": 1`; `TempoMapDef` in `src/core/TempoMap.h`), and a take window's file may have the
+  key `tempoClick` (`TempoClickDef`: which map, from which bar to which, the click's sound, level and outputs). Both are new and optional: a
+  project without them reads as before, and an older fermata ignores them. fermata:Live does not use the maps; it reads `tempoClick` with the
+  take window and writes it back unchanged.
+
 ## Still to decide
 
 - **A project open in two programs at once.** Nothing stops fermata and fermata:Live from opening the same project together today, and their saves

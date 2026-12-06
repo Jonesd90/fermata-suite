@@ -57,6 +57,7 @@ inline const std::vector<Line>& fermataLines()
         { "Take window", "1 / 2", "Mark 1 / mark 2 at the playhead, in the take under it." },
         { "Take window", "P", "Marks 1 and 2 round the whole of the selected take, on every track (then Ctrl + Alt + click tracks inside them to mark only those)." },
         { "Take window", "5", "Take marks 1 and 2 away." },
+        { "Take window", "0", "Start or stop this take window's tempo map click (its count-in, then from its start bar; built with the window's Tempo map button). Recording or not: stopping the click never stops the recording, and stopping the recording stops the click." },
         { "Take window", "Enter", "Open ReTouch, DeClick & Denoise for the part between marks 1 and 2 (or the take selected whole)." },
         { "Take window", "3", "Send the marked part to the edit, after its last piece." },
         { "Take window", "4", "Put the marked part at the edit window's playhead, over the same length of what is there (nothing else moves)." },

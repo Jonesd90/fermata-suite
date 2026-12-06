@@ -323,7 +323,7 @@ void AppContext::applyAux()
     aux.setPipeToTalkback (pp.toTalkback); aux.setClickToTalkback (ck.toTalkback);          // (their To talkback buttons: at the stage speaker mixer's Click and Pitch pipe boxes)
     aux.click.setTempo (ck.bpm); aux.click.setBeatsPerBar (ck.beatsPerBar); aux.click.setAccent (ck.accent); aux.click.setSound (ck.sound);
     aux.click.setBeatUnit (ck.beatUnit); aux.click.setQuaverTicks (ck.quaverTicks); aux.click.setTickDb (ck.tickDb);
-    if (! hasProject()) { aux.click.setRunning (false); aux.pipe.allOff(); }
+    if (! hasProject()) { aux.click.setRunning (false); aux.pipe.allOff(); aux.mapClick.stop(); }
 }
 
 void AppContext::setAlignOwner (const juce::String& owner)
@@ -694,6 +694,12 @@ juce::String AppContext::switchDeviceRate (double rate)
 void AppContext::timerCallback()
 {
     engine.checkLatency();
+    {   // 4.0.0: a recording that has stopped - however it was stopped - stops the tempo map click with it
+        static bool wasRecording = false;
+        const bool rec = engine.isRecording();
+        if (wasRecording && ! rec) stopTempoClick();
+        wasRecording = rec;
+    }
     autosaveIfIdle();
 }
 
@@ -1205,6 +1211,7 @@ bool AppContext::saveNow (bool quick, juce::String* errorOut, bool keepAll)
         // writing on the saver's thread - one at a time, so that a save which fails is known about (and its windows written again) before the next
         // snapshot is taken: one asked for meanwhile is taken once the one being written is done. Without a saver it is written here.
         if (saver != nullptr && saver->isBusy()) { quickSaveWanted = true; return true; }
+        saveTempoMaps (true);                            // (4.0.0: a tempo map's unsaved changes, beside the maps)
         BusyLabel busy ("taking the snapshot for an automatic save");
         if (auto job = project.prepareBackupSave())
         {
@@ -1223,6 +1230,7 @@ bool AppContext::saveNow (bool quick, juce::String* errorOut, bool keepAll)
         juce::String err;
         const auto t0 = juce::Time::getMillisecondCounterHiRes();
         const int snap = onceSaved.snapshot();
+        saveTempoMaps (false);                           // (4.0.0: the tempo maps with changes are saved with the project - before it, as a map named here is then the take window's)
         ok = project.save (err, quick);                  // (waits for the saver first: Project::settleBackgroundSaves)
         const auto ms = juce::Time::getMillisecondCounterHiRes() - t0;
         if (ms > 250.0) juce::Logger::writeToLog ("Saved the project in " + juce::String (juce::roundToInt (ms)) + " ms (written there and then)");
@@ -1624,6 +1632,7 @@ bool AppContext::newProject (const juce::File& file, double rate)
     if (leaveDecision == 2) goBackToLastSave();      // (3.91.0: "Don't save" was answered)
     else if (juce::String serr; ! saveNow (false, &serr)) { showError ("New project", "The project that is open could not be saved first, so nothing was changed.\n\n" + serr); return false; }
     takesSinceSave = 0;
+    settleTempoMaps();                               // (4.0.0)
     auto insertFactory = project.insertFactory;
     project.createDefaultDesign();
     project.addDefaultMainBus();                     // an Ext Bus "Main" on outputs 1-2, so a new project is heard at once
@@ -1679,25 +1688,59 @@ void AppContext::offerNewerBackup()
     const auto file = project.projectFile;
     const auto when = project.backupProjectFile().getLastModificationTime(), saved = file.getLastModificationTime();
     juce::Logger::writeToLog ("Opening: an automatic backup newer than the project was found (" + when.toString (true, true) + "; the project was saved " + saved.toString (true, true) + ")");
+    // 4.0.0 (asked for on 5 December 2026): when takes were recorded after the last save, keeping the last save comes in two kinds - the new
+    // recordings placed in their take windows, or left on the disk only
+    const int newTakes = project.takesOnlyInBackup();
+    juce::Logger::writeToLog ("Opening: the backup has " + juce::String (newTakes) + " take(s) recorded after the last save");
     backupQuestionOpen = true;
-    juce::AlertWindow::showAsync (juce::MessageBoxOptions().withIconType (juce::MessageBoxIconType::QuestionIcon).withTitle ("A newer automatic backup")
-                                      .withMessage ("Fermata was not closed properly last time, or was ended before this project was saved.\n\n"
-                                                    "Your last save: " + saved.toString (true, true, false) + "\nThe automatic backup: " + when.toString (true, true, false)
-                                                    + "\n\nThe backup has everything up to that moment, takes recorded after your last save among them. "
-                                                      "Opening it puts it in place of your last save (the files it replaces are kept beside them as .bak).")
-                                      .withButton ("Open the backup").withButton ("Keep my last save"),
-                                  [this, file, alive = saverAlive] (int r)
+    auto box = juce::MessageBoxOptions().withIconType (juce::MessageBoxIconType::QuestionIcon).withTitle ("A newer automatic backup");
+    const juce::String head = "Fermata was not closed properly last time, or was ended before this project was saved.\n\n"
+                              "Your last save: " + saved.toString (true, true, false) + "\nThe automatic backup: " + when.toString (true, true, false) + "\n\n";
+    if (newTakes > 0)
+        box = box.withMessage (head + juce::String (newTakes) + (newTakes == 1 ? " take was" : " takes were") + " recorded after your last save. Nothing recorded is lost: the audio is on the disk.\n\n"
+                               "Open the backup: everything as it was at the backup, edits and mixers too (the files it replaces are kept beside them as .bak).\n\n"
+                               "Last save + new recordings: your edits and mixers as you last saved them, and the new recordings placed in the take windows they were recorded in.\n\n"
+                               "Last save, recordings on disk only: the project exactly as you last saved it. The new recordings stay in the project's audio folder and are not in any take window.")
+                 .withButton ("Open the backup").withButton ("Last save + new recordings").withButton ("Last save, recordings on disk only");
+    else
+        box = box.withMessage (head + "The backup has everything up to that moment. Opening it puts it in place of your last save (the files it replaces are kept beside them as .bak).")
+                 .withButton ("Open the backup").withButton ("Keep my last save");
+    juce::AlertWindow::showAsync (box,
+                                  [this, file, newTakes, alive = saverAlive] (int r)
                                   {
                                       if (! *alive) return;
                                       backupQuestionOpen = false;
                                       if (project.projectFile != file) return;
-                                      if (r != 1) { project.forgetBackup(); juce::Logger::writeToLog ("The newer backup was not opened (the last save is kept)"); return; }
-                                      waitForSaves();
+                                      // (buttons answer 1, 2, ... and the last one 0; Escape is 0 too: the choice that changes least)
+                                      if (r == 1)
+                                      {
+                                          waitForSaves();
+                                          juce::String err;
+                                          if (! Project::putBackupInPlace (file, err)) { showError ("Open the backup", "The backup could not be put in place, so the project is as you last saved it.\n\n" + err); return; }
+                                          juce::Logger::writeToLog ("The newer backup was put in place of the project and is opened");
+                                          project.dirty = false; project.backupDirty = false;
+                                          openProject (file);
+                                          return;
+                                      }
+                                      if (newTakes <= 0) { project.forgetBackup(); juce::Logger::writeToLog ("The newer backup was not opened (the last save is kept)"); return; }
+                                      const bool place = r == 2;
+                                      const auto got = project.adoptBackupTakes (place);
+                                      juce::Logger::writeToLog (juce::String (place ? "Last save kept, new recordings placed in their take windows: " : "Last save kept, new recordings left on the disk only: ")
+                                                                + juce::String (got.takes) + " take(s) - " + got.names.joinIntoString ("; ")
+                                                                + (place ? " (" + juce::String (got.newWindows) + " take window(s) made again, " + juce::String (got.strangeTracks) + " take(s) with a track the project does not have)"
+                                                                         : " (" + juce::String (got.mended) + " cut off by the stop and put right)"));
+                                      if (! place) { project.forgetBackup(); setNotice (juce::String (got.takes) + (got.takes == 1 ? " new recording was" : " new recordings were") + " left on the disk only (the log names them)."); return; }
+                                      const auto mended = project.repairInterruptedRecordings();
                                       juce::String err;
-                                      if (! Project::putBackupInPlace (file, err)) { showError ("Open the backup", "The backup could not be put in place, so the project is as you last saved it.\n\n" + err); return; }
-                                      juce::Logger::writeToLog ("The newer backup was put in place of the project and is opened");
-                                      project.dirty = false; project.backupDirty = false;
-                                      openProject (file);
+                                      const bool ok = saveNow (false, &err, true);          // (a recording is always kept: the project is saved with the takes; saveNow lets go of the backup)
+                                      project.sendChangeMessage();
+                                      juce::String text = juce::String (got.takes) + (got.takes == 1 ? " new recording is" : " new recordings are") + " back in "
+                                                          + (got.takes == 1 ? "its take window" : "their take windows") + ":\n\n" + got.names.joinIntoString ("\n");
+                                      if (mended.size() > 0) text << "\n\nCut off when Fermata stopped, and put right:\n" << mended.joinIntoString ("\n");
+                                      if (got.newWindows > 0) text << "\n\n" << got.newWindows << (got.newWindows == 1 ? " take window was" : " take windows were") << " made after your last save, and made again for these takes.";
+                                      if (got.strangeTracks > 0) text << "\n\n" << got.strangeTracks << (got.strangeTracks == 1 ? " take was" : " takes were") << " recorded on a track that was added after your last save; that track's audio is on the disk but has no row.";
+                                      if (! ok) text << "\n\nThe project could not be saved just now: " << err;
+                                      juce::AlertWindow::showAsync (juce::MessageBoxOptions().withIconType (juce::MessageBoxIconType::InfoIcon).withTitle ("New recordings").withMessage (text).withButton ("OK"), nullptr);
                                   });
 }
 
@@ -1717,6 +1760,7 @@ bool AppContext::openProject (const juce::File& file)
     if (leaveDecision == 2) goBackToLastSave();      // (3.91.0: "Don't save" was answered)
     else if (juce::String serr; ! saveNow (false, &serr)) { showError ("Open project", "The project that is open could not be saved first, so nothing was changed.\n\n" + serr); return false; }
     takesSinceSave = 0;
+    settleTempoMaps();                               // (4.0.0)
     juce::String err;
     // While the project is read: say which window is being read, and which plug-in is being loaded (a plug-in can take a few seconds to start).
     const auto realFactory = project.insertFactory;
@@ -1853,18 +1897,182 @@ void AppContext::deleteWindowAndFile (bool isEdit, const juce::Uuid& id)
     });
 }
 
+// ------------------------------------------------------------------------------------------------ 4.0.0: the tempo map click
+AppContext::TempoWork& AppContext::tempoWorkFor (const juce::Uuid& id)
+{
+    const auto key = id.toString();
+    auto it = tempoWork.find (key);
+    if (it != tempoWork.end()) return it->second;
+    TempoWork w;
+    if (auto* tw = project.findTakeWindow (id); tw != nullptr && tw->tempoClick.mapFile.isNotEmpty() && project.projectFile != juce::File())
+    {
+        const auto f = project.tempoMapsFolder().getChildFile (tw->tempoClick.mapFile);
+        if (TempoMapDef::load (f, w.map)) w.file = tw->tempoClick.mapFile;
+        else juce::Logger::writeToLog ("Tempo map: " + f.getFullPathName() + " could not be read (a new map is shown instead)");
+    }
+    return tempoWork.emplace (key, std::move (w)).first->second;
+}
+
+juce::StringArray AppContext::tempoMapFiles() const
+{
+    juce::StringArray names;
+    if (project.projectFile == juce::File()) return names;
+    for (auto& f : project.tempoMapsFolder().findChildFiles (juce::File::findFiles, false, juce::String ("*") + TempoMapDef::kExtension)) names.add (f.getFileName());
+    names.sortNatural();
+    return names;
+}
+
+bool AppContext::saveTempoWork (const juce::Uuid& id, const juce::String& fileName, juce::String& error)
+{
+    if (project.projectFile == juce::File()) { error = "There is no project open."; return false; }
+    auto name = juce::File::createLegalFileName (fileName.trim());
+    if (name.endsWithIgnoreCase (TempoMapDef::kExtension)) name = name.dropLastCharacters ((int) std::strlen (TempoMapDef::kExtension));
+    if (name.trim().isEmpty()) { error = "Give the map a name."; return false; }
+    auto& w = tempoWorkFor (id);
+    w.map.name = name.trim();
+    const auto file = name.trim() + TempoMapDef::kExtension;
+    if (! w.map.save (project.tempoMapsFolder().getChildFile (file), &error)) return false;
+    w.file = file; w.dirty = false;
+    if (w.backupFile.isNotEmpty()) { project.tempoMapsFolder().getChildFile (w.backupFile).deleteFile(); w.backupFile.clear(); w.backupHash = 0; }
+    for (auto& kv : tempoWork) if (&kv.second != &w && kv.second.file.equalsIgnoreCase (file) && ! kv.second.dirty) kv.second.map = w.map;      // (the other take windows that use it)
+    if (auto* tw = project.findTakeWindow (id); tw != nullptr && tw->tempoClick.mapFile != file) { tw->tempoClick.mapFile = file; project.markDirty(); }
+    juce::Logger::writeToLog ("Tempo map saved: " + file + " (" + juce::String ((int) w.map.sections.size()) + " lines, " + juce::String (w.map.totalBars()) + " bars)");
+    return true;
+}
+
+bool AppContext::loadTempoWork (const juce::Uuid& id, const juce::String& fileName)
+{
+    TempoWork w;
+    if (fileName.isNotEmpty())
+    {
+        if (! TempoMapDef::load (project.tempoMapsFolder().getChildFile (fileName), w.map)) return false;
+        w.file = fileName;
+    }
+    if (tempoClickOwner == id) stopTempoClick();
+    tempoWork[id.toString()] = std::move (w);
+    if (auto* tw = project.findTakeWindow (id); tw != nullptr && tw->tempoClick.mapFile != fileName)
+    {
+        tw->tempoClick.mapFile = fileName; tw->tempoClick.startBar = 1; tw->tempoClick.endBar = 0; project.markDirty();
+    }
+    return true;
+}
+
+void AppContext::applyTempoClick (const juce::Uuid& id)
+{
+    auto* tw = project.findTakeWindow (id);
+    if (tw == nullptr || (tempoClickOwner != id && engine.auxSounds().mapClick.running())) return;
+    auto& aux = engine.auxSounds(); const auto& d = tw->tempoClick;
+    aux.setMapClickOutputs (d.outputs); aux.setMapClickToTalkback (d.toTalkback);
+    aux.mapClick.setLevelDb (d.levelDb); aux.mapClick.setSound (d.sound); aux.mapClick.setAccent (d.accent); aux.mapClick.setQuaverTicks (d.quaverTicks); aux.mapClick.setTickDb (d.tickDb);
+}
+
+bool AppContext::startTempoClick (const juce::Uuid& id, int fromBar, int toBar, juce::String* why)
+{
+    auto fail = [why] (const char* t) { if (why != nullptr) *why = t; return false; };
+    auto* tw = project.findTakeWindow (id);
+    if (tw == nullptr || ! hasProject()) return fail ("There is no take window to play it for.");
+    auto& w = tempoWorkFor (id);
+    const auto& d = tw->tempoClick;
+    const bool whole = fromBar <= 0;                                   // from the start bar, after the map's count-in (a stretch asked for by its bars: straight in)
+    if (whole) { fromBar = d.startBar; toBar = d.endBar; }
+    const double sr = engine.auxSounds().mapClick.sampleRate();
+    double secs = 0.0;
+    const auto beats = w.map.beats (fromBar, toBar, whole, &secs);
+    if (beats.empty()) return fail ("The tempo map has no bars to play.");
+    juce::int64 total = 0;
+    auto list = std::make_shared<const std::vector<MapClickEvent>> (TempoMapDef::events (beats, sr, &total));
+    engine.auxSounds().mapClick.stop();
+    tempoClickOwner = id;
+    applyTempoClick (id);
+    engine.auxSounds().mapClick.start (std::move (list), total);
+    int counted = 0; for (auto& b : beats) if (b.countIn) ++counted;
+    juce::Logger::writeToLog ("Tempo map click: " + tw->name + ", \"" + w.map.name + "\" bars " + juce::String (beats[(size_t) juce::jmin ((int) beats.size() - 1, counted)].bar) + " to " + juce::String (beats.back().bar)
+                              + (counted > 0 ? ", " + juce::String (counted) + " beats counted in" : juce::String()) + ", " + juce::String (secs, 1) + " s"
+                              + (engine.isRecording() ? " (while recording)" : ""));
+    if (d.outputs.empty() && ! d.toTalkback && why != nullptr) *why = "The tempo map click is running, but goes nowhere: choose its outputs in the Tempo map window.";
+    return true;
+}
+
+bool AppContext::toggleTempoClick (const juce::Uuid& id, juce::String* why)
+{
+    if (engine.auxSounds().mapClick.running()) { const bool mine = tempoClickOwner == id; stopTempoClick(); if (mine) return true; }      // (another window's: stopped, and this one's starts)
+    if (auto& w = tempoWorkFor (id); w.file.isEmpty() && ! w.dirty)                       // (the 0 key with nothing built yet: say so, instead of eight bars from nowhere)
+    {
+        if (why != nullptr) *why = "This take window has no tempo map yet: press its Tempo map button to build one.";
+        return false;
+    }
+    return startTempoClick (id, 0, 0, why);
+}
+
+void AppContext::stopTempoClick() { engine.auxSounds().mapClick.stop(); }
+
+void AppContext::saveTempoMaps (bool automatic)
+{
+    if (project.projectFile == juce::File()) return;
+    const auto folder = project.tempoMapsFolder();
+    for (auto& kv : tempoWork)
+    {
+        auto& w = kv.second;
+        if (! w.dirty) continue;
+        const juce::Uuid id (kv.first);
+        auto* tw = project.findTakeWindow (id);
+        if (automatic)
+        {
+            const auto hash = juce::JSON::toString (w.map.toVar(), true).hashCode64();
+            if (hash == w.backupHash && w.backupFile.isNotEmpty()) continue;                   // (written already, and not changed since)
+            const auto base = juce::File::createLegalFileName ((w.file.isNotEmpty() ? folder.getChildFile (w.file).getFileNameWithoutExtension() : tw != nullptr ? tw->name : w.map.name) + " (automatic backup)");
+            auto copy = w.map; copy.name = base;
+            juce::String err;
+            if (copy.save (folder.getChildFile (base + TempoMapDef::kExtension), &err)) { w.backupFile = base + TempoMapDef::kExtension; w.backupHash = hash; }
+            else juce::Logger::writeToLog ("Tempo map: the automatic backup of \"" + w.map.name + "\" could not be written: " + err);
+        }
+        else
+        {
+            auto name = w.file;
+            if (name.isEmpty())                                                                  // never named: its take window's name (one that is free)
+            {
+                const auto stem = juce::File::createLegalFileName (tw != nullptr ? tw->name : w.map.name);
+                name = stem;
+                for (int i = 2; folder.getChildFile (name + TempoMapDef::kExtension).existsAsFile(); ++i) name = stem + " " + juce::String (i);
+            }
+            juce::String err;
+            if (! saveTempoWork (id, name, err)) juce::Logger::writeToLog ("Tempo map: \"" + w.map.name + "\" could not be saved with the project: " + err);
+        }
+    }
+}
+
+void AppContext::settleTempoMaps()
+{
+    stopTempoClick();
+    if (project.projectFile != juce::File())
+        for (auto& kv : tempoWork)
+        {
+            auto& w = kv.second;
+            if (! w.dirty) continue;
+            const auto base = (w.file.isNotEmpty() ? juce::File (project.tempoMapsFolder().getChildFile (w.file)).getFileNameWithoutExtension() : w.map.name) + " (not saved)";
+            auto copy = w.map; copy.name = base;
+            juce::String err;
+            const bool ok = copy.save (project.tempoMapsFolder().getChildFile (juce::File::createLegalFileName (base) + TempoMapDef::kExtension), &err);
+            if (ok && w.backupFile.isNotEmpty()) project.tempoMapsFolder().getChildFile (w.backupFile).deleteFile();
+            juce::Logger::writeToLog ("Tempo map: changes that were not saved were kept as \"" + base + "\"" + (ok ? juce::String() : " - FAILED: " + err));
+        }
+    tempoWork.clear(); tempoClickOwner = juce::Uuid::null();
+}
+
 bool AppContext::closeProject (bool save)
 {
     if (engine.isRecording()) { showError ("Recording", "Stop recording first."); return false; }
     if (saveHold > 0) { showError ("A fix is being tried out", "A ReTouch or Pitch window is still trying something out. Write it back or close it first."); return false; }   // (3.27.1: a preview must not be saved as the project)
     stopPlayback();
     engine.auxSounds().click.setRunning (false); engine.auxSounds().pipe.allOff();
+    stopTempoClick();                                // (4.0.0)
     plugins.closeAllEditors();
     if (save)                                        // "Save and close": a save that fails keeps the project open (closing would lose what it could not write)
     {
         if (juce::String serr; ! saveNow (false, &serr, true)) { showError ("Close project", "The project could not be saved, so it stays open.\n\n" + serr); return false; }
     }
     else goBackToLastSave();                         // 3.91.0: "Close without saving" - everything since the last save is let go of (new recordings are kept)
+    settleTempoMaps();                               // (4.0.0: a tempo map's changes that the save did not write - there was none - are kept beside it)
     props.saveIfNeeded();
     project.projectFile = juce::File();              // from here on nothing is written to it (the windows closing below may still mark changes)
     if (closeAllWindows) closeAllWindows();
@@ -2145,6 +2353,7 @@ void AppContext::toggleRecord (const juce::Uuid& takeWindowId)
     if (engine.isRecording())
     {
         engine.stopRecording();
+        stopTempoClick();                               // (4.0.0: stopping the recording stops the tempo map click too)
         saveNow (true);
         return;
     }
@@ -2789,6 +2998,7 @@ void AppContext::shutdown()
     takeDisplayHub.reset();
     if (engine.isRecording()) engine.stopRecording();
     stopPlayback();
+    stopTempoClick();                                  // (4.0.0)
     endVersionViews();                                 // 3.54.0: every mixer is the working one again before the last save
     closing::step ("playback stopped");
     finishTakesBeforeClosing();                        // 3.46.1: before the last save, and before the closing safety net starts to count
@@ -2802,6 +3012,7 @@ void AppContext::shutdown()
     closingProgram = true;
     if (! skipFinalSave) { juce::String err; saveNow (false, &err); }     // (a failure is in the log; no message box can be shown while the program closes - Save and quit asks before it gets here)
     else { waitForSaves(); retryFailedSave(); }      // "Quit without saving" keeps what was saved automatically: so it must really be on the disk
+    settleTempoMaps();                                 // 4.0.0: a tempo map changed and not saved (quit without saving) is kept beside the others
     closing::step (skipFinalSave ? "automatic saves made sure of (quit without saving)" : "project saved");
     if (auto* s = props.getUserSettings())
         if (auto xml = devices.createStateXml()) { s->setValue ("audioDevice", xml.get()); }

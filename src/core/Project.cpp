@@ -1681,6 +1681,7 @@ int Project::recoverTakeNotes()
         TakeGroup* g = w != nullptr ? w->findGroup (juce::Uuid (v["take"].toString())) : nullptr;
         // only a take that was still recording when the program stopped (saved with length 0: Stop writes the length). One that ended as it should has
         // everything in the project already - and a marker deleted since must not come back: its file is simply removed.
+        if (g == nullptr && backupIsNewer()) continue;         // (4.0.0: the take may be one only the backup has - it is asked about, and its notes are wanted then)
         if (g == nullptr || g->lengthSamples > 0) { f.deleteFile(); continue; }
         std::vector<Marker> kept;
         markersFromVar (v["markers"], kept);
@@ -1736,6 +1737,7 @@ void Project::restoreSavedComments()
     }
 }
 juce::File Project::pdfsFolder() const { return projectFolder().getChildFile ("PDFs"); }
+juce::File Project::tempoMapsFolder() const { return projectFolder().getChildFile ("Tempo maps"); }
 juce::File Project::scoreFileFor (const EditDef& e) const { return e.score.isNotEmpty() ? pdfsFolder().getChildFile (e.score) : juce::File(); }
 juce::String Project::addScore (EditDef& e, const juce::File& pdf)
 {
@@ -2127,6 +2129,7 @@ var Project::takeWindowToVarIn (const TakeWindowDef& w, const juce::File& base)
     if (! w.showMarkers) put (o, "showMarkers", false);
     if (w.pieceBars > 0) put (o, "pieceBars", w.pieceBars);                // (3.8.0: the take chart)
     if (w.takeMatching) put (o, "takeMatching", true);                    // (3.18.0: switched on for this window; older projects: off)
+    if (! w.tempoClick.isDefault()) put (o, "tempoClick", w.tempoClick.toVar());      // (4.0.0: the tempo map click)
     if (! w.fixVersions.empty())                                             // (fermata:Live's fixes, contract 3)
     {
         juce::Array<var> fv; for (auto& f : w.fixVersions) fv.add (fixVersionToVar (f, base));
@@ -2801,6 +2804,7 @@ bool Project::fromVar (const var& root)
             markersFromVar (v["markers"], w->markers); w->showMarkers = v["showMarkers"].isVoid() ? true : (bool) v["showMarkers"];
             w->pieceBars = juce::jlimit (0, kMaxBar, (int) v["pieceBars"]);
             w->takeMatching = v.hasProperty ("takeMatching") && (bool) v["takeMatching"];
+            w->tempoClick = TempoClickDef::fromVar (v["tempoClick"]);
             if (auto* fv = v["fixVersions"].getArray()) for (auto& f : *fv) w->fixVersions.push_back (fixVersionFromVar (f, base, &moved));     // (fermata:Live's fixes, contract 3)
             if (auto* hid = v["hiddenTracks"].getArray()) for (auto& h : *hid) w->hiddenTracks.push_back (juce::Uuid (h.toString()));
             if (auto* gs = v["groups"].getArray())
@@ -3048,6 +3052,7 @@ juce::uint64 Project::saveHash (const TakeWindowDef& w)
     for (auto& g : w.groups) { h.add (g.lengthSamples); h.add (g.overruns); h.add (g.lostSamples); h.add (g.writeFailed); h.add (g.verified); }     // (the recorder's fields: saved, not undone)
     h.add (w.editTake); h.add (w.editIn); h.add (w.editOut); h.count (w.editTracks.size()); for (auto& t : w.editTracks) h.add (t);
     h.add (w.cursorTake); h.add (w.cursorSeconds); h.add (w.playheadSeconds); h.add (w.overdub); h.add (w.showMarkers); h.add (w.takeMatching);
+    if (! w.tempoClick.isDefault()) h.add (juce::JSON::toString (w.tempoClick.toVar(), true));
     h.count (w.hiddenTracks.size()); for (auto& t : w.hiddenTracks) h.add (t);
     h.count (w.markers.size()); for (auto& m : w.markers) { h.add (m.id); h.add (m.name); h.add (m.seconds); hashFlag (h, m); }
     h.count (w.fixVersions.size()); for (auto& f : w.fixVersions) h.add (juce::JSON::toString (fixVersionToVar (f, juce::File()), true));     // (fermata:Live's fixes: saved, not undone)
@@ -3084,7 +3089,7 @@ void strip (const var& o, std::initializer_list<const char*> keys)
 {
     if (auto* d = o.getDynamicObject()) for (auto* k : keys) d->removeProperty (juce::Identifier (k));
 }
-const std::initializer_list<const char*> kTakeViewKeys = { "editTake", "editIn", "editOut", "editTracks", "cursorTake", "cursorSeconds", "playhead", "hiddenTracks", "overdub", "markers", "showMarkers", "takeMatching", "fixVersions" };   // (fixVersions: fermata:Live's, made outside - saved, never undone)
+const std::initializer_list<const char*> kTakeViewKeys = { "editTake", "editIn", "editOut", "editTracks", "cursorTake", "cursorSeconds", "playhead", "hiddenTracks", "overdub", "markers", "showMarkers", "takeMatching", "fixVersions", "tempoClick" };   // (fixVersions: fermata:Live's, made outside - saved, never undone)
 const std::initializer_list<const char*> kTakeMachineKeys = { "length", "overruns", "lost", "writeFailed", "verified" };     // per take: the recorder's, not the person's (3.1.4)
 const std::initializer_list<const char*> kEditViewKeys = { "markIn", "markOut", "fixIn", "fixOut", "fixTracks", "playhead", "insertIndex", "markers", "feedback", "showFeedback", "showMarkers", "showFxJoins", "laneRows", "showGuide", "autoBefore",
                                                            "versions", "subheading", "compareWith",
@@ -4272,6 +4277,89 @@ bool Project::putBackupInPlace (const juce::File& projectFile, juce::String& err
     if (! filesync::replaceTextSafely (projectFile, top.loadFileAsString(), true, &error)) return false;
     filesync::backupOf (top).deleteFile(); top.deleteFile();
     return true;
+}
+
+std::vector<std::unique_ptr<TakeWindowDef>> Project::backupTakeWindows() const
+{
+    std::vector<std::unique_ptr<TakeWindowDef>> none;
+    if (projectFile == juce::File()) return none;
+    var v;
+    if (filesync::readJsonWithBackup (backupProjectFile(), v, [] (const var& x) { return x.isObject(); }, false) <= 0 || ! isProjectFormat (v["format"].toString())) return none;
+    juce::Array<var> tws;
+    if (auto* old = v["takeWindows"].getArray()) for (auto& w : *old) tws.add (w);
+    if (auto* refs = v["takeWindowFiles"].getArray())
+        for (auto& r : *refs)
+        {
+            var fv;
+            if (filesync::readJsonWithBackup (backupFolder().getChildFile (r["file"].toString()), fv,
+                                              [] (const var& x) { return x.isObject() && x["format"].toString() == kTakeFormat && x["window"].isObject(); }, false) > 0)
+                tws.add (fv["window"]);
+        }
+    // read with a private project (as an imported window is); audio paths in a backup are relative to the project folder
+    Project tmp;
+    tmp.readOnlyLoads = true;
+    tmp.readingFrom = projectFolder();
+    var root = obj();
+    put (root, "format", "Fermata project"); put (root, "version", 1); put (root, "name", "backup");
+    put (root, "tracks", v["tracks"].isArray() ? v["tracks"] : var (juce::Array<var>()));
+    put (root, "takeWindows", tws); put (root, "edits", juce::Array<var>()); put (root, "mixers", juce::Array<var>());
+    if (! tmp.fromVar (root)) return none;
+    return std::move (tmp.takeWindows);
+}
+
+int Project::takesOnlyInBackup() const
+{
+    std::set<String> have;
+    for (auto& w : takeWindows) for (auto& g : w->groups) have.insert (g.id.toString());
+    int n = 0;
+    for (auto& w : backupTakeWindows()) for (auto& g : w->groups) if (have.count (g.id.toString()) == 0) ++n;
+    return n;
+}
+
+Project::BackupTakes Project::adoptBackupTakes (bool intoWindows)
+{
+    BackupTakes out;
+    std::set<String> have;
+    for (auto& w : takeWindows) for (auto& g : w->groups) have.insert (g.id.toString());
+    const auto inside = projectFolder();
+    for (auto& bw : backupTakeWindows())
+    {
+        std::vector<TakeGroup> fresh;
+        for (auto& g : bw->groups) if (have.count (g.id.toString()) == 0) fresh.push_back (g);
+        if (fresh.empty()) continue;
+        double from = fresh.front().startSeconds;
+        for (auto& g : fresh)
+        {
+            from = juce::jmin (from, g.startSeconds);
+            ++out.takes; out.names.add (bw->name + " - take " + bw->displayName (g));
+            if (! intoWindows)                                // only the files: their headers put right, so that they play
+            {
+                for (auto& f : g.files)
+                {
+                    if (! f.file.hasFileExtension ("wav;wave;bwf") || ! f.file.existsAsFile()) continue;
+                    const bool ours = inside != juce::File() && f.file.isAChildOf (inside);
+                    if (wavrepair::inspect (f.file, true, g.lengthSamples <= 0 && ours).wasBroken) { ++out.mended; break; }
+                }
+                continue;
+            }
+            bool strange = false;
+            for (auto& f : g.files) if (findTrack (f.trackId) == nullptr) strange = true;
+            if (strange) ++out.strangeTracks;
+        }
+        if (! intoWindows) continue;
+        auto* w = findTakeWindow (bw->id);
+        if (w == nullptr)                                     // a window made since the last save: made again, with these takes alone
+        {
+            auto made = std::make_unique<TakeWindowDef> (*bw);
+            made->groups.clear(); made->markers.clear();
+            w = made.get(); takeWindows.push_back (std::move (made)); ++out.newWindows;
+        }
+        for (auto& g : fresh) { g.verified = false; w->groups.push_back (g); }
+        w->nextNumber = juce::jmax (w->nextNumber, bw->nextNumber);
+        for (auto& m : bw->markers) if (m.seconds >= from - 1.0e-6 && findMarker (w->markers, m.id) == nullptr) w->markers.push_back (m);
+    }
+    if (intoWindows && out.takes > 0) { recoverTakeNotes(); structureChanged(); }
+    return out;
 }
 
 void Project::mergeWindowFiles (var& root)
