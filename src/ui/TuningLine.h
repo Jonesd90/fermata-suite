@@ -708,7 +708,7 @@ private:
     shows / hides it; a right-click is the menu (onMenu). */
 class Button final : public juce::Button
 {
-public:
+    TD_NAMED_TOGGLE                                           // (4.2.1: its name under the picture - Uikit.h)
     Button() : juce::Button ("Tuning") { setClickingTogglesState (false); }
     std::function<void()> onMenu;
     void mouseDown (const juce::MouseEvent& e) override { if (e.mods.isPopupMenu()) { menuPress = true; if (onMenu) onMenu(); return; } juce::Button::mouseDown (e); }
@@ -717,10 +717,12 @@ public:
     {
         auto b = getLocalBounds().toFloat().reduced (0.5f);
         const bool on = getToggleState();
-        g.setColour (on ? theme::button.brighter (0.35f) : down ? theme::button.brighter (0.2f) : over ? theme::button.brighter (0.1f) : theme::button); g.fillRoundedRectangle (b, 4.0f);
+        const auto fill = on ? theme::button.brighter (0.35f) : down ? theme::button.brighter (0.2f) : over ? theme::button.brighter (0.1f) : theme::button;
+        g.setColour (fill); g.fillRoundedRectangle (b, 4.0f);
         g.setColour (on ? theme::accent : theme::border); g.drawRoundedRectangle (b, 4.0f, on ? 1.6f : 1.0f);
+        b = drawButtonName (g, *this, buttonName, b, fill);
         const float cx = b.getCentreX(), cy = b.getCentreY(), w = juce::jmin (22.0f, b.getWidth() - 8.0f), h = juce::jmin (7.0f, b.getHeight() * 0.3f);
-        g.setColour (theme::text.withAlpha (on ? 0.55f : 0.35f));
+        g.setColour (theme::inkOn (fill).withAlpha (on ? 0.55f : 0.45f));      // (4.2.1: the picture buttons' ink)
         g.drawHorizontalLine ((int) cy, cx - w * 0.5f, cx + w * 0.5f);
         juce::Path p;
         const float xs[] = { -0.5f, -0.3f, -0.1f, 0.1f, 0.3f, 0.5f }, ys[] = { 0.1f, -0.6f, -0.9f, -0.2f, 0.5f, 1.0f };

@@ -1281,18 +1281,45 @@ private:
 };
 
 /** The playhead-mode button: a play triangle with a line to its left. Lit = the playhead moves with the time (stays where you stop). */
+/** 4.2.1: the names in the buttons (Project menu > Names on buttons) - one switch for the picture buttons (IconButton) and the small drawn toggles
+    of the take and edit windows (playhead, WaveColour, compressed waveforms, tuning line, loop). */
+inline bool& buttonNamesShown() { static bool on = true; return on; }
+
+/** 4.2.1 (asked for on 6 December 2026, with a picture: "These 4 icons were not updated. They need the title, resizing to be the same size as the
+    other icons and their hover over descriptions shortening"): the name of a small drawn toggle, written under its picture like a picture button's
+    (IconButton) when names are shown and the button is 30 high or more. Returns where the picture goes: all of 'b' when no name is written. */
+inline juce::Rectangle<float> drawButtonName (juce::Graphics& g, const juce::Component& c, const juce::String& name, juce::Rectangle<float> b, juce::Colour fill)
+{
+    if (! buttonNamesShown() || name.isEmpty() || c.getHeight() < 30) return b;
+    auto all = c.getLocalBounds().reduced (1, 1);
+    auto words = all.removeFromBottom (11);
+    g.setColour (theme::inkOn (fill));
+    g.setFont (juce::FontOptions (9.0f, juce::Font::bold));
+    g.drawFittedText (name, words.withTrimmedBottom (1), juce::Justification::centred, 1, 0.65f);
+    return all.toFloat().reduced (3.0f, 0.0f).withTrimmedTop (1.0f);
+}
+
+/** A small drawn toggle's name (written in it - drawButtonName) and its one-sentence tooltip, as IconButton::setWords. */
+#define TD_NAMED_TOGGLE \
+public: \
+    void setWords (const juce::String& inButton, const juce::String& tip) { buttonName = inButton; setTooltip (tip); repaint(); } \
+private: \
+    juce::String buttonName; \
+public:
+
 class PlayheadModeButton : public juce::Button
 {
-public:
+    TD_NAMED_TOGGLE
     PlayheadModeButton() : juce::Button ({}) { setClickingTogglesState (false); }
     void paintButton (juce::Graphics& g, bool over, bool down) override
     {
         auto b = getLocalBounds().toFloat().reduced (0.5f);
         const bool on = getToggleState();
-        g.setColour (on ? theme::accent : down ? theme::button.brighter (0.2f) : over ? theme::button.brighter (0.1f) : theme::button); g.fillRoundedRectangle (b, 4.0f);
+        const auto fill = on ? theme::accent : down ? theme::button.brighter (0.2f) : over ? theme::button.brighter (0.1f) : theme::button;
+        g.setColour (fill); g.fillRoundedRectangle (b, 4.0f);
         g.setColour (on ? theme::accent.brighter (0.4f) : theme::border); g.drawRoundedRectangle (b, 4.0f, 1.0f);
-        const auto c = b.getCentre();
-        g.setColour (on ? juce::Colours::white : theme::text);
+        const auto c = drawButtonName (g, *this, buttonName, b, fill).getCentre();
+        g.setColour (theme::inkOn (fill));                       // (4.2.1: the ink of the picture buttons - dark on a light key, light on a lit one)
         g.fillRect (c.x - 8.0f, c.y - 6.0f, 2.0f, 12.0f);                                        // the line (where playback began)
         juce::Path tri; tri.addTriangle (c.x - 3.5f, c.y - 6.0f, c.x - 3.5f, c.y + 6.0f, c.x + 7.0f, c.y);
         g.fillPath (tri);
@@ -1345,7 +1372,7 @@ private:
 /** The WaveColour button: a small rainbow. Dim = off; click and it brightens and the waveforms are coloured by their sound. */
 class RainbowButton : public juce::Button
 {
-public:
+    TD_NAMED_TOGGLE
     RainbowButton() : juce::Button ({}) { setClickingTogglesState (false); }
     /** 3.61.0: right-click (fermata: the knock weighting menu). */
     std::function<void()> onMenu;
@@ -1355,8 +1382,10 @@ public:
     {
         auto b = getLocalBounds().toFloat().reduced (0.5f);
         const bool on = getToggleState();
-        g.setColour (on ? theme::button.brighter (0.35f) : down ? theme::button.brighter (0.2f) : over ? theme::button.brighter (0.1f) : theme::button); g.fillRoundedRectangle (b, 4.0f);
+        const auto fill = on ? theme::button.brighter (0.35f) : down ? theme::button.brighter (0.2f) : over ? theme::button.brighter (0.1f) : theme::button;
+        g.setColour (fill); g.fillRoundedRectangle (b, 4.0f);
         g.setColour (on ? theme::accent : theme::border); g.drawRoundedRectangle (b, 4.0f, on ? 1.6f : 1.0f);
+        b = drawButtonName (g, *this, buttonName, b, fill);         // (4.2.1: the picture above its name)
         const auto c = juce::Point<float> (b.getCentreX(), b.getCentreY() + 5.0f);
         static const juce::uint32 cols[] = { 0xffe53935, 0xfffb8c00, 0xfffdd835, 0xff43a047, 0xff1e88e5, 0xff8e24aa };
         for (int i = 0; i < 6; ++i)
@@ -1383,7 +1412,7 @@ private:
     (switch on / off); a right-click calls onMenu (the strength). */
 class CompressWaveButton : public juce::Button
 {
-public:
+    TD_NAMED_TOGGLE
     CompressWaveButton() : juce::Button ({}) { setClickingTogglesState (false); }
     std::function<void()> onMenu;
     void mouseDown (const juce::MouseEvent& e) override { if (e.mods.isPopupMenu()) { menuPress = true; if (onMenu) onMenu(); return; } juce::Button::mouseDown (e); }
@@ -1392,12 +1421,14 @@ public:
     {
         auto b = getLocalBounds().toFloat().reduced (0.5f);
         const bool on = getToggleState();
-        g.setColour (on ? theme::button.brighter (0.35f) : down ? theme::button.brighter (0.2f) : over ? theme::button.brighter (0.1f) : theme::button); g.fillRoundedRectangle (b, 4.0f);
+        const auto fill = on ? theme::button.brighter (0.35f) : down ? theme::button.brighter (0.2f) : over ? theme::button.brighter (0.1f) : theme::button;
+        g.setColour (fill); g.fillRoundedRectangle (b, 4.0f);
         g.setColour (on ? theme::accent : theme::border); g.drawRoundedRectangle (b, 4.0f, on ? 1.6f : 1.0f);
+        b = drawButtonName (g, *this, buttonName, b, fill);         // (4.2.1)
         static const float levels[] = { 0.55f, 0.95f, 0.75f, 1.0f, 0.85f, 0.12f, 0.2f, 0.09f, 0.16f, 0.07f, 0.13f };     // a loud burst, then a quiet one
         const int n = (int) (sizeof (levels) / sizeof (levels[0]));
         const float full = juce::jmin (8.5f, b.getHeight() * 0.38f), cy = b.getCentreY(), x0 = b.getCentreX() - (float) (n - 1);
-        g.setColour (on ? theme::accent : theme::text.withAlpha (0.8f));
+        g.setColour (on ? theme::accent : theme::inkOn (fill).withAlpha (0.85f));       // (4.2.1: the picture buttons' ink when off)
         for (int i = 0; i < n; ++i)
         {
             const float h = juce::jmax (0.8f, full * (on ? std::pow (levels[i], 0.4f) : levels[i]));
@@ -1411,18 +1442,20 @@ private:
 /** The Loop button: two arrows chasing each other round a circle. Grey when off, bright orange when on. */
 class LoopButton : public juce::Button
 {
-public:
+    TD_NAMED_TOGGLE
     LoopButton() : juce::Button ({}) { setClickingTogglesState (true); }
     void paintButton (juce::Graphics& g, bool over, bool down) override
     {
         auto b = getLocalBounds().toFloat().reduced (0.5f);
         const bool on = getToggleState();
         const auto lit = juce::Colour (0xffffa000);
-        g.setColour (on ? lit : down ? theme::button.brighter (0.2f) : over ? theme::button.brighter (0.1f) : theme::button); g.fillRoundedRectangle (b, 4.0f);
+        const auto fill = on ? lit : down ? theme::button.brighter (0.2f) : over ? theme::button.brighter (0.1f) : theme::button;
+        g.setColour (fill); g.fillRoundedRectangle (b, 4.0f);
         g.setColour (on ? lit.brighter (0.5f) : theme::border); g.drawRoundedRectangle (b, 4.0f, on ? 1.6f : 1.0f);
-        const auto ink = on ? juce::Colour (0xff1a1a1a) : theme::text.withAlpha (0.85f);
-        const auto c = b.getCentre();
-        const float r = juce::jmin (b.getWidth(), b.getHeight()) * 0.27f;
+        const auto ink = on ? juce::Colour (0xff1a1a1a) : theme::inkOn (fill).withAlpha (0.9f);
+        const auto pic = drawButtonName (g, *this, buttonName, b, fill);      // (4.2.1: with its name under it the picture is a little bigger in what is left)
+        const auto c = pic.getCentre();
+        const float r = juce::jmin (pic.getWidth(), pic.getHeight()) * (pic == b ? 0.27f : 0.34f);
         const float pi = juce::MathConstants<float>::pi;
         g.setColour (ink);
         for (int k = 0; k < 2; ++k)                                   // two arcs, each ending in an arrow head, going round the same way
@@ -1444,7 +1477,8 @@ enum class Icon { Start, Rewind, Play, Stop, Forward, End, Record, Trim, Bounce,
                   ExportProc, ImportMulti, Markers, FeedbackMarkers, SlipLeft, SlipRight, Shuffle, InsertFlag, NextAtEnd,
                   Overdub, Mark1, Mark2, ToEdit, ToPlayhead, Flag, EditWin, ArmAll, ArmNone, ImportTakes, Search, Denoise, Align, TakeSheet, RoomTone, NoiseMode, ReTimEr, VideoExport, AafExport, Guide,
                   Snip, Glue,              // (3.35.0: the edit window's Snip - scissors - and Glue - a glue pot; added at the end, so the others keep their numbers)
-                  Session };               // (4.2.0: the take window's Session export - a stack of takes with a note on the top one)
+                  Session,                 // (4.2.0: the take window's Session export - a stack of takes with a note on the top one)
+                  Pdf, Camera, Ltc, TempoMap };      // (4.2.1: the PDF, Video, LTC and Tempo map keys, oblong word buttons until then)
 
 inline void drawIcon (juce::Graphics& g, Icon ic, juce::Rectangle<float> area, juce::Colour ink = theme::text)
 {
@@ -1723,6 +1757,51 @@ inline void drawIcon (juce::Graphics& g, Icon ic, juce::Rectangle<float> area, j
             g.setColour (Rd); g.fillEllipse (11.0f, 9.6f, 2.0f, 2.0f);           // the pivot
             break;
         }
+        case Icon::Pdf:
+        {
+            // the score: a page with a folded corner, staves on it, a red PDF band across its foot
+            P page; page.addRoundedRectangle (4.5f, 2.5f, 15, 19, 1.2f); fill (page, Colour (0xfff4f1ea)); g.setColour (W); g.strokePath (page, juce::PathStrokeType (1.0f));
+            tri (15.5f, 2.5f, 19.5f, 2.5f, 19.5f, 6.5f, Dk);
+            for (int st = 0; st < 2; ++st)
+                for (int l = 0; l < 3; ++l) seg (7.0f, 6.0f + 5.0f * (float) st + 1.4f * (float) l, 17.0f, 6.0f + 5.0f * (float) st + 1.4f * (float) l, 0.6f, Colour (0xff4a505c));
+            rect (4.5f, 16.0f, 15.0f, 4.5f, 0.6f, Rd);
+            g.setColour (juce::Colours::white); g.setFont (juce::FontOptions (4.6f, juce::Font::bold));
+            g.drawText ("PDF", juce::Rectangle<float> (4.5f, 16.0f, 15.0f, 4.5f), juce::Justification::centred, false);
+            break;
+        }
+        case Icon::Camera:
+        {
+            // the edit's picture: a film camera - two reels on a body, the lens to the right
+            g.setColour (W); g.drawEllipse (4.0f, 2.5f, 7.0f, 7.0f, 1.4f); g.drawEllipse (11.5f, 2.5f, 7.0f, 7.0f, 1.4f);
+            g.fillEllipse (6.7f, 5.2f, 1.6f, 1.6f); g.fillEllipse (14.2f, 5.2f, 1.6f, 1.6f);
+            P body; body.addRoundedRectangle (2.5f, 10.5f, 15.0f, 9.5f, 1.4f); fill (body, W);
+            tri (17.5f, 15.25f, 22.0f, 11.0f, 22.0f, 19.5f, W);
+            g.setColour (Rd); g.fillEllipse (4.5f, 12.5f, 2.6f, 2.6f);             // the red "recording" light
+            break;
+        }
+        case Icon::Ltc:
+        {
+            // timecode: a run of square pulses (the LTC's bits) under a small clock face
+            g.setColour (W); g.drawEllipse (8.0f, 1.8f, 8.0f, 8.0f, 1.3f);
+            seg (12.0f, 5.8f, 12.0f, 3.6f, 1.1f, W); seg (12.0f, 5.8f, 13.8f, 5.8f, 1.1f, W);
+            P pulses; pulses.startNewSubPath (2.0f, 20.0f);
+            const float xs[] = { 4.5f, 7.0f, 8.5f, 11.0f, 13.5f, 15.0f, 16.5f, 19.5f };
+            float y = 20.0f;
+            for (float x : xs) { pulses.lineTo (x, y); y = y > 16.0f ? 13.0f : 20.0f; pulses.lineTo (x, y); }
+            pulses.lineTo (22.0f, y);
+            g.setColour (Ye); g.strokePath (pulses, juce::PathStrokeType (1.5f, juce::PathStrokeType::mitered, juce::PathStrokeType::square));
+            break;
+        }
+        case Icon::TempoMap:
+        {
+            // the click: a metronome - its body, the pendulum swung to one side with its weight
+            P body; body.startNewSubPath (8.5f, 2.5f); body.lineTo (15.5f, 2.5f); body.lineTo (19.5f, 21.0f); body.lineTo (4.5f, 21.0f); body.closeSubPath();
+            g.setColour (W); g.strokePath (body, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            rect (4.5f, 17.0f, 15.0f, 4.0f, 0.8f, W);
+            seg (12.0f, 16.0f, 17.5f, 4.5f, 1.4f, Ye);
+            g.setColour (Ye); g.fillRoundedRectangle (14.0f, 8.2f, 3.6f, 2.8f, 0.6f);
+            break;
+        }
         case Icon::Session:
         {
             // every take of the session, to send: three cards one behind the other, a quaver on the front one
@@ -1861,7 +1940,7 @@ public:
         is on and the button is high enough), and the whole of its tooltip - its name, its key and one short sentence. */
     void setWords (const juce::String& inButton, const juce::String& tip) { caption = inButton; label.clear(); setTooltip (tip); repaint(); }
     /** Project menu > Names on buttons. The take and edit windows give their picture buttons more room while it is on. */
-    static bool& showNames() { static bool on = true; return on; }
+    static bool& showNames() { return buttonNamesShown(); }
     /** Drawn like the Next Take box (corners of 5, a light outline) with its text in the top third and the picture below (the take window's big record button). */
     void setBoxLook (bool on) { boxLook = on; repaint(); }
     juce::String getTooltip() override

@@ -5049,11 +5049,12 @@ EditWindowComponent::EditWindowComponent (AppContext& a, const juce::Uuid& id) :
         if (auto* e = edit())
         {
             e->showLtc = ! e->showLtc;
-            ltcButton.setButtonText (e->showLtc ? juce::String::fromUTF8 ("\xE2\x96\xBC LTC") : juce::String::fromUTF8 ("\xE2\x96\xB6 LTC"));
+            ltcButton.setToggleState (e->showLtc, juce::dontSendNotification);     // (4.2.1: lit while the LTC track is shown)
             app.project.changed(); timeline->repaint();
         }
     };
-    if (auto* e0 = edit()) if (e0->showLtc) ltcButton.setButtonText (juce::String::fromUTF8 ("\xE2\x96\xBC LTC"));
+    ltcButton.setColour (juce::TextButton::buttonOnColourId, theme::accent);
+    if (auto* e0 = edit()) ltcButton.setToggleState (e0->showLtc, juce::dontSendNotification);
     guideToggle.setTooltip ("Shows or hides the visual guide: a take (or part of one) of one track, shown above the tracks to line the edit's timing up against - "
                             "for example the run-through recorded at the start of the session. Set it in a take window: right-click a track's clip > Use as edit window visual guide track. "
                             "Drag the guide sideways to line it up; its S plays it on its own. It never plays with the edit and is never bounced.");
@@ -5180,6 +5181,18 @@ EditWindowComponent::EditWindowComponent (AppContext& a, const juce::Uuid& id) :
     markersToggle.setWords ("Markers", "Markers: shows or hides your markers.");
     feedbackToggle.setWords ("Comments", "Feedback markers: shows or hides the listeners' comments.");
     guideToggle.setWords ("Guide", "Visual guide: shows or hides the guide take above the tracks.");
+    // 4.2.1 (asked for on 6 December 2026: "These 4 icons were not updated. They need the title, resizing to be the same size as the other icons and their
+    // hover over descriptions shortening ... PDF, Video and LTC should also have some little icons and made into squares"): the small toggles and the
+    // word keys get their names and one-sentence tooltips like the rest. What their tooltips said in full is in docs/BUTTONS.md.
+    playheadMode.setWords ("Playhead", "Playhead: lit, Play carries on from where you stopped; off, it goes back to where it began.");
+    waveColourBtn.setWords ("Colour", "WaveColour: colours the waveforms by their sound (right-click: how readily a knock shows black).");
+    waveCompressBtn.setWords ("Compress", "Compressed waveforms: draws quiet passages bigger - the picture only (right-click: how much).");
+    tuningBtn.setWords ("Tuning", "Tuning line: shows the ensemble's tuning across each take (right-click: its settings).");
+    loopToggle.setWords ("Loop", "Loop [L]: Play repeats the part between marks 1 and 2 until you stop it.");
+    scoreButton.setWords ("PDF", "Score: opens or closes this edit's PDF (right-click: choose another).");
+    pictureButton.setWords ("Video", "Video: opens or closes the edit's picture (right-click: the video's menu).");
+    ltcButton.setIcon (Icon::Ltc, {});
+    ltcButton.setWords ("LTC", "LTC: shows or hides this edit's timecode track.");
     setSize (juce::jlimit (900, 1700, juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()->userArea.getWidth() - 60), 420);
 }
 
@@ -5215,13 +5228,13 @@ void EditWindowComponent::resized()
     {
         return std::vector<FlowItem>
         {
-            { &startButton, IW, IH, 2 }, { &backButton, IW, IH, 2 }, { &playButton, IW, IH, 2 }, { &fwdButton, IW, IH, 2 }, { &endTransportButton, IW, IH, 6 }, { &playheadMode, 34, grid::btnH, 2 }, { &waveColourBtn, 34, grid::btnH, 2 }, { &waveCompressBtn, 34, grid::btnH, 2 }, { &tuningBtn, 34, grid::btnH, 2 }, { &loopToggle, 34, grid::btnH, 14 },
+            { &startButton, IW, IH, 2 }, { &backButton, IW, IH, 2 }, { &playButton, IW, IH, 2 }, { &fwdButton, IW, IH, 2 }, { &endTransportButton, IW, IH, 6 }, { &playheadMode, IW, IH, 2 }, { &waveColourBtn, IW, IH, 2 }, { &waveCompressBtn, IW, IH, 2 }, { &tuningBtn, IW, IH, 2 }, { &loopToggle, IW, IH, 14 },
             { &trimButton, IW, IH, 2 }, { &snipButton, IW, IH, 2 }, { &glueButton, IW, IH, 8 }, { &deleteButton, IW, IH, 14 },
             { &leftButton, IW, IH, 2 }, { &rightButton, IW, IH, 6 }, { &endButton, IW, IH, 14 },
-            { &bounceButton, IW, IH, 2 }, { &videoButton, IW, IH, 2 }, { &aafButton, IW, IH, 2 }, { &mixerButton, IW, IH, 6 }, { &ltcButton, 74, grid::btnH, 6 }, { &guideToggle, IW, IH, 14 },
+            { &bounceButton, IW, IH, 2 }, { &videoButton, IW, IH, 2 }, { &aafButton, IW, IH, 2 }, { &mixerButton, IW, IH, 6 }, { &ltcButton, IW, IH, 6 }, { &guideToggle, IW, IH, 14 },
             { &automationButton, IW, IH, 14 },
             { &pitchButton, IW, IH, 2 }, { &repairButton, IW, IH, 2 }, { &roomToneButton, IW, IH, 2 }, { &noiseModeButton, IW, IH, 2 }, { &reharmoniserButton, IW, IH, 2 }, { &retimerButton, IW, IH, 10 }, { &exportProcButton, IW + 8, IH, 2 }, { &undoFixButton, IW, IH, 14 }, { &alignButton, IW, IH, 14 },
-            { &tracksButton, IW, IH, 2 }, { &importButton, IW + 8, IH, 14 }, { &feedbackButton, IW, IH, 8 }, { &markersToggle, IW, IH, 2 }, { &feedbackToggle, IW + 8, IH, 8 }, { &scoreButton, 44, grid::btnH, 2 }, { &pictureButton, 52, grid::btnH, 14 },
+            { &tracksButton, IW, IH, 2 }, { &importButton, IW + 8, IH, 14 }, { &feedbackButton, IW, IH, 8 }, { &markersToggle, IW, IH, 2 }, { &feedbackToggle, IW + 8, IH, 8 }, { &scoreButton, IW, IH, 2 }, { &pictureButton, IW, IH, 14 },
             { &slipLeftToggle, IW + 8, IH, 2 }, { &slipRightToggle, IW + 8, IH, 6 }, { &shuffleToggle, IW, IH, 2 }, { &insertFlagToggle, IW, IH, 14 }
         };
     };
@@ -6110,6 +6123,7 @@ void EditWindowComponent::timerCallback()
     if (shownKnock != knockweight::level().load()) { shownKnock = knockweight::level().load(); waveColourBtn.repaint(); }     // (3.61.0: its dots)
     if (waveCompressBtn.getToggleState() != (app.waveCompress[AppContext::waveEdit] > 0)) { waveCompressBtn.setToggleState (app.waveCompress[AppContext::waveEdit] > 0, juce::dontSendNotification); repaint(); }
     if (app.windowIsOpen) { const bool on = app.windowIsOpen (score::windowKey (editId)); if (scoreButton.getToggleState() != on) scoreButton.setToggleState (on, juce::dontSendNotification); }
+    if (auto* el = edit(); el != nullptr && ltcButton.getToggleState() != el->showLtc) ltcButton.setToggleState (el->showLtc, juce::dontSendNotification);     // (4.2.1: lit while the LTC track is shown, whichever version is up)
     if (const bool on = video::pictureOpen (app, editId); pictureButton.getToggleState() != on) { pictureButton.setToggleState (on, juce::dontSendNotification); timeline->repaint(); }     // (3.68.0: lit while the picture is open)     // (lit while the score is open)
     if (app.windowIsOpen)         // Trim and Bounce Out are lit only while their window is open (closing the Bounce Out window also ends a bounce that is running)
     {

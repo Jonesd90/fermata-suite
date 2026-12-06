@@ -99,11 +99,11 @@ private:
     void fillSendBox();
     bool updatingSendBox = false;
     IconButton armAllButton { "Arm all" }, armNoneButton { "Arm none" };
-    juce::TextButton ltcButton { juce::String::fromUTF8 ("\xE2\x96\xB6 LTC") };       // the triangle: shows / hides the LTC track
+    IconButton ltcButton { "LTC" };                     // shows / hides the LTC track - lit while it is shown (4.2.1: a picture button, was "> LTC" / "v LTC")
     IconButton recordButton { "REC  [R]" }, playButton { "Play [Space]" }, startButton { "|<" }, backButton { "<<" }, fwdButton { ">>" }, endTransportButton { ">|" }, bounceButton { "Bounce Out..." },
                pitchButton { "Pitch..." }, repairButton { "Repair & DeClick..." }, undoFixButton { "Undo fix" };
     juce::TextButton zoomInButton { "+" }, zoomOutButton { "-" };
-    juce::TextButton tempoMapButton { "Tempo map" };    // 4.0.0: this window's tempo map and its click (the 0 key starts and stops it); lit while it plays
+    IconButton tempoMapButton { "Tempo map" };    // 4.0.0: this window's tempo map and its click (the 0 key starts and stops it); lit while it plays
     bool tempoMapLit = false;
     bool shownNames = true;                             // (4.1.0: the picture buttons were laid out with their names in them)
     bool zoomKeysInFlow = false;                        // (4.2.0: a narrow window - the zoom keys are with the buttons under the head)

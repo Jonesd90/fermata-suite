@@ -99,7 +99,8 @@ private:
                slipLeftToggle { "Slip Left" }, slipRightToggle { "Slip Right" }, shuffleToggle { "Shuffle" }, insertFlagToggle { "Insert flag" }, markersToggle { "Markers" }, feedbackToggle { "Feedback markers" },
                guideToggle { "Guide" };                     // (3.10.0: a picture - a tour guide with a flag - instead of the word)
     bool shownNames = true;                                   // (4.1.0: the picture buttons were laid out with their names in them)
-    juce::TextButton zoomInButton { "+" }, zoomOutButton { "-" }, ltcButton { juce::String::fromUTF8 ("\xE2\x96\xB6 LTC") };
+    juce::TextButton zoomInButton { "+" }, zoomOutButton { "-" };
+    IconButton ltcButton { "LTC" };                     // shows / hides the LTC track - lit while it is shown (4.2.1: a picture button, was "> LTC" / "v LTC")
     LoopButton loopToggle;
     PlayheadModeButton playheadMode;
     RainbowButton waveColourBtn;

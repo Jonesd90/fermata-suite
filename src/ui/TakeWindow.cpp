@@ -2743,6 +2743,19 @@ TakeWindowComponent::TakeWindowComponent (AppContext& a, const juce::Uuid& wid) 
     sessionButton.setWords ("Session", "Session export: the music of every take here, through a mixer, as files for someone to audition.");
     overdubBox.setWords ("Overdub", "Overdub: pieces sent to the edit are laid over what is already there.");
     markersToggle.setWords ("Markers", "Markers: shows or hides your markers.");
+    // 4.2.1 (asked for on 6 December 2026: "These 4 icons were not updated. They need the title, resizing to be the same size as the other icons and their
+    // hover over descriptions shortening ... PDF, Video and LTC should also have some little icons and made into squares"): the small toggles and the
+    // word keys get their names and one-sentence tooltips like the rest. What their tooltips said in full is in docs/BUTTONS.md.
+    playheadMode.setWords ("Playhead", "Playhead: lit, Play carries on from where you stopped; off, it goes back to where it began.");
+    waveColourBtn.setWords ("Colour", "WaveColour: colours the waveforms by their sound (right-click: how readily a knock shows black).");
+    waveCompressBtn.setWords ("Compress", "Compressed waveforms: draws quiet passages bigger - the picture only (right-click: how much).");
+    tuningBtn.setWords ("Tuning", "Tuning line: shows the ensemble's tuning across each take (right-click: its settings).");
+    loopToggle.setWords ("Loop", "Loop [L]: Play repeats the part between marks 1 and 2 until you stop it.");
+    scoreButton.setWords ("PDF", "Score: opens or closes the PDF of the edit these takes go into (right-click: choose another).");
+    ltcButton.setWords ("LTC", "LTC: shows or hides this window's timecode track.");
+    tempoMapButton.setIcon (Icon::TempoMap, {}); ltcButton.setIcon (Icon::Ltc, {});
+    tempoMapButton.setWords ("Tempo map", "Tempo map: builds this window's click; the 0 key starts and stops it.");
+    ltcButton.setColour (juce::TextButton::buttonOnColourId, theme::accent);
     setSize (juce::jlimit (900, 1700, juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()->userArea.getWidth() - 60), 520);
 }
 
@@ -2781,8 +2794,7 @@ void TakeWindowComponent::updateLtcButton()
 {
     auto* w = def();
     const bool on = w != nullptr && w->showLtc;
-    ltcButton.setButtonText (on ? juce::String::fromUTF8 ("\xE2\x96\xBC LTC") : juce::String::fromUTF8 ("\xE2\x96\xB6 LTC"));
-    ltcButton.setToggleState (on, juce::dontSendNotification);
+    ltcButton.setToggleState (on, juce::dontSendNotification);       // (4.2.1: lit while the LTC track is shown - the triangle in its words did that before)
 }
 
 void TakeWindowComponent::resized()
@@ -2797,11 +2809,11 @@ void TakeWindowComponent::resized()
     {
         return std::vector<FlowItem>
         {
-            { &startButton, IW, IH, 2 }, { &backButton, IW, IH, 2 }, { &playButton, IW, IH, 2 }, { &fwdButton, IW, IH, 2 }, { &endTransportButton, IW, IH, 6 }, { &playheadMode, 34, grid::btnH, 2 }, { &waveColourBtn, 34, grid::btnH, 2 }, { &waveCompressBtn, 34, grid::btnH, 2 }, { &tuningBtn, 34, grid::btnH, 2 }, { &loopToggle, 34, grid::btnH, 14 },
+            { &startButton, IW, IH, 2 }, { &backButton, IW, IH, 2 }, { &playButton, IW, IH, 2 }, { &fwdButton, IW, IH, 2 }, { &endTransportButton, IW, IH, 6 }, { &playheadMode, IW, IH, 2 }, { &waveColourBtn, IW, IH, 2 }, { &waveCompressBtn, IW, IH, 2 }, { &tuningBtn, IW, IH, 2 }, { &loopToggle, IW, IH, 14 },
             { &editInButton, IW, IH, 2 }, { &editOutButton, IW, IH, 6 }, { &toEditButton, IW, IH, 2 }, { &toEditAtButton, IW, IH, 2 }, { &overdubBox, IW, IH, 6 }, { &markersToggle, IW, IH, 14 },
-            { &editWindowButton, IW, IH, 2 }, { &bounceButton, IW, IH, 6 }, { &scoreButton, 44, grid::btnH, 14 },
-            { &ltcButton, 74, grid::btnH, 14 }, { &armAllButton, IW, IH, 2 }, { &armNoneButton, IW, IH, 14 },
-            { &importButton, IW, IH, 6 }, { &pitchButton, IW, IH, 2 }, { &repairButton, IW, IH, 6 }, { &exportProcButton, IW, IH, 2 }, { &undoFixButton, IW, IH, 14 }, { &barSearchButton, IW, IH, 14 }, { &alignButton, IW, IH, 2 }, { &takeSheetButton, IW, IH, 2 }, { &sessionButton, IW, IH, 14 }, { &tempoMapButton, 88, grid::btnH, 14 }
+            { &editWindowButton, IW, IH, 2 }, { &bounceButton, IW, IH, 6 }, { &scoreButton, IW, IH, 14 },
+            { &ltcButton, IW, IH, 14 }, { &armAllButton, IW, IH, 2 }, { &armNoneButton, IW, IH, 14 },
+            { &importButton, IW, IH, 6 }, { &pitchButton, IW, IH, 2 }, { &repairButton, IW, IH, 6 }, { &exportProcButton, IW, IH, 2 }, { &undoFixButton, IW, IH, 14 }, { &barSearchButton, IW, IH, 14 }, { &alignButton, IW, IH, 2 }, { &takeSheetButton, IW, IH, 2 }, { &sessionButton, IW, IH, 14 }, { &tempoMapButton, IW, IH, 14 }
         };
     };
     auto items = itemsFor (shownNames ? 46 : 34, shownNames ? 32 : 26);

@@ -2620,6 +2620,16 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.2.1 - the last buttons with names (6 December 2026)
+
+- `drawButtonName` (src/ui/Uikit.h) writes a small toggle's name as IconButton does (9 pt bold, the bottom 11 pixels, while names are shown and
+  the button is 30 high or more) and gives back the rest for the picture; each toggle draws its picture in that. `TD_NAMED_TOGGLE` is the
+  `setWords` and the name the five toggle classes share (tuning::Button in TuningLine.h too). The loop's arrows are drawn a little bigger in
+  the smaller picture area (0.34 of it, 0.27 without a name).
+- ScoreButton (ScoreWindow.h) and video::MenuButton (Video.h) are IconButtons now; LTC and Tempo map are plain IconButtons. LTC shows the track
+  being shown by its toggle state, set from `showLtc` (take window: updateLtcButton; edit window: also on its timer, so a version change is
+  followed). All of them are IW x IH in the head's flow, so the squeezing in HeadButtons.h treats them as the other picture buttons.
+
 ## 4.2.0 - the Complete Session Takes export, the music finder, the take window's head (6 December 2026)
 
 What the user sees: CHANGELOG.md. How it is made:

@@ -1601,13 +1601,13 @@ private:
 };
 
 /** The Edit window's PDF key: a click opens / closes the score (and asks for the file when the edit has none); a right-click is its menu. */
-class ScoreButton : public juce::TextButton
+class ScoreButton : public IconButton            // (4.2.1: a picture button with its name, was a word button)
 {
 public:
-    ScoreButton() : juce::TextButton ("PDF") {}
+    ScoreButton() : IconButton ("PDF") { setIcon (Icon::Pdf, {}); }
     std::function<void()> onMenu;
-    void mouseDown (const juce::MouseEvent& e) override { if (e.mods.isPopupMenu()) { menuPress = true; if (onMenu) onMenu(); return; } menuPress = false; juce::TextButton::mouseDown (e); }
-    void mouseUp (const juce::MouseEvent& e) override { if (menuPress) { menuPress = false; return; } juce::TextButton::mouseUp (e); }
+    void mouseDown (const juce::MouseEvent& e) override { if (e.mods.isPopupMenu()) { menuPress = true; if (onMenu) onMenu(); return; } menuPress = false; IconButton::mouseDown (e); }
+    void mouseUp (const juce::MouseEvent& e) override { if (menuPress) { menuPress = false; return; } IconButton::mouseUp (e); }
 private:
     bool menuPress = false;
 };

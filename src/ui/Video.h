@@ -79,13 +79,13 @@ bool soundOn (const EditDef&);
 void setSound (AppContext&, EditDef&, bool on);
 
 /** A text button that also has a right-click menu (the edit window's Video key). */
-class MenuButton : public juce::TextButton
+class MenuButton : public IconButton             // (4.2.1: a picture button with its name, was a word button)
 {
 public:
-    using juce::TextButton::TextButton;
+    explicit MenuButton (const juce::String& name) : IconButton (name) { setIcon (Icon::Camera, {}); }
     std::function<void()> onMenu;
-    void mouseDown (const juce::MouseEvent& e) override { if (e.mods.isPopupMenu()) { menuPress = true; if (onMenu) onMenu(); return; } menuPress = false; juce::TextButton::mouseDown (e); }
-    void mouseUp (const juce::MouseEvent& e) override { if (menuPress) { menuPress = false; return; } juce::TextButton::mouseUp (e); }
+    void mouseDown (const juce::MouseEvent& e) override { if (e.mods.isPopupMenu()) { menuPress = true; if (onMenu) onMenu(); return; } menuPress = false; IconButton::mouseDown (e); }
+    void mouseUp (const juce::MouseEvent& e) override { if (menuPress) { menuPress = false; return; } IconButton::mouseUp (e); }
 private:
     bool menuPress = false;
 };

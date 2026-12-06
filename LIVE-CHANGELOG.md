@@ -8,6 +8,13 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.33
+Built 6 December 2026 (the conversation for both programs), with fermata 4.2.1. Nothing of fermata:Live's own changed.
+- **Shared:** `src/ui/Uikit.h` - the small drawn toggles (fermata:Live's take window uses LoopButton) can have a name written under their
+  picture (`setWords`); fermata:Live gives them none, so they look as before. `buttonNamesShown()` is the switch fermata's picture buttons
+  used through IconButton::showNames(). Four new pictures in `Icon`, added at the end.
+- To test: fermata:Live's take window's loop button looks and works as before.
+
 ## 0.10.32
 Built 6 December 2026 (the conversation for both programs), with fermata 4.2.0. Nothing of fermata:Live's own changed.
 - **Shared:** fermata's music finder and Complete Session Takes export are in the shared core: `src/core/MusicFind.h` and

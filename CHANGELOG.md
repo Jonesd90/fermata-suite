@@ -6,6 +6,28 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.2.1
+Built 6 December 2026 (the conversation for both programs). The last of the take and edit windows' buttons made like the rest.
+
+Asked for on 6 December 2026, with pictures of the edit window: "These 4 icons were not updated. They need the title, resizing to be the same size
+as the other icons and their hover over descriptions shortening, inline with the other icons ... Also, PDF, Video and LTC should also have some
+little icons and made into squares, rather than oblong buttons please."
+- **The small toggles beside the transport** - Playhead, Colour (WaveColour), Compress (compressed waveforms), Tuning and Loop - are now the
+  size of the other picture buttons, with their names in them under their pictures, and one-sentence tooltips. Their pictures are as they
+  were (the rainbow's knock dots too). With Project > Names on buttons off they are as small as the others.
+- **PDF, Video and LTC are square picture buttons** with names: a page of music with a red PDF band (PDF), a film camera (Video), a small
+  clock over a run of timecode pulses (LTC). **The take window's Tempo map key is one too** (a metronome): it was the same kind of oblong
+  word button beside them.
+- **LTC is lit while its track is shown** (its words had a triangle pointing down then). In the edit window it follows the version shown.
+- What the nine tooltips said in full is in `docs/BUTTONS.md`, for the manual.
+- **Shared:** `src/ui/Uikit.h` - the switch for names in buttons is `buttonNamesShown()` (IconButton::showNames() is the same switch), and the
+  small toggles (PlayheadModeButton, RainbowButton, CompressWaveButton, LoopButton) take a name with `setWords`; one without a name is drawn
+  as before. Four new pictures: `Icon::Pdf`, `Camera`, `Ltc`, `TempoMap`.
+
+### Checked here
+- Both programs' windows compiled; the take and edit windows drawn off the screen at 1920, 1536, 1440 and 1280 pixels wide (see the notes).
+- Not tried with a mouse: each button's click and right-click are as before (only their drawing and size changed), but untried.
+
 ## 4.2.0
 Built 6 December 2026 (the conversation for both programs), with Claude Fable. The Complete Session Takes export and the music finder behind
 it, and the take window's head put back on two lines.

@@ -2,6 +2,8 @@
 
 Until fermata 4.1.0 each picture button's tooltip explained everything the button does. From 4.1.0 the tooltip is the button's name, its key and
 one short sentence, and the full explanations are kept here, word for word as they were, to be worked into the manual.
+From 4.2.1 the small toggles (playhead, WaveColour, compressed waveforms, tuning line, loop) and the PDF, Video, LTC and Tempo map keys are
+picture buttons with their names too; their entries are at the end of each window's list.
 `src/ui/TakeWindow.cpp` and `src/ui/EditWindow.cpp` hold the short texts (the `setWords` lines at the end of each window's constructor).
 
 ## Take window
@@ -129,6 +131,46 @@ one short sentence, and the full explanations are kept here, word for word as th
 - In the button: **Session**
 - Tooltip now: Session export: the music of every take here, through a mixer, as files for someone to audition.
 - In full (new in 4.2.0): Opens the Exports window on its Full Session Export page for this take window, and switches the music finder on for the window: fermata looks at each take between takes (never while recording) and finds where its music starts and ends - by pitched sound and breaths, not by loudness - and the take window greys the rest of each take. Drag an edge of the music to put it right, or right-click a take > Music. The export writes every take that has music (DUDs too), from a few seconds before its music to a few seconds after, through the mixer chosen, all with one gain so the loudest peak of them all is at the level asked for, into the project's Complete Session Takes folder.
+
+### Playhead behaviour
+- In the button: **Playhead**
+- Tooltip now: Playhead: lit, Play carries on from where you stopped; off, it goes back to where it began.
+- In full (the tooltip until 4.2.0): Playhead behaviour. Lit: the playhead moves with the time, so after Stop the next Play carries on from where you stopped. Off: it jumps back to where playback began. (The same setting in every window.)
+
+### WaveColour
+- In the button: **Colour**
+- Tooltip now: WaveColour: colours the waveforms by their sound (right-click: how readily a knock shows black).
+- In full (the tooltip until 4.2.0): WaveColour. Lit: the waveforms are coloured by their sound. The hue is the pitch (red low, green middle, blue high); vivid colour is a clear note, pale colour is noise; BLACK is a thump below 100 Hz, such as a kicked mic stand (right-click: how readily a quieter knock is drawn black - Normal, Light, Medium, Strong). A take is coloured while it records, too, when this is lit before Record (take window). Off: ordinary waveforms. (The same in every window.)
+
+### Compressed waveforms
+- In the button: **Compress**
+- Tooltip now: Compressed waveforms: draws quiet passages bigger - the picture only (right-click: how much).
+- In full (the tooltip until 4.2.0): Compressed waveforms (the picture only, never the sound). Lit: quiet passages are drawn much bigger and loud ones a little smaller, so music that swings from fff to ppp shows both. Click: on / off. Right-click: Light, Medium or Strong. (The take, edit and trim windows each have their own; remembered.)
+
+### Tuning line
+- In the button: **Tuning**
+- Tooltip now: Tuning line: shows the ensemble's tuning across each take (right-click: its settings).
+- In full (the tooltip until 4.2.0): Tuning line. Lit: a lane under the take banners shows the ensemble's tuning across each take - green on pitch, red going sharp, blue going flat (+-25 c across the lane), measured while a take records and kept with it. Right-click: Relative (from where each take starts) or Absolute (from A = 440 Hz, or the A you set), the tracks it is measured from, show / hide. Hover over the line for the value. (The same in every window.)
+
+### Loop [L]
+- In the button: **Loop**
+- Tooltip now: Loop [L]: Play repeats the part between marks 1 and 2 until you stop it.
+- In full (the tooltip until 4.2.0): Loop: when lit, Play repeats the area between marks 1 and 2 (the same marks the pitch and repair tools use) over and over until you press Stop. Key L.
+
+### Score (PDF)
+- In the button: **PDF**
+- Tooltip now: Score: opens or closes the PDF of the edit these takes go into (right-click: choose another).
+- In full (the tooltip until 4.2.0): The score (a PDF) of the edit this window's takes go into ("To edit goes into"): the same score as that edit window's PDF key, with the takes' brackets. Click: open / close it. The first time it asks for the PDF and keeps a copy of it in the project's PDFs folder (with no edit yet, the edit is made first, as the Edit window key makes it). Right-click: choose another PDF, or take the score off the edit. (A word button, "PDF", until 4.2.0.)
+
+### LTC
+- In the button: **LTC**
+- Tooltip now: LTC: shows or hides this window's timecode track.
+- In full (the tooltip until 4.2.0): Show or hide the LTC (timecode) track of this window. The LTC is recorded with every take on the track named LTC; choose its input with the LTC IN lamp in the top bar. (A word button until 4.2.0, its triangle pointing down while the track was shown; now it is lit then.)
+
+### Tempo map [0 starts and stops the click]
+- In the button: **Tempo map**
+- Tooltip now: Tempo map: builds this window's click; the 0 key starts and stops it.
+- In full (the tooltip until 4.2.0): Tempo map: build a click that follows the piece's tempos and time signatures (with tempo changes and a count-in) for this take window. The 0 key starts and stops it, recording or not; it is never recorded. Lit while it plays. (A word button until 4.2.0.)
 
 ## Edit window
 
@@ -311,3 +353,43 @@ one short sentence, and the full explanations are kept here, word for word as th
 - In the button: **Guide**
 - Tooltip now: Visual guide: shows or hides the guide take above the tracks.
 - In full (the tooltip until 4.1.0): Shows or hides the visual guide: a take (or part of one) of one track, shown above the tracks to line the edit's timing up against - for example the run-through recorded at the start of the session. Set it in a take window: right-click a track's clip > Use as edit window visual guide track. Drag the guide sideways to line it up; its S plays it on its own. It never plays with the edit and is never bounced.
+
+### Playhead behaviour
+- In the button: **Playhead**
+- Tooltip now: Playhead: lit, Play carries on from where you stopped; off, it goes back to where it began.
+- In full (the tooltip until 4.2.0): Playhead behaviour. Lit: the playhead moves with the time, so after Stop the next Play carries on from where you stopped. Off: it jumps back to where playback began. (The same setting in every window.)
+
+### WaveColour
+- In the button: **Colour**
+- Tooltip now: WaveColour: colours the waveforms by their sound (right-click: how readily a knock shows black).
+- In full (the tooltip until 4.2.0): WaveColour. Lit: the waveforms are coloured by their sound. The hue is the pitch (red low, green middle, blue high); vivid colour is a clear note, pale colour is noise; BLACK is a thump below 100 Hz, such as a kicked mic stand (right-click: how readily a quieter knock is drawn black - Normal, Light, Medium, Strong). A take is coloured while it records, too, when this is lit before Record (take window). Off: ordinary waveforms. (The same in every window.)
+
+### Compressed waveforms
+- In the button: **Compress**
+- Tooltip now: Compressed waveforms: draws quiet passages bigger - the picture only (right-click: how much).
+- In full (the tooltip until 4.2.0): Compressed waveforms (the picture only, never the sound). Lit: quiet passages are drawn much bigger and loud ones a little smaller, so music that swings from fff to ppp shows both. Click: on / off. Right-click: Light, Medium or Strong. (The take, edit and trim windows each have their own; remembered.)
+
+### Tuning line
+- In the button: **Tuning**
+- Tooltip now: Tuning line: shows the ensemble's tuning across each take (right-click: its settings).
+- In full (the tooltip until 4.2.0): Tuning line. Lit: a lane under the take banners shows the ensemble's tuning across each take - green on pitch, red going sharp, blue going flat (+-25 c across the lane), measured while a take records and kept with it. Right-click: Relative (from where each take starts) or Absolute (from A = 440 Hz, or the A you set), the tracks it is measured from, show / hide. Hover over the line for the value. (The same in every window.)
+
+### Loop [L]
+- In the button: **Loop**
+- Tooltip now: Loop [L]: Play repeats the part between marks 1 and 2 until you stop it.
+- In full (the tooltip until 4.2.0): Loop: when lit, Play repeats the area between marks 1 and 2 (the same marks the pitch and repair tools use) over and over until you press Stop. Key L.
+
+### Score (PDF)
+- In the button: **PDF**
+- Tooltip now: Score: opens or closes this edit's PDF (right-click: choose another).
+- In full (the tooltip until 4.2.0): The score of this edit (a PDF), in a window of its own that you can pin. Click: open / close it. The first time it asks for the PDF and keeps a copy of it in the project's PDFs folder. Right-click: choose another PDF, or take the score off this edit. (A word button, "PDF", until 4.2.0.)
+
+### Video
+- In the button: **Video**
+- Tooltip now: Video: opens or closes the edit's picture (right-click: the video's menu).
+- In full (the tooltip until 4.2.0): The edit's video. Click: open / close the picture (the first time, it asks for the video file and lines it up with the music: by its timecode, else by the camera's sound). Right-click: add more, the camera's sound, show / hide the video lane. (A word button until 4.2.0.)
+
+### LTC
+- In the button: **LTC**
+- Tooltip now: LTC: shows or hides this edit's timecode track.
+- In full (the tooltip until 4.2.0): Show or hide the LTC (timecode) track of this edit. The LTC pieces never fade or crossfade: each starts hard, and stops one sample before the next piece's fade-in begins. (A word button until 4.2.0, its triangle pointing down while the track was shown; now it is lit then.)
