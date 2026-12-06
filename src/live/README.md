@@ -36,7 +36,7 @@ because the program is not signed: click **More info**, then **Run anyway**.
    (Esc five times on the Fixer's keyboard, Let go, or closing the Fixer).
 5. **Mixer**: what you hear (live and when playing back) and what **Bounce out** uses. The Fixer's **Mixer** button opens its own, on its own
    outputs (3-4 unless you choose others; 1-2 on a device with two outputs).
-6. **Bounce out**: a take, whole or between marks 1 and 2 (keys 1 and 2 in the take window), to a stereo WAV in the project's Bounced Media folder.
+6. **Bounce out**: a take, whole or between marks 1 and 2 (keys 1 and 2 in the take window), to a stereo WAV in the project's _Bounced Media folder (Bounced Media in a project from before fermata 4.1.0 that has not been renamed).
 7. Close fermata:Live, then open the project in fermata: the takes, the flags (as markers, with the notes and replies) and the fix versions are
    there. (Open a project in one program at a time: the two do not yet stop each other from saving over the same project.)
 

@@ -128,7 +128,7 @@ juce::String masterRenderFingerprint (const Project& cp, const EditDef& e, const
 {
     auto& p = const_cast<Project&> (cp);
     juce::var ev = p.editToVar (e);
-    removeKeys (ev, { "name", "window", "insertIndex", "markIn", "markOut", "fixIn", "fixOut", "fixTracks", "playhead", "trackIds" });   // (where the cursor is does not change the sound)
+    removeKeys (ev, { "name", "window", "insertIndex", "insertSample", "markIn", "markOut", "fixIn", "fixOut", "fixTracks", "playhead", "trackIds" });   // (where the cursor is does not change the sound)
     const auto editId = e.id.toString();
     FpHash h;                                                                        // (3.45.1: fed part by part - see FpHash)
     describe (ev, "E", editId, h);

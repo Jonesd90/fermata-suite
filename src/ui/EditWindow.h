@@ -98,6 +98,7 @@ private:
                endButton { "Next goes at end" }, exportProcButton { "Export for Processing..." }, importButton { "Import..." }, alignButton { "Align spot mics" }, roomToneButton { "Room tone" }, noiseModeButton { "Noise mode" },
                slipLeftToggle { "Slip Left" }, slipRightToggle { "Slip Right" }, shuffleToggle { "Shuffle" }, insertFlagToggle { "Insert flag" }, markersToggle { "Markers" }, feedbackToggle { "Feedback markers" },
                guideToggle { "Guide" };                     // (3.10.0: a picture - a tour guide with a flag - instead of the word)
+    bool shownNames = true;                                   // (4.1.0: the picture buttons were laid out with their names in them)
     juce::TextButton zoomInButton { "+" }, zoomOutButton { "-" }, ltcButton { juce::String::fromUTF8 ("\xE2\x96\xB6 LTC") };
     LoopButton loopToggle;
     PlayheadModeButton playheadMode;

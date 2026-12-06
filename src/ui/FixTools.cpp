@@ -889,7 +889,7 @@ private:
             if (r.files.empty() || r.length() <= 0) continue;
             if (! e->trackIds.empty())
                 for (auto& f : r.files) if (std::find (e->trackIds.begin(), e->trackIds.end(), f.trackId) == e->trackIds.end()) e->trackIds.push_back (f.trackId);
-            e->insertIndex = -1;
+            e->insertAtEnd();
             e->insertRegion (r);
         }
         app.project.structureChanged();

@@ -2620,6 +2620,63 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.1.0 - ten things from 6 December 2026
+
+What the user sees: CHANGELOG.md. How each is made:
+- **Driver lines** (built as 4.0.1, never sent on its own): the next section. Added here: `drawOneLine` first shrinks the type (to 0.88 of its
+  height), then narrows it (0.85), then cuts at a word; `statusWidthFor` allows 620 px.
+- **Track boxes** (`src/ui/TrackHead.h`, new): `trackhead::row (sx, rowTop, nameW, rowH, rightFullW, withMeter)` gives the rectangles of M, S, the
+  name, the right-hand button (ARM in the take window: 32 px at full size; none in the edit window) and the meter; `paintMute / paintSolo /
+  paintArm / paintName` draw them and `meterBar` gives each channel's bar. Both windows' `muteRect / soloRect / armRect` call `row`, so the
+  drawing and the clicks cannot drift apart. Widths: M and S go from 18 px to 6 and ARM from 32 to 8 as the names column goes from 160 px to
+  110 (`widthScale`); letters while M / S are at least 13 px wide and the line at least 10 px high. Meter: `jlimit (2, 24, rowH - 25)` high.
+  The master M / S (`masterRects`, `masterClick`, `masterTip` in each timeline) sit at the foot of the banner band in the names column
+  (take: `rulerH + kBannerH - 20`; edit: `rulerH + kLaneH - 20`); the click is taken at the top of `foldClick`, which already sees the band's
+  clicks in both the scrolled and the held-at-the-top case. The edit window's lanes-on rows keep their second line (the parameter box, magnet,
+  padlock) and have the name on the top line in front of the + / - boxes.
+- **Names in buttons**: `IconButton::setWords (caption, tip)` (Uikit.h) - the caption is drawn under the picture when `IconButton::showNames()`
+  is on and the button is at least 34 px high; it also clears the button's `label`, so the tooltip is the one sentence alone. The windows' `IW /
+  IH` are 46 x 38 with names, 34 x 26 without, and each window's `timerCallback` lays out again when the switch differs from `shownNames`. The
+  switch: Project menu item 27, setting `buttonNames`. The `setWords` lines are at the end of each window's constructor (after every
+  `setTooltip`); `docs/BUTTONS.md` was written by script from the tooltips as they were in 4.0.0.
+- **INSERT flag**: `EditDef::insertSample` (-1, or a free place on the timeline) beside `insertIndex`; `insertPoint()` gives where the next
+  region goes; `insertRegion` uses `insertRegionAt` for a free place inside the edit, and afterwards sets `insertIndex` to the index after the
+  new piece (or -1 at the end) - this is what makes takes stack. `rippleAfter` moves a free place with the music; `clampAll` turns one at or
+  past the end into "the end". The other placing functions (`insertRegionAt` for key 4, `overwriteRegionAt`, the range replace) put it back to
+  the end as before. Saved as `insertSample` only when set; a view key (saved, not undone); left out of the render fingerprint
+  (MasterRender.cpp). In the window: the drag starts only inside `insertFlagBox`; `insertDragMove` follows the mouse and snaps within
+  `kInsertSnapPx` (12) of a join; the ruler's click-to-set was removed.
+- **Designer drag**: `GridEditor::onReorder` - a drag started on a row's text (not a button, list or tick box) shows `DropLine` at
+  `getInsertionIndexForPosition`, scrolls near the edges, and on release calls `onReorder (rows, insertBefore)`. A plain click on one of
+  several selected rows is deferred to mouse-up, so the group survives the start of a drag. `Project::moveTracks (rows, insertBefore)` does the
+  move in one `structureChanged()`.
+- **Main Window**: `mainWinButton` calls `deskWindowToggle ("minimiseall")` (Main.cpp's `minimiseAllButMain`, there since the Stream Deck work)
+  and is lit while `deskWindowState ("minimiseall") == 3`.
+- **_Bounced Media**: `Project::bouncedFolder()` returns the old folder while `hasOldBouncedFolder` (old there, new not). `AppContext::
+  askBouncedName` asks before `openProject` reads anything (so nothing in the folder is open here), `Project::renameOldBouncedFolder` renames,
+  and the load then maps: `getFilePath` turns a `rel` starting "Bounced Media/" into "_Bounced Media/..." when the old folder is gone and the
+  new one is there (`oldBouncedNameGone`, asked on the loader's threads: the answer is kept for a second), `mapOldBouncedPath` does the same
+  for the Exports window's typed folders and (in AppContext) the remembered folders in the settings. A load that mapped anything empties
+  every window file's hash, so the save that follows writes them all with the new paths. "Keep the old name" is remembered in the settings
+  (`keepBouncedName|<project file>`). `projectcopy::run` puts "Bounced Media/..." into "_Bounced Media/..." in the copy.
+- **MATCHING lamp** and **MAIN | 2ND**: `TakeMatchLamp::mouseDown` (the two clicks swapped); `RecordLamps::boxOf / paint` (RecordMonitor.h).
+
+## 4.1.0 (built as 4.0.1) - the driver lines fit, and open their details (6 December 2026)
+
+What the user sees: CHANGELOG.md. How it is made:
+- `src/ui/StatusLines.h` (new): the main window's `statusLabel` is a `StatusLines` instead of a `juce::Label`. It takes the same calls
+  (`setText`, `getText`, `setFont`, `getFont`, `setColour (juce::Label::textColourId, ...)`), so `MainComponent::timerCallback` fills it as
+  before. A juce::Label lets `drawFittedText` wrap onto as many lines as its height allows at its font (38 px / 12.5 pt: three), and the text
+  was then centred and clipped; `StatusLines::paint` draws exactly two lines, each with `drawOneLine` (as it is; else
+  `Font::withHorizontalScale` down to 0.85; else cut after the last whole word that leaves room for " ..."). A one-line text (a notice) goes
+  to `drawFittedText` with two lines at 0.85 at the narrowest. The Label's 5-pixel margins are kept, so `statusWidthFor` (text width + 10) is
+  unchanged.
+- A click opens `StatusLines::makePanel` in a `juce::CallOutBox`: a `TextLayout` of `details()` (lines starting "# " are headings), rebuilt
+  four times a second and resized when its height changes (the call-out box follows), and a Copy button. `details` is
+  `MainComponent::statusDetails()`, which builds the text only while the panel is open. The warnings and states that `timerCallback` puts in
+  front of the first line are also collected, word for word, in `MainComponent::statusNow` for it.
+- The converting note on the second line is shortened; `AppContext::converterNote()` gives the panel the full sentence.
+
 ## 4.0.0 - the tempo map click (6 December 2026)
 
 What the user sees: CHANGELOG.md. How it is made:

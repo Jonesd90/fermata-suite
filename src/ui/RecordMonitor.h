@@ -40,19 +40,33 @@ public:
     static constexpr int kGap = 3;
     static int lampWidth (int height) { return juce::jmax (72, height * 3); }
 
+    /** 4.1.0 (asked for on 6 December 2026: "The 'MAIN' and '2ND' buttons ... should be sort of one button rather than two separate ones ... split
+        into two halves ... A small vertical line separates them and each is lit or unlit independently as they do now"): MAIN and 2ND are one box
+        with a line down its middle, each half in its own colour; DEVICE is a box of its own beside it. */
+    juce::Rectangle<int> boxOf (int i) const
+    {
+        const int w = (getWidth() - 2 * kGap) / 3, pair = 2 * w + kGap;
+        if (i == 2) return { pair + kGap, 0, getWidth() - pair - kGap, getHeight() };
+        return i == 0 ? juce::Rectangle<int> (0, 0, pair / 2, getHeight()) : juce::Rectangle<int> (pair / 2, 0, pair - pair / 2, getHeight());
+    }
     void paint (juce::Graphics& g) override
     {
-        auto r = getLocalBounds();
-        const int w = (r.getWidth() - 2 * kGap) / 3;
         const char* names[3] = { "MAIN", "2ND", "DEVICE" };
+        const auto pair = boxOf (0).getUnion (boxOf (1)).toFloat();
+        {   // the two halves' colours inside the one rounded box
+            juce::Graphics::ScopedSaveState save (g);
+            juce::Path round; round.addRoundedRectangle (pair, 3.0f);
+            g.reduceClipRegion (round);
+            for (int i = 0; i < 2; ++i) { g.setColour (colourFor (lamps[i].level)); g.fillRect (boxOf (i)); }
+        }
+        g.setColour (colourFor (lamps[2].level)); g.fillRoundedRectangle (boxOf (2).toFloat(), 3.0f);
+        g.setColour (theme::border);
+        g.drawRoundedRectangle (pair.reduced (0.5f), 3.0f, 1.0f); g.drawRoundedRectangle (boxOf (2).toFloat().reduced (0.5f), 3.0f, 1.0f);
+        g.setColour (juce::Colours::black.withAlpha (0.55f)); g.fillRect ((float) boxOf (1).getX() - 0.5f, 1.0f, 1.0f, (float) getHeight() - 2.0f);      // (the line between MAIN and 2ND)
         for (int i = 0; i < 3; ++i)
         {
-            auto box = r.removeFromLeft (w).toFloat();
-            r.removeFromLeft (kGap);
+            const auto box = boxOf (i).toFloat();
             const auto& l = lamps[i];
-            const auto fill = colourFor (l.level);
-            g.setColour (fill); g.fillRoundedRectangle (box, 3.0f);
-            g.setColour (theme::border); g.drawRoundedRectangle (box.reduced (0.5f), 3.0f, 1.0f);
             const auto ink = l.level == 1 ? juce::Colour (0xff1a1200) : l.level <= -1 ? theme::dimText : juce::Colours::white;
             g.setColour (ink);
             if (big)
@@ -78,8 +92,7 @@ public:
     void mouseUp (const juce::MouseEvent& e) override { if (e.mouseWasClicked() && app.showRecordMonitor) app.showRecordMonitor(); }
     void mouseMove (const juce::MouseEvent& e) override
     {
-        const int w = (getWidth() - 2 * kGap) / 3;
-        const int i = juce::jlimit (0, 2, e.x / juce::jmax (1, w + kGap));
+        const int i = e.x >= boxOf (2).getX() - kGap / 2 ? 2 : e.x >= boxOf (1).getX() ? 1 : 0;
         setTooltip (lamps[(size_t) i].detail + "\n\nClick: the Recording monitor window.");
     }
     static juce::Colour colourFor (int level)

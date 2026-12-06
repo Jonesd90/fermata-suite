@@ -484,7 +484,30 @@ int main()
         CHECK (std::abs (e.regions[0].inEnd - kDefaultEdgeFade) < 1e-9 && e.regions[2].outEnd == 0.0 && std::abs (e.regions[2].outStart + kDefaultEdgeFade) < 1e-9);   // the ends of the edit get a 1 ms fade
         CHECK (std::abs (e.regions[1].inStart + 0.015) < 1e-9 && std::abs (e.regions[0].outEnd - 0.015) < 1e-9);   // default 30 ms centred crossfade
         e.insertIndex = 1; auto idx = e.insertRegion (mk (24000));
-        CHECK (idx == 1 && e.regions[2].startSample == 72000 && e.insertIndex == -1);          // inserted at the chosen join, later regions ripple
+        CHECK (idx == 1 && e.regions[2].startSample == 72000 && e.insertIndex == 2);           // inserted at the chosen join, later regions ripple; 4.1.0: the insert point is at the new piece's end
+        {   // 4.1.0: takes sent one after another follow each other from the insert point (they used to go to the end after the first)
+            EditDef s2; s2.insertRegion (mk (48000)); s2.insertRegion (mk (48000));                  // A B
+            const auto bId = s2.regions[1].id;
+            CHECK (s2.insertIndex == -1 && s2.insertPoint() == 96000);
+            s2.insertIndex = 1; CHECK (s2.insertPoint() == 48000);
+            CHECK (s2.insertRegion (mk (1000)) == 1 && s2.insertRegion (mk (2000)) == 2 && s2.insertRegion (mk (3000)) == 3);
+            CHECK (s2.regions.size() == 5 && s2.regions[1].length() == 1000 && s2.regions[2].length() == 2000 && s2.regions[3].length() == 3000 && s2.regions[4].id == bId);
+            CHECK (s2.insertIndex == 4 && s2.insertPoint() == 54000 && s2.regions[4].startSample == 54000);
+            s2.insertAtEnd(); CHECK (s2.insertRegion (mk (500)) == 5 && s2.insertIndex == -1 && s2.insertPoint() == s2.lengthSamples());      // (at the end: it stays the end)
+            // a free place inside a piece: the piece is cut in two there, and the next one follows the one put in
+            s2.insertSample = 24000; CHECK (s2.insertPoint() == 24000);
+            CHECK (s2.insertRegion (mk (700)) == 1 && s2.insertSample == -1 && s2.insertIndex == 2);
+            CHECK (s2.regions.size() == 8 && s2.regions[0].length() == 24000 && s2.regions[1].startSample == 24000 && s2.regions[1].length() == 700
+                   && s2.regions[2].startSample == 24700 && s2.regions[2].length() == 24000);
+            CHECK (s2.insertRegion (mk (300)) == 2 && s2.regions[2].length() == 300 && s2.regions[3].startSample == 25000 && s2.insertIndex == 3);
+            // the free place goes with the music, and past the end it is the end
+            s2.insertSample = 30000; s2.rippleAfter (0, 100); CHECK (s2.insertSample == 30100);
+            s2.rippleAfter (40000, 100); CHECK (s2.insertSample == 30100);
+            s2.insertSample = s2.lengthSamples() + 5; CHECK (s2.insertPoint() == s2.lengthSamples());
+            s2.clampAll(); CHECK (s2.insertSample == -1);
+            s2.insertSample = s2.lengthSamples(); const int nBefore = (int) s2.regions.size();
+            CHECK (s2.insertRegion (mk (100)) == nBefore && s2.insertIndex == -1 && s2.insertSample == -1);                                     // (at the very end: appended)
+        }
         e.removeRegion (1);
         CHECK (e.regions.size() == 3 && e.regions[1].startSample == 48000);
         auto firstId = e.regions[0].id;
@@ -4295,6 +4318,7 @@ int main()
         expectE ("fix marks", [&] { e.fixIn = 1.0; e.fixOut = 2.0; e.fixTracks.push_back (q.tracks[0].id); }, false);
         expectE ("playhead", [&] { e.playheadSeconds = 3.0; }, false);
         expectE ("insert index", [&] { e.insertIndex = 1; }, false);
+        expectE ("free insert point", [&] { e.insertSample = 12345; }, false);                    // (4.1.0: saved with the edit, and no undo step)
         expectE ("markers", [&] { Marker m; m.id = juce::Uuid(); m.name = "Verse"; e.markers.push_back (m); }, false);
         expectE ("feedback", [&] { FeedbackNote n; n.key = "k"; n.text = "late"; e.feedback.push_back (n); }, false);
         expectE ("show feedback / markers", [&] { e.showFeedback = false; e.showMarkers = false; }, false);
@@ -4511,7 +4535,7 @@ int main()
         a.addTrack ("violin", TrackFormat::Mono, 0);
         a.createFolders();
         CHECK (a.audioFolder().getFileName() == "Recorded Media" && a.audioFolder().isDirectory());
-        CHECK (a.bouncedFolder().getFileName() == "Bounced Media" && a.bouncedFolder().isDirectory());
+        CHECK (a.bouncedFolder().getFileName() == "_Bounced Media" && a.bouncedFolder().isDirectory());      // (4.1.0: with the underscore - first in File Explorer)
         CHECK (a.masteredFolder().getFileName() == "Mastered Audio" && a.masteredFolder().getParentDirectory() == a.bouncedFolder() && a.masteredFolder().isDirectory());
         // a recording, then a "crash": the header still says the data is 0 bytes
         auto wav = a.audioFolder().getChildFile ("001 - Piece - violin.wav");
@@ -4625,12 +4649,92 @@ int main()
         Project c; juce::String ce; CHECK (c.load (rep.projectFile, ce));
         CHECK (c.takeWindows.back()->groups[0].files[0].file.getParentDirectory() == dest.getChildFile ("Recorded Media"));
         CHECK (c.takeWindows.back()->groups[0].files[0].file.getSize() == goodSize);
-        CHECK (dest.getChildFile ("Bounced Media").getChildFile ("Mastered Audio").isDirectory());
+        CHECK (dest.getChildFile ("_Bounced Media").getChildFile ("Mastered Audio").isDirectory() && ! dest.getChildFile ("Bounced Media").exists());
         // moving the whole folder by hand still works (relative paths)
         auto moved = tmp.getChildFile ("Moved by hand"); base.copyDirectoryTo (moved);
         base.deleteRecursively();
         Project m; juce::String me; CHECK (m.load (moved.getChildFile ("Concert.fermata"), me));
         CHECK (m.takeWindows.back()->groups[0].files[0].file == moved.getChildFile ("Recorded Media").getChildFile (wav.getFileName()));
+    }
+    // ---- 4.1.0: several tracks moved together (the Project designer's drag)
+    {
+        std::printf ("4.1.0 tracks moved as a group\n");
+        Project p; p.setInputCount (8); p.setOutputCount (2); p.tracks.clear();
+        for (auto* n : { "a", "b", "c", "d", "e", "f" }) p.addTrack (n, TrackFormat::Mono, 0);
+        auto order = [&p] { juce::String o; for (auto& t : p.tracks) o << t.name; return o; };
+        CHECK (p.moveTracks ({ 1, 2 }, 5) == 3 && order() == "adebcf");                 // b c dragged to in front of f
+        CHECK (p.moveTracks ({ 3, 4 }, 1) == 1 && order() == "abcdef");                 // and back
+        CHECK (p.moveTracks ({ 0, 2, 4 }, 6) == 3 && order() == "bdface");              // three that were apart: together at the end, in their order
+        CHECK (p.moveTracks ({ 3, 4, 5 }, 0) == 0 && order() == "acebdf");              // to the top
+        CHECK (p.moveTracks ({ 1, 2 }, 1) == -1 && p.moveTracks ({ 1, 2 }, 3) == -1 && p.moveTracks ({ 1, 2 }, 2) == -1 && order() == "acebdf");      // dropped where they are: nothing moves
+        CHECK (p.moveTracks ({}, 2) == -1 && p.moveTracks ({ 9, -1 }, 2) == -1 && order() == "acebdf");                                               // rows that are not there
+        CHECK (p.moveTracks ({ 5, 5, 0 }, 99) == 4 && order() == "cebdaf");             // (a row given twice, and a place past the end)
+        CHECK (p.moveTracks ({ 2 }, 0) == 0 && order() == "bcedaf");                    // one alone
+    }
+    // ---- 4.1.0: "Bounced Media" becomes "_Bounced Media"; a project from before goes on with its folder until it is renamed, and is whole afterwards
+    {
+        std::printf ("4.1.0 the bounce folder's new name\n");
+        auto base = tmp.getChildFile ("Old bounce name"); base.deleteRecursively(); base.createDirectory();
+        const auto oldDir = base.getChildFile ("Bounced Media"), newDir = base.getChildFile ("_Bounced Media");
+        oldDir.getChildFile ("Mastered Audio").createDirectory();
+        std::vector<std::vector<float>> sig (1, std::vector<float> (4800, 0.25f));
+        const auto wav = oldDir.getChildFile ("Mix 1.wav"); CHECK (audioops::writeWav (wav, sig, 48000.0));
+        juce::String er;
+        juce::Uuid twId, gId;
+        {
+            Project p; p.projectFile = base.getChildFile ("Old.fermata"); p.setInputCount (2); p.setOutputCount (2); p.tracks.clear();
+            p.addTrack ("mix", TrackFormat::Mono, 0);
+            CHECK (Project::hasOldBouncedFolder (base) && p.bouncedFolder() == oldDir && p.masteredFolder().getParentDirectory() == oldDir);      // (not renamed yet: its own folder)
+            p.createFolders(); CHECK (! newDir.exists());                                                                                       // (and no second folder is made beside it)
+            auto& tw = p.addTakeWindow ("Bounces"); twId = tw.id;
+            TakeGroup g; g.id = juce::Uuid(); gId = g.id; g.number = 1; g.label = "Mix"; g.lengthSamples = 4800; g.sampleRate = 48000.0;
+            TakeFile f; f.trackId = p.tracks[0].id; f.trackName = "mix"; f.file = wav; f.numChannels = 1; g.files.push_back (f);
+            tw.groups.push_back (g);
+            p.mastering.vm.folder = oldDir.getChildFile ("Mastered Audio").getChildFile ("Out").getFullPathName();
+            p.mastering.atmos.folder = base.getChildFile ("Bounced Media 2").getFullPathName();                                                 // (another folder: left alone)
+            p.markDirty(); CHECK (p.save (er));
+            CHECK (p.mapOldBouncedPath (wav.getFullPathName()) == wav.getFullPathName());                                                       // (nothing is mapped before the rename)
+        }
+        {   // opened without renaming: as it always was
+            Project q; CHECK (q.load (base.getChildFile ("Old.fermata"), er));
+            auto* tw = q.findTakeWindow (twId);
+            CHECK (tw != nullptr && tw->groups.size() == 1 && tw->groups[0].files[0].file == wav && ! q.filesMoved && q.bouncedFolder() == oldDir);
+        }
+        CHECK (Project::renameOldBouncedFolder (base, er));
+        CHECK (! oldDir.exists() && newDir.getChildFile ("Mix 1.wav").existsAsFile() && newDir.getChildFile ("Mastered Audio").isDirectory() && ! Project::hasOldBouncedFolder (base));
+        CHECK (! Project::renameOldBouncedFolder (base, er) && er.isNotEmpty());                                                                // (nothing left to rename)
+        {   // opened after: the take's file and the export folder are in the renamed folder; the project is marked to be looked at and saved again
+            Project q; CHECK (q.load (base.getChildFile ("Old.fermata"), er));
+            auto* tw = q.findTakeWindow (twId);
+            CHECK (tw != nullptr && tw->groups.size() == 1 && tw->groups[0].files[0].file == newDir.getChildFile ("Mix 1.wav") && tw->groups[0].files[0].file.existsAsFile());
+            CHECK (q.filesMoved && q.bouncedFolder() == newDir && q.masteredFolder() == newDir.getChildFile ("Mastered Audio"));
+            CHECK (q.mastering.vm.folder == newDir.getChildFile ("Mastered Audio").getChildFile ("Out").getFullPathName());
+            CHECK (q.mastering.atmos.folder == base.getChildFile ("Bounced Media 2").getFullPathName());
+            CHECK (q.mapOldBouncedPath (oldDir.getFullPathName()) == newDir.getFullPathName() && q.mapOldBouncedPath ({}).isEmpty()
+                   && q.mapOldBouncedPath (base.getChildFile ("Recorded Media").getFullPathName()) == base.getChildFile ("Recorded Media").getFullPathName());
+            q.markDirty(); CHECK (q.save (er));
+            Project r2; CHECK (r2.load (base.getChildFile ("Old.fermata"), er));                                                                 // (saved: the new paths are in the files now)
+            CHECK (r2.findTakeWindow (twId) != nullptr && r2.findTakeWindow (twId)->groups[0].files[0].file == newDir.getChildFile ("Mix 1.wav") && ! r2.filesMoved);
+        }
+        {   // a project NOT renamed, copied: the copy has the folder under its new name, and its take's file is in it
+            auto base2 = tmp.getChildFile ("Old bounce name 2"); base2.deleteRecursively(); base2.createDirectory();
+            const auto old2 = base2.getChildFile ("Bounced Media"); old2.createDirectory();
+            const auto wav2 = old2.getChildFile ("Mix 2.wav"); CHECK (audioops::writeWav (wav2, sig, 48000.0));
+            Project p; p.projectFile = base2.getChildFile ("Old2.fermata"); p.setInputCount (2); p.setOutputCount (2); p.tracks.clear();
+            p.addTrack ("mix", TrackFormat::Mono, 0);
+            auto& tw = p.addTakeWindow ("Bounces");
+            TakeGroup g; g.id = juce::Uuid(); g.number = 1; g.lengthSamples = 4800; g.sampleRate = 48000.0;
+            TakeFile f; f.trackId = p.tracks[0].id; f.trackName = "mix"; f.file = wav2; f.numChannels = 1; g.files.push_back (f);
+            tw.groups.push_back (g);
+            p.markDirty(); CHECK (p.save (er));
+            auto dest = tmp.getChildFile ("Old bounce copy"); dest.deleteRecursively();
+            projectcopy::Report rep; std::function<bool (float, const juce::String&)> prog = [] (float, const juce::String&) { return true; };
+            CHECK (projectcopy::run (p.toVar(), base2, dest, "Old bounce copy", true, prog, rep).isEmpty());
+            CHECK (dest.getChildFile ("_Bounced Media").getChildFile ("Mix 2.wav").existsAsFile() && ! dest.getChildFile ("Bounced Media").exists());
+            Project c; CHECK (c.load (rep.projectFile, er));
+            CHECK (! c.takeWindows.empty() && c.takeWindows.back()->groups.size() == 1 && c.takeWindows.back()->groups[0].files[0].file == dest.getChildFile ("_Bounced Media").getChildFile ("Mix 2.wav"));
+            CHECK (wav2.existsAsFile());                                                                                                         // (the original is untouched)
+        }
     }
     // ---- export for processing / re-link ----
     {

@@ -702,6 +702,35 @@ void Project::moveTrack (int from, int to)
     structureChanged();
 }
 
+/** 4.1.0: several tracks moved together (the Project designer's drag, and Move up / Move down with several selected). 'rows' are taken out and put
+    back, in the order they had, in front of the track that was at 'insertBefore' (the number of tracks: at the end). Returns where the first of them
+    is afterwards (-1: nothing moved). */
+int Project::moveTracks (std::vector<int> rows, int insertBefore)
+{
+    const int n = (int) tracks.size();
+    std::sort (rows.begin(), rows.end()); rows.erase (std::unique (rows.begin(), rows.end()), rows.end());
+    rows.erase (std::remove_if (rows.begin(), rows.end(), [n] (int r) { return ! juce::isPositiveAndBelow (r, n); }), rows.end());
+    if (rows.empty()) return -1;
+    insertBefore = juce::jlimit (0, n, insertBefore);
+    std::vector<TrackDef> moving, staying;
+    int at = 0;                                                        // how many of those staying are in front of the place
+    for (int i = 0; i < n; ++i)
+    {
+        const bool moves = std::binary_search (rows.begin(), rows.end(), i);
+        if (moves) moving.push_back (tracks[(size_t) i]);
+        else { if (i < insertBefore) ++at; staying.push_back (tracks[(size_t) i]); }
+    }
+    std::vector<TrackDef> now (staying.begin(), staying.begin() + at);
+    now.insert (now.end(), moving.begin(), moving.end());
+    now.insert (now.end(), staying.begin() + at, staying.end());
+    bool same = true;
+    for (int i = 0; i < n && same; ++i) same = now[(size_t) i].id == tracks[(size_t) i].id;
+    if (same) return -1;
+    tracks = std::move (now);
+    structureChanged();
+    return at;
+}
+
 void Project::removeTrack (int index)
 {
     if (juce::isPositiveAndBelow (index, (int) tracks.size()))
@@ -1756,7 +1785,58 @@ juce::String Project::addScore (EditDef& e, const juce::File& pdf)
     return {};
 }
 juce::File Project::processingFolder() const { return projectFolder().getChildFile ("Processing Media"); }
-juce::File Project::bouncedFolder() const { return projectFolder().getChildFile ("Bounced Media"); }
+// 4.1.0 (asked for on 6 December 2026: "Could the 'Bounced Media' folder have an _ underscore before the name so that it sits at the top of the list
+// in file explorer?"): the folder is "_Bounced Media". A project made before that has "Bounced Media": it goes on being used as it is until it is
+// renamed (fermata asks when the project is opened - AppContext::openProject), and once it is, what was saved as being in "Bounced Media" is found
+// in "_Bounced Media" (getFilePath and mapOldBouncedPath below).
+static const char* const kBouncedName = "_Bounced Media";
+static const char* const kOldBouncedName = "Bounced Media";
+namespace
+{
+struct BouncedNameCache { juce::SpinLock lock; juce::String base; bool gone = false; juce::uint32 at = 0; bool valid = false; std::atomic<int> mapped { 0 }; };
+BouncedNameCache& bouncedNameCache() { static BouncedNameCache c; return c; }
+}
+/** Has this project folder's "Bounced Media" been renamed (it is not there, and "_Bounced Media" is)? Asked for every file path read, on any
+    thread, so the answer is kept for a second (and thrown away by renameOldBouncedFolder). */
+static bool oldBouncedNameGone (const juce::File& base)
+{
+    auto& c = bouncedNameCache();
+    const juce::SpinLock::ScopedLockType sl (c.lock);
+    const auto now = juce::Time::getMillisecondCounter();
+    if (! c.valid || c.base != base.getFullPathName() || now - c.at > 1000)
+    {
+        c.base = base.getFullPathName(); c.at = now; c.valid = true;
+        c.gone = ! base.getChildFile (kOldBouncedName).isDirectory() && base.getChildFile (kBouncedName).isDirectory();
+    }
+    return c.gone;
+}
+bool Project::hasOldBouncedFolder (const juce::File& folder)
+{
+    return folder != juce::File() && folder.getChildFile (kOldBouncedName).isDirectory() && ! folder.getChildFile (kBouncedName).exists();
+}
+bool Project::renameOldBouncedFolder (const juce::File& folder, juce::String& error)
+{
+    if (! hasOldBouncedFolder (folder)) { error = "There is no \"Bounced Media\" folder to rename (or \"_Bounced Media\" is already there)."; return false; }
+    const bool ok = folder.getChildFile (kOldBouncedName).moveFileTo (folder.getChildFile (kBouncedName));
+    { auto& c = bouncedNameCache(); const juce::SpinLock::ScopedLockType sl (c.lock); c.valid = false; }
+    if (! ok) error = "Windows would not rename the folder: a file in it is probably open in another program (or a window of File Explorer is showing it).";
+    return ok;
+}
+juce::String Project::mapOldBouncedPath (const juce::String& path) const
+{
+    const auto folder = projectFolder();
+    if (path.isEmpty() || folder == juce::File() || ! oldBouncedNameGone (folder)) return path;
+    const auto oldPath = folder.getChildFile (kOldBouncedName).getFullPathName();
+    if (path.length() < oldPath.length() || ! path.substring (0, oldPath.length()).equalsIgnoreCase (oldPath)) return path;
+    const auto rest = path.substring (oldPath.length());
+    if (rest.isNotEmpty() && rest[0] != '/' && rest[0] != '\\') return path;                       // ("Bounced Media 2": another folder)
+    return folder.getChildFile (kBouncedName).getFullPathName() + rest;
+}
+juce::File Project::bouncedFolder() const
+{
+    const auto folder = projectFolder();
+    return folder.getChildFile (hasOldBouncedFolder (folder) ? kOldBouncedName : kBouncedName);      // (a project not renamed yet goes on using its folder)
+}
 juce::File Project::masteredFolder() const { return bouncedFolder().getChildFile ("Mastered Audio"); }
 void Project::createFolders() const
 {
@@ -1794,6 +1874,12 @@ static juce::File getFilePath (const var& fv, const juce::File& base, bool* move
     const auto rel = fv[key::k_rel].toString();
     if (rel.isNotEmpty() && base != juce::File())
     {
+        if (rel.startsWith ("Bounced Media/") && oldBouncedNameGone (base))      // 4.1.0: the folder is "_Bounced Media" now - the file went with it
+        {
+            if (moved != nullptr) *moved = true;
+            ++bouncedNameCache().mapped;                                           // (the project's window files are written anew at its next save: see load)
+            return base.getChildFile ("_" + rel);
+        }
         auto f = base.getChildFile (rel);
         if (f.getFullPathName() == fv[key::k_file].toString()) return f;      // the project is still where it was saved: no need to ask the disk (thousands of files)
         if (f.existsAsFile()) { if (moved != nullptr) *moved = true; return f; }
@@ -1924,6 +2010,7 @@ var Project::editToVarIn (const EditDef& eref, const juce::File& base, bool with
     var o = obj();
     put (o, "id", e->id.toString()); put (o, "name", e->name); put (o, "window", e->windowId.toString());
     put (o, "rate", e->sampleRate); put (o, "insertIndex", e->insertIndex);
+    if (e->insertSample >= 0) put (o, "insertSample", (juce::int64) e->insertSample);      // (4.1.0: a free insert point - only when there is one)
     put (o, "fixIn", e->fixIn); put (o, "fixOut", e->fixOut);
     if (! e->fixTracks.empty()) { juce::Array<var> ft; for (auto& t : e->fixTracks) ft.add (t.toString()); put (o, "fixTracks", ft); }
     auto regionToVar = [&base] (const EditRegion& r)
@@ -2430,6 +2517,7 @@ static std::unique_ptr<EditDef> editFromVarIn (const var& v, const juce::File& b
     auto e = std::make_unique<EditDef>();
     e->id = juce::Uuid (v["id"].toString()); e->name = v["name"].toString(); e->windowId = juce::Uuid (v["window"].toString());
     e->sampleRate = rateFromVar (v["rate"]); e->insertIndex = (int) v["insertIndex"];
+    e->insertSample = v.hasProperty ("insertSample") ? juce::jmax ((juce::int64) -1, samplesFromVar (v["insertSample"])) : -1;
     if (v.hasProperty ("fixIn")) { e->fixIn = (double) v["fixIn"]; e->fixOut = (double) v["fixOut"]; }
     if (auto* ft = v["fixTracks"].getArray()) for (auto& t : *ft) e->fixTracks.push_back (juce::Uuid (t.toString()));
     auto regionFromVar = [&base] (const var& rv)
@@ -3063,7 +3151,7 @@ juce::uint64 Project::saveHash (const EditDef& e)
 {
     UndoHasher h; h.mix (undoHash (e));
     h.add (e.fixIn); h.add (e.fixOut); h.count (e.fixTracks.size()); for (auto& t : e.fixTracks) h.add (t);
-    h.add (e.playheadSeconds); h.add (e.insertIndex); h.add (e.showFeedback); h.add (e.showMarkers); h.add (e.showFxJoins); h.add (e.showGuide);
+    h.add (e.playheadSeconds); h.add (e.insertIndex); h.add (e.insertSample); h.add (e.showFeedback); h.add (e.showMarkers); h.add (e.showFxJoins); h.add (e.showGuide);
     h.count (e.markers.size()); for (auto& m : e.markers) { h.add (m.id); h.add (m.name); h.add (m.seconds); hashFlag (h, m); }
     for (auto& kv : e.laneRows)                                                      // (an entry that only says "one fader row" is the same as none)
         if (! EditDef::isDefaultRows (kv.second)) { h.add (kv.first); h.count (kv.second.size()); for (auto& sh : kv.second) { h.add (sh.param); h.add (sh.mixer); } }
@@ -3091,7 +3179,7 @@ void strip (const var& o, std::initializer_list<const char*> keys)
 }
 const std::initializer_list<const char*> kTakeViewKeys = { "editTake", "editIn", "editOut", "editTracks", "cursorTake", "cursorSeconds", "playhead", "hiddenTracks", "overdub", "markers", "showMarkers", "takeMatching", "fixVersions", "tempoClick" };   // (fixVersions: fermata:Live's, made outside - saved, never undone)
 const std::initializer_list<const char*> kTakeMachineKeys = { "length", "overruns", "lost", "writeFailed", "verified" };     // per take: the recorder's, not the person's (3.1.4)
-const std::initializer_list<const char*> kEditViewKeys = { "markIn", "markOut", "fixIn", "fixOut", "fixTracks", "playhead", "insertIndex", "markers", "feedback", "showFeedback", "showMarkers", "showFxJoins", "laneRows", "showGuide", "autoBefore",
+const std::initializer_list<const char*> kEditViewKeys = { "markIn", "markOut", "fixIn", "fixOut", "fixTracks", "playhead", "insertIndex", "insertSample", "markers", "feedback", "showFeedback", "showMarkers", "showFxJoins", "laneRows", "showGuide", "autoBefore",
                                                            "versions", "subheading", "compareWith",
                                                            "score", "scoreTop", "scoreZoom", "scoreFirstPage", "scoreLastPage",          // (3.42.0: the frozen versions are saved, never undone)
                                                            "videoSound", "showVideo" };                                                 // (3.68.0)
@@ -3268,7 +3356,7 @@ bool restorePiece (Project& p, const Project::UndoPiece& piece, const juce::Uuid
             if (te->guide.active() && ! te->guide.file.existsAsFile() && live->guide.file.existsAsFile() && live->guide.takeId == te->guide.takeId && live->guide.trackId == te->guide.trackId)
                 te->guide.file = live->guide.file;
             te->fixIn = live->fixIn; te->fixOut = live->fixOut; te->fixTracks = live->fixTracks;
-            te->playheadSeconds = live->playheadSeconds; te->insertIndex = live->insertIndex; te->markers = live->markers; te->feedback = live->feedback; te->showFxJoins = live->showFxJoins; te->showFeedback = live->showFeedback; te->showMarkers = live->showMarkers;
+            te->playheadSeconds = live->playheadSeconds; te->insertIndex = live->insertIndex; te->insertSample = live->insertSample; te->markers = live->markers; te->feedback = live->feedback; te->showFxJoins = live->showFxJoins; te->showFeedback = live->showFeedback; te->showMarkers = live->showMarkers;
             if (live->insertIndex >= 0 && live->insertIndex < (int) live->regions.size())      // the insert point stays in front of the same piece (2.103: undoing a retime or a snip
                 if (const int k = te->indexOf (live->regions[(size_t) live->insertIndex].id); k >= 0) te->insertIndex = k;     //  changes how many pieces there are before it)
             te->laneRows = live->laneRows;                                // (the automation rows shown: a view setting, like the ones above)
@@ -3588,6 +3676,7 @@ juce::StringArray Project::repairInterruptedRecordings()
 bool Project::load (const juce::File& f, juce::String& error)
 {
     if (settleBackgroundSaves) settleBackgroundSaves();   // (the project that is open may still be being written)
+    const int bouncedMappedBefore = bouncedNameCache().mapped.load();
     juce::var v;
     reportLoad ("Reading the project file", 0.02);
     const auto t0 = juce::Time::getMillisecondCounterHiRes(); double tMain = 0.0, tWindows = 0.0, tSetup = 0.0, tHashes = 0.0;
@@ -3640,10 +3729,21 @@ bool Project::load (const juce::File& f, juce::String& error)
         return false;
     }
     projectFile = f;
+    {   // 4.1.0: the export folders typed into the Exports window, when they were inside "Bounced Media" and that is "_Bounced Media" now
+        bool mapped = false;
+        for (auto* path : { &mastering.vm.folder, &mastering.vm.formFolder, &mastering.ddp.folder, &mastering.atmos.folder })
+            if (const auto now = mapOldBouncedPath (*path); now != *path) { *path = now; mapped = true; }
+        if (mapped) { filesMoved = true; markDirty(); }
+    }
     restoreSavedComments();
     recoverTakeNotes();                              // (3.53.0; before the application mends the take's files and gives it its length)
     const auto t3 = juce::Time::getMillisecondCounterHiRes();
     quickPluginState = true; refreshWindowFileHashes(); quickPluginState = false;      // (the plug-ins' states as just loaded, not asked for again)
+    if (bouncedNameCache().mapped.load() != bouncedMappedBefore)      // 4.1.0: files were found in "_Bounced Media" that the window files say are in "Bounced Media":
+    {                                                                 // every window file is written again at the next save, with where its files are now
+        for (auto& kv : windowFiles) kv.second.hash = {};
+        markDirty();
+    }
     tHashes = juce::Time::getMillisecondCounterHiRes() - t3;
     juce::Logger::writeToLog ("Project read in " + String (juce::roundToInt (juce::Time::getMillisecondCounterHiRes() - t0)) + " ms: project file " + String (juce::roundToInt (tMain))
                               + " ms, " + String ((int) windowFiles.size()) + " window files " + String (juce::roundToInt (tWindows)) + " ms, set up " + String (juce::roundToInt (tSetup))

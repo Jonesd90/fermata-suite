@@ -420,6 +420,19 @@ struct EditDef
     std::vector<juce::Uuid> trackIds;      // this edit's own track rows, top to bottom. Empty = every project track in the project's order (the default)
     double       playheadSeconds = 0.0;    // the edit window's playhead (where key 4 in a take window places a piece)
     int          insertIndex = -1;         // where the next region goes: -1 = at the end, else before regions[insertIndex]
+    // 4.1.0 (6 December 2026: the INSERT flag "should be able to [be placed] anywhere they like", snapping to a join when it comes near one): a free
+    // place for the next region, in samples on the timeline - inside a piece (which is then cut in two there) or in a gap. -1: at insertIndex.
+    // It moves with the music (rippleAfter), and at or past the end of the edit it means the end.
+    juce::int64  insertSample = -1;
+    /** Where the next region will be put, on the timeline. */
+    juce::int64 insertPoint() const
+    {
+        const juce::int64 len = regions.empty() ? 0 : regions.back().endSample();
+        if (insertSample >= 0) return juce::jmin (insertSample, len);
+        return insertIndex < 0 || insertIndex >= (int) regions.size() ? len : regions[(size_t) insertIndex].startSample;
+    }
+    /** The next region goes at the end. */
+    void insertAtEnd() { insertIndex = -1; insertSample = -1; }
     double       fixIn = -1.0, fixOut = -1.0;     // keys 1 / 2: the part to pitch-correct or repair (seconds on the edit timeline, -1 = not set)
     std::vector<juce::Uuid> fixTracks;            // Alt + drag: only these tracks are marked (empty = every track)
 
@@ -776,7 +789,12 @@ struct EditDef
         r.outEnd   = juce::jmax (r.outEnd, r.outStart);
     }
 
-    void clampAll() { for (int i = 0; i < (int) regions.size(); ++i) clampFades (i); if (insertIndex > (int) regions.size()) insertIndex = -1; }
+    void clampAll()
+    {
+        for (int i = 0; i < (int) regions.size(); ++i) clampFades (i);
+        if (insertIndex > (int) regions.size()) insertIndex = -1;
+        if (insertSample >= 0 && (regions.empty() || insertSample >= regions.back().endSample())) insertSample = -1;      // (4.1.0: past the end is the end)
+    }
 
     /** Shuffle (like swapping two cards in a deck): piece i trades places with its neighbour, dir = +1 (the one after it) or -1 (the one before it). The two take each
         other's room, so everything after them stays where it was; the joins around them get the default crossfade again. Returns the new index of piece i, or -1 if it cannot be done
@@ -838,23 +856,34 @@ struct EditDef
         if (b.outEnd != 0.0 || b.outEnd <= b.outStart || b.outStart > -0.0011) { b.outStart = -kDefaultEdgeFade; b.outEnd = 0.0; }
     }
 
-    /** Insert a region at the insert point (default: after the last one), rippling later regions. Returns its index. */
+    /** Insert a region at the insert point (default: after the last one), rippling later regions. Returns its index.
+        4.1.0: the insert point is then at the END of the region just put in (it was put back to the end of the edit), so that takes sent one after
+        another follow each other in order wherever the first went ("if the user puts in 10 in a row they automatically stack up end to end in the
+        correct order"). A free insert point inside a piece (insertSample) cuts that piece in two to make room. */
     int insertRegion (EditRegion r)
     {
         if (isEmpty()) sampleRate = r.sampleRate;
-        const int n = (int) regions.size();
-        const int at = insertIndex < 0 || insertIndex > n ? n : insertIndex;
-        r.startSample = at >= n ? (n == 0 ? 0 : regions.back().endSample()) : regions[(size_t) at].startSample;
-        r.inStart = r.inEnd = r.outStart = r.outEnd = 0.0;
-        const auto len = r.length();
-        for (int j = at; j < n; ++j) regions[(size_t) j].startSample += len;
-        rippleAfter (r.startSample, len);
-        regions.insert (regions.begin() + at, std::move (r));
-        insertIndex = -1;
-        setDefaultJoinFades (at);
-        setDefaultJoinFades (at + 1);
-        hardenEnds();
-        clampAll();
+        int at;
+        if (insertSample >= 0 && ! regions.empty() && insertSample < regions.back().endSample())
+            at = insertRegionAt (std::move (r), insertSample);
+        else
+        {
+            const int n = (int) regions.size();
+            if (insertSample >= 0) insertIndex = -1;                 // (a free place at or past the end: the end)
+            at = insertIndex < 0 || insertIndex > n ? n : insertIndex;
+            r.startSample = at >= n ? (n == 0 ? 0 : regions.back().endSample()) : regions[(size_t) at].startSample;
+            r.inStart = r.inEnd = r.outStart = r.outEnd = 0.0;
+            const auto len = r.length();
+            for (int j = at; j < n; ++j) regions[(size_t) j].startSample += len;
+            rippleAfter (r.startSample, len);
+            regions.insert (regions.begin() + at, std::move (r));
+            setDefaultJoinFades (at);
+            setDefaultJoinFades (at + 1);
+            hardenEnds();
+            clampAll();
+        }
+        insertSample = -1;
+        insertIndex = at + 1 < (int) regions.size() ? at + 1 : -1;    // the next one follows this one
         return at;
     }
 
@@ -1235,6 +1264,7 @@ struct EditDef
         if (fixIn >= fsec) fixIn = juce::jmax (0.0, fixIn + dsec);
         if (fixOut >= fsec) fixOut = juce::jmax (0.0, fixOut + dsec);
         if (playheadSeconds >= fsec) playheadSeconds = juce::jmax (0.0, playheadSeconds + dsec);
+        if (insertSample >= 0 && insertSample >= from) insertSample = juce::jmax ((juce::int64) 0, insertSample + delta);      // (4.1.0)
         for (auto& lane : lanes)
         {
             for (auto& p : lane.pts) if (p.region.isNull() && p.time >= from) p.time = juce::jmax ((juce::int64) 0, p.time + delta);
@@ -1275,7 +1305,7 @@ struct EditDef
         int at = (int) regions.size();
         for (int i = 0; i < (int) regions.size(); ++i) if (regions[(size_t) i].startSample >= from) { at = i; break; }
         regions.insert (regions.begin() + at, std::move (r));
-        insertIndex = -1;
+        insertIndex = -1; insertSample = -1;
         setDefaultJoinFades (at);
         setDefaultJoinFades (at + 1);
         hardenEnds();
@@ -1304,7 +1334,7 @@ struct EditDef
         for (int j = at; j < n; ++j) regions[(size_t) j].startSample += len;
         rippleAfter (sample, len);
         regions.insert (regions.begin() + at, std::move (r));
-        insertIndex = -1;
+        insertIndex = -1; insertSample = -1;
         setDefaultJoinFades (at);
         setDefaultJoinFades (at + 1);
         hardenEnds();
@@ -1339,7 +1369,7 @@ struct EditDef
         int at = (int) regions.size();
         for (int i = 0; i < (int) regions.size(); ++i) if (regions[(size_t) i].startSample >= sample) { at = i; break; }
         regions.insert (regions.begin() + at, std::move (r));
-        insertIndex = -1;
+        insertIndex = -1; insertSample = -1;
         setDefaultJoinFades (at);
         setDefaultJoinFades (at + 1);
         hardenEnds();

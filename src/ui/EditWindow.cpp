@@ -21,6 +21,7 @@
 #include "TuningLine.h"
 #include "Video.h"
 #include "KeyMap.h"
+#include "TrackHead.h"
 
 namespace td
 {
@@ -177,7 +178,7 @@ public:
             viewCopy = std::make_unique<EditDef> (*src);
             viewCopy->versions.clear(); viewCopy->compareWith = 0;
             viewCopy->feedback.clear();                       // (every version's comments are in the lanes above the timeline)
-            viewCopy->fixIn = -1.0; viewCopy->fixOut = -1.0; viewCopy->fixTracks.clear(); viewCopy->insertIndex = -1;
+            viewCopy->fixIn = -1.0; viewCopy->fixOut = -1.0; viewCopy->fixTracks.clear(); viewCopy->insertAtEnd();
             viewCopy->playheadSeconds = live->playheadSeconds;
         }
         else viewCopy.reset();
@@ -269,6 +270,7 @@ public:
     bool foldClick (const juce::MouseEvent& e, int shift)
     {
         auto* ed = edit();
+        if (ed != nullptr && e.y >= 0 && e.y < bandH() && ! e.mods.isPopupMenu() && masterClick (e.getPosition())) return true;      // 4.1.0: the master M / S
         if (folds == nullptr || ed == nullptr || e.y < 0 || e.y >= bandH()) return false;
         const int sx = viewport.getViewPositionX();
         const auto p = e.getPosition();
@@ -477,6 +479,13 @@ public:
     }
     juce::String getTooltip() override
     {
+        {   // 4.1.0: the master M / S, and the INSERT flag
+            auto p = getMouseXYRelative();
+            if (const int sy = viewport.getViewPositionY(); sy > 0 && p.y >= sy && p.y < sy + bandH()) p.y -= sy;
+            if (const auto t = masterTip (p); t.isNotEmpty()) return t;
+            if (auto* ed = edit(); ed != nullptr && app.showInsertFlag && viewing == 0 && p.x >= kNameW && insertFlagBox (*ed).expanded (4, 2).contains (p))
+                return "INSERT: where the next take goes. Drag the flag to move it (a join catches it when it comes near); right-click to move it to a time or to the playhead.";
+        }
         if (folds != nullptr)                                                  // 3.72.0: the LANES key, the triangles and the folded lanes
         {
             auto p = getMouseXYRelative();
@@ -1682,17 +1691,17 @@ public:
         // where the next take will be placed: a flag in its own strip under the markers (drag it; it snaps to the starts and ends of the pieces)
         if (app.showInsertFlag && viewing == 0)                      // (3.54.0: nothing is placed into a frozen version)
         {
-            const juce::int64 at = e->insertIndex < 0 || e->insertIndex >= (int) e->regions.size()
-                                       ? (e->regions.empty() ? 0 : e->regions.back().endSample()) : e->regions[(size_t) e->insertIndex].startSample;
+            const juce::int64 at = e->insertPoint();                  // (4.1.0: a join, or a free place)
             int x = xOf ((double) at / rate);
             bool snapped = true;
-            if (insertDrag) { x = insertShownX; snapped = insertSnapped; }
+            if (insertDrag) { x = insertShownX; snapped = true; }     // (4.1.0: anywhere is a good place - it is no longer drawn faint between the joins)
             const int sy = insY;
             g.setColour (juce::Colours::black.withAlpha (0.12f)); g.fillRect (0, sy, getWidth(), kInsH);
             const auto orange = juce::Colour (0xffc26500);
             g.setColour (snapped ? orange : orange.withAlpha (0.55f));
             for (int y = sy + kInsH; y < rowsEnd; y += 8) g.fillRect (x - 1, y, 2, 4);
             g.fillRect (x - 1, sy, 2, kInsH);
+            if (insertDrag && insertSnapped) g.fillRect (x - 2, sy + kInsH, 4, juce::jmax (0, rowsEnd - sy - kInsH));      // (4.1.0: caught by a join - a solid line while it is held)
             auto flag = juce::Rectangle<int> (x + 1, sy + 1, 52, kInsH - 3);
             theme::fillBox (g, flag, 3.0f);                                                  // (3.73.0: rounded)
             g.setColour (juce::Colours::white); g.setFont (juce::FontOptions (9.5f, juce::Font::bold));
@@ -1804,8 +1813,8 @@ public:
                     g.drawText (tracks[i].name, nameArea.withTrimmedRight (60).withHeight (juce::jmin (18, nameArea.getHeight())).translated (0, 2), juce::Justification::centredLeft, true);
                     g.setColour (theme::text);
                 }
-                else
-                    g.drawFittedText (tracks[i].name, nameArea.withTrimmedRight (rowH >= 40 || ! boxes ? 8 : 56).withTrimmedLeft (rowH >= 40 ? 0 : 42).withTrimmedTop (rowH >= 40 ? 20 : 0), juce::Justification::centredLeft, 2, 1.0f);
+                else                                                                        // (4.1.0: on the one line with M and S, in front of the + and - boxes)
+                    trackhead::paintName (g, trackhead::row (sx, rowTop, kNameW, rowH, 0, false).name.withRight (boxes ? plusRect (sx, rowTop).getX() - 4 : sx + kNameW - 6), tracks[i].name);
                 const auto shown = e->laneShown (inf.node, inf.lane);
                 const auto* lane = e->findLane (inf.node, shown.param, shown.mixer);
                 const bool locked = lane != nullptr && lane->locked;
@@ -1840,8 +1849,8 @@ public:
             }
             else
             {
-                g.drawFittedText (tracks[i].name, r.reduced (8, 2).withTrimmedRight (8).withTrimmedLeft (rowH >= 40 ? 0 : 42).withTrimmedTop (rowH >= 40 ? 20 : 0).withTrimmedBottom (rowH >= 40 ? 10 : 0), juce::Justification::centredLeft, 2, 1.0f);
-                paintStripBits (g, tracks[i].id, sx, rowTop, rowH >= 40);
+                trackhead::paintName (g, trackhead::row (sx, rowTop, kNameW, rowH, 0, true).name, tracks[i].name);      // (4.1.0: one line - M, S, the name - and the meter under it)
+                paintStripBits (g, tracks[i].id, sx, rowTop, true);
             }
             if (lanesOn (*e)) paintStripBits (g, tracks[i].id, sx, rowTop, false);
         }
@@ -1862,6 +1871,7 @@ public:
         }
         g.setColour (theme::panel.withAlpha (0.96f)); g.fillRect (sx, rowsEnd, kNameW, juce::jmax (0, getHeight() - rowsEnd));
         g.setColour (theme::panel.withAlpha (0.96f)); g.fillRect (sx, 0, kNameW, top);
+        paintMasters (g, sx);                                                                                           // 4.1.0: the master M / S
         paintGuideName (g, *e, sx);
         if (tuneH() > 0)                                                                                                // 3.63.0 (a click: its menu)
         {
@@ -1979,9 +1989,16 @@ public:
         }
         markers.yOffset = hdrShift;
         if (ed->showMarkers && markH > 0 && markers.mouseDown (e)) return;   // (3.72.0: not while its strip is folded away)              // the marker strip along the top: right-click for Add Marker / Clear All; drag a marker
-        if (app.showInsertFlag && ! e.mods.isPopupMenu() && e.x >= kNameW && e.y >= insY && e.y < insY + kInsH)       // the insert flag: drag it to where the next take should go
+        // 4.1.0 (asked for on 6 December 2026: "it can ONLY be moved around by clicking on the flag and dragging it. REMOVE the ability to click on a
+        // place and it move to that place"): the insert flag is taken hold of by the flag itself - a click anywhere else in its strip does nothing.
+        // Right-click the flag: Move to time / Move to playhead.
+        if (app.showInsertFlag && viewing == 0 && e.x >= kNameW && e.y >= insY && e.y < insY + kInsH)
         {
-            insertDrag = true; insertDragMove (e.x);
+            if (insertFlagBox (*ed).expanded (4, 2).contains (e.getPosition()))
+            {
+                if (e.mods.isPopupMenu()) showInsertFlagMenu();
+                else { insertDrag = true; insertGrab = e.x - insertFlagX (*ed); insertDragMove (e.x - insertGrab); }
+            }
             return;
         }
         if (inGuideLane (e.y) && std::abs (e.x - (viewport.getViewPositionX() + kNameW)) > 4) { guideMouseDown (e, *ed); return; }     // the visual guide
@@ -2011,8 +2028,8 @@ public:
                     const int rowTop = bandH() + row * rowH;
                     if (const auto ms = msOf (rowTracks()[(size_t) row].id); ms.mute != nullptr)
                     {
-                        if (muteRect (sxv, rowTop).expanded (1).contains (e.getPosition())) { ms.mute->set (! ms.mute->get()); app.project.markDirty(); repaint(); return; }
-                        if (soloRect (sxv, rowTop).expanded (1).contains (e.getPosition())) { ms.solo->set (! ms.solo->get()); app.project.markDirty(); repaint(); return; }
+                        if (muteRect (sxv, rowTop).expanded (2, 1).contains (e.getPosition())) { ms.mute->set (! ms.mute->get()); app.project.markDirty(); repaint(); return; }
+                        if (soloRect (sxv, rowTop).expanded (1, 1).contains (e.getPosition())) { ms.solo->set (! ms.solo->get()); app.project.markDirty(); repaint(); return; }
                     }
                 }
             }
@@ -2132,19 +2149,9 @@ public:
         }
         selectedJoin = -1;
 
-        // the ruler sets where the next take goes (the nearest join)
-        if (e.y < rulerH)
-        {
-            int bestIdx = (int) ed->regions.size(); double bd = std::abs (xOf ((double) ed->lengthSamples() / rate) - e.x);
-            for (size_t k = 0; k < ed->regions.size(); ++k)
-            {
-                const double d = std::abs (xOf ((double) ed->regions[k].startSample / rate) - e.x);
-                if (d < bd) { bd = d; bestIdx = (int) k; }
-            }
-            ed->insertIndex = bestIdx >= (int) ed->regions.size() ? -1 : bestIdx;
-            app.project.changed();
-            repaint(); return;
-        }
+        // (until 4.1.0 a click in the ruler set where the next take goes - the nearest join. It moved the INSERT flag by accident, and takes went
+        // to the wrong place: the flag is now moved by dragging the flag, or from its right-click menu, and by nothing else)
+        if (e.y < rulerH) { repaint(); return; }
 
         // the banner at the top of a piece: drag it along to shuffle it past its neighbours, like swapping cards in a deck
         if (! e.mods.isPopupMenu() && e.getNumberOfClicks() < 2 && e.x > kNameW && e.y >= rulerH + 14 && e.y < rulerH + kLaneH - 2 && ed->regions.size() > 1 && overdubAt (*ed, e.getPosition(), rate) == nullptr)
@@ -2288,7 +2295,7 @@ public:
         if (guideDrag) { guideMouseDrag (e, *ed); return; }
         if (! videoDragId.isNull()) { videoMouseDrag (e, *ed); return; }       // 3.68.0
         if (markers.mouseDrag (e)) return;
-        if (insertDrag) { insertDragMove (e.x); return; }
+        if (insertDrag) { insertDragMove (e.x - insertGrab); return; }
         if (! shuffleId.isNull())
         {
             if (! shuffleMoved && std::abs (e.x - shuffleStartX) < 5) return;
@@ -2432,7 +2439,12 @@ public:
         if (insertDrag)
         {
             insertDrag = false;
-            if (auto* ed = edit()) { ed->insertIndex = insertDragIndex >= (int) ed->regions.size() ? -1 : insertDragIndex; app.project.changed(); }
+            if (auto* ed = edit())                               // 4.1.0: on a join when one caught it, else exactly where it was let go (inside a piece: the next take cuts it in two there)
+            {
+                if (insertSnapped || insertDragSample >= ed->lengthSamples()) { ed->insertIndex = insertDragIndex >= (int) ed->regions.size() ? -1 : insertDragIndex; ed->insertSample = -1; }
+                else { ed->insertIndex = -1; ed->insertSample = juce::jmax ((juce::int64) 0, insertDragSample); }
+                app.project.changed();
+            }
             repaint(); return;
         }
         if (! shuffleId.isNull())
@@ -2497,23 +2509,85 @@ public:
     }
 
     /** Dragging the insert flag: it follows the mouse, sticking to the start / end of a piece when it comes close; let go and it settles on the nearest one. */
+    /** Where the INSERT flag's line is, and the flag itself (as paint draws them). */
+    int insertFlagX (const EditDef& ed) const { return xOf ((double) ed.insertPoint() / juce::jmax (1.0, ed.sampleRate)); }
+    juce::Rectangle<int> insertFlagBox (const EditDef& ed) const { return { insertFlagX (ed) - 1, insY, 54, kInsH }; }
+    /** How near a join (in pixels) catches the flag: the same on the screen at every zoom, so the further in, the less time it is. */
+    static constexpr int kInsertSnapPx = 12;
+    /** The join nearest 'sample' (0 .. the number of pieces; that number = the end) and how far away it is, in samples. */
+    int nearestJoin (const EditDef& ed, juce::int64 sample, juce::int64& distance) const
+    {
+        const int n = (int) ed.regions.size();
+        int best = n; distance = std::numeric_limits<juce::int64>::max();
+        for (int k = 0; k <= n; ++k)
+        {
+            const juce::int64 at = k >= n ? (n == 0 ? 0 : ed.regions.back().endSample()) : ed.regions[(size_t) k].startSample;
+            const juce::int64 d = at > sample ? at - sample : sample - at;
+            if (d < distance) { distance = d; best = k; }
+        }
+        return best;
+    }
+    /** 4.1.0: the insert point goes to this time - exactly (inside a piece, the next take cuts it in two there), or onto a join that is within
+        'snapSeconds' of it. */
+    void insertToTime (double seconds, double snapSeconds)
+    {
+        auto* ed = edit();
+        if (ed == nullptr) return;
+        const double rate = juce::jmax (1.0, ed->sampleRate);
+        const int n = (int) ed->regions.size();
+        const auto sample = (juce::int64) std::llround (juce::jmax (0.0, seconds) * rate);
+        juce::int64 dist = 0; const int join = nearestJoin (*ed, sample, dist);
+        const bool onJoin = (double) dist <= snapSeconds * rate || sample >= ed->lengthSamples();
+        if (onJoin) { ed->insertIndex = join >= n ? -1 : join; ed->insertSample = -1; }
+        else { ed->insertIndex = -1; ed->insertSample = sample; }
+        app.project.changed();
+        const double at = (double) ed->insertPoint() / rate;
+        app.setNotice ("INSERT is at " + timefmt::minSecText (at) + (! onJoin ? " (inside a piece: the next take cuts it in two there)" : join >= n ? " (the end of the edit)" : " (the start of piece " + juce::String (join + 1) + ")") + ".");
+        repaint();
+    }
+    void showInsertFlagMenu()
+    {
+        juce::PopupMenu m;
+        m.addSectionHeader ("INSERT: where the next take goes");
+        m.addItem (1, "Move to time...");
+        m.addItem (2, "Move to playhead");
+        m.addItem (3, "Move to the end");
+        juce::Component::SafePointer<EditTimeline> safe (this);
+        m.showMenuAsync (juce::PopupMenu::Options(), [safe] (int r)
+        {
+            if (safe == nullptr) return;
+            auto* ed = safe->edit();
+            if (ed == nullptr) return;
+            if (r == 2) safe->insertToTime (ed->playheadSeconds, (double) kInsertSnapPx / juce::jmax (1.0e-6, safe->pixelsPerSecond));      // (a join the playhead is as good as on catches it, as when dragging)
+            else if (r == 3) { ed->insertAtEnd(); safe->app.project.changed(); safe->repaint(); }
+            else if (r == 1)
+            {
+                auto& sh = timereadout::shared();
+                timefmt::Format f; f.mode = sh.mode; f.ltcCode = sh.ltcCode; f.offsetSeconds = sh.offsetSeconds; f.sampleRate = juce::jmax (1.0, ed->sampleRate);
+                const double now = (double) ed->insertPoint() / f.sampleRate;
+                valueentry::ask (*safe, "Move INSERT to (1:30, 1:02:03.5, 2m10s)", timefmt::format (f, now).text, [safe, f] (const juce::String& text)
+                {
+                    if (safe == nullptr) return;
+                    if (const auto s = timefmt::parse (f, text); s.has_value()) safe->insertToTime (juce::jmax (0.0, *s), 0.0005);
+                    else safe->app.setNotice ("That time could not be read: INSERT stays where it is.");
+                });
+            }
+        });
+    }
     void insertDragMove (int x)
     {
         auto* ed = edit();
         if (ed == nullptr) return;
         const double rate = juce::jmax (1.0, ed->sampleRate);
         const int n = (int) ed->regions.size();
-        int best = n; double bd = 1.0e9;
-        for (int k = 0; k <= n; ++k)
-        {
-            const juce::int64 at = k >= n ? (n == 0 ? 0 : ed->regions.back().endSample()) : ed->regions[(size_t) k].startSample;
-            const double d = std::abs (xOf ((double) at / rate) - x);
-            if (d < bd) { bd = d; best = k; }
-        }
-        insertDragIndex = best;
-        insertSnapped = bd <= 18.0;
-        const juce::int64 at = best >= n ? (n == 0 ? 0 : ed->regions.back().endSample()) : ed->regions[(size_t) best].startSample;
-        insertShownX = insertSnapped ? xOf ((double) at / rate) : juce::jmax (kNameW, x);
+        x = juce::jmax (kNameW, x);
+        // 4.1.0: it goes wherever it is taken, and a join within kInsertSnapPx of it catches it
+        insertDragSample = juce::jlimit ((juce::int64) 0, ed->lengthSamples(), (juce::int64) std::llround ((double) (x - kNameW) / juce::jmax (1.0e-6, pixelsPerSecond) * rate));
+        juce::int64 dist = 0;
+        insertDragIndex = nearestJoin (*ed, insertDragSample, dist);
+        const juce::int64 joinAt = insertDragIndex >= n ? (n == 0 ? 0 : ed->regions.back().endSample()) : ed->regions[(size_t) insertDragIndex].startSample;
+        insertSnapped = std::abs (xOf ((double) joinAt / rate) - x) <= kInsertSnapPx || n == 0;
+        insertShownX = xOf ((double) (insertSnapped ? joinAt : insertDragSample) / rate);
         repaint();
     }
 
@@ -2559,8 +2633,8 @@ private:
         g.drawLine (c.x - 4.5f, c.y, c.x + 4.5f, c.y, 1.8f);
         if (plus) g.drawLine (c.x, c.y - 4.5f, c.x, c.y + 4.5f, 1.8f);
     }
-    juce::Rectangle<int> muteRect (int sx, int rowTop) const { return { sx + 10, rowTop + 3, 18, 16 }; }
-    juce::Rectangle<int> soloRect (int sx, int rowTop) const { return { sx + 30, rowTop + 3, 18, 16 }; }
+    juce::Rectangle<int> muteRect (int sx, int rowTop) const { return trackhead::row (sx, rowTop, kNameW, rowH, 0, false).mute; }      // (4.1.0: TrackHead.h; the same with or without the meter)
+    juce::Rectangle<int> soloRect (int sx, int rowTop) const { return trackhead::row (sx, rowTop, kNameW, rowH, 0, false).solo; }
     StripState* stripOf (const juce::Uuid& trackId) const
     {
         auto* m = mixerFor (juce::Uuid::null());
@@ -2582,28 +2656,62 @@ private:
         }
         return r;
     }
-    /** Mute / Solo buttons (the same flags as on the linked mixer) and a small horizontal meter. */
+    /** Mute / Solo buttons (the same flags as on the linked mixer) and the meter under them. 4.1.0: laid out and drawn by TrackHead.h, as the take
+        window's are - dark red / dark yellow when off, bright when on, lamps when the names column is narrow; the meter as wide as the box. */
     void paintStripBits (juce::Graphics& g, const juce::Uuid& trackId, int sx, int rowTop, bool withMeter)
     {
         const auto st = msOf (trackId);
         if (st.mute == nullptr) return;
-        auto drawBtn = [&] (juce::Rectangle<int> r, const char* t, bool on, juce::Colour c)
-        {
-            g.setColour (on ? c : juce::Colour (0xff2a2f36)); g.fillRoundedRectangle (r.toFloat(), 3.0f);
-            g.setColour (theme::border); g.drawRoundedRectangle (r.toFloat(), 3.0f, 1.0f);
-            g.setColour (on ? juce::Colours::black : theme::text); g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
-            g.drawText (t, r, juce::Justification::centred, false);
-        };
-        drawBtn (muteRect (sx, rowTop), "M", st.mute->get(), juce::Colour (0xffe05a3a));
-        drawBtn (soloRect (sx, rowTop), "S", st.solo->get(), juce::Colour (0xfff2c200));
+        const auto H = trackhead::row (sx, rowTop, kNameW, rowH, 0, withMeter);
+        trackhead::paintMute (g, H.mute, st.mute->get(), H.letters);
+        trackhead::paintSolo (g, H.solo, st.solo->get(), H.letters);
         if (! withMeter) return;
-        auto mr = juce::Rectangle<float> ((float) sx + 12.0f, (float) (rowTop + rowH - 11), (float) kNameW - 24.0f, 6.0f);
-        g.setColour (juce::Colour (0xff15181c)); g.fillRoundedRectangle (mr, 2.0f);
+        const auto mr = H.meter.toFloat();
+        g.setColour (juce::Colours::black.withAlpha (0.55f)); g.fillRect (mr);
         auto lvl = [&] (float lin) { const float db = juce::Decibels::gainToDecibels (lin, -60.0f); return juce::jlimit (0.0f, 1.0f, (db + 60.0f) / 60.0f); };
         const auto shown = shownLevel.find (trackId.toString());
         const float v = lvl (shown != shownLevel.end() ? shown->second : 0.0f);                    // (the level the timer keeps: it falls back when nothing plays)
         g.setColour (v > 0.95f ? juce::Colour (0xffe03030) : v > 0.85f ? juce::Colour (0xffe0b800) : juce::Colour (0xff3fbf5f));
-        g.fillRoundedRectangle (mr.withWidth (mr.getWidth() * v), 2.0f);
+        g.fillRect (mr.withWidth (mr.getWidth() * v));
+    }
+    /** 4.1.0: the master M and S - at the foot of the pieces' banner band in the names column, above the first row's own. */
+    void masterRects (int sx, juce::Rectangle<int>& mute, juce::Rectangle<int>& solo, bool& letters) const { trackhead::masters (sx, rulerH + kLaneH - 20, kNameW, mute, solo, letters); }
+    void paintMasters (juce::Graphics& g, int sx)
+    {
+        juce::Rectangle<int> mm, ms; bool letters = true; masterRects (sx, mm, ms, letters);
+        bool anyM = false, anyS = false;
+        for (auto& t : rowTracks()) if (const auto st = msOf (t.id); st.mute != nullptr) { anyM = anyM || st.mute->get(); anyS = anyS || st.solo->get(); }
+        trackhead::paintMute (g, mm, anyM, letters); trackhead::paintSolo (g, ms, anyS, letters);
+        if (ms.getRight() + 60 < sx + kNameW) { g.setColour (theme::dimText); g.setFont (juce::FontOptions (10.0f, juce::Font::bold)); g.drawText ("ALL OFF", ms.getRight() + 6, ms.getY(), 60, ms.getHeight(), juce::Justification::centredLeft, false); }
+    }
+    /** A click on one of them: every mute (or solo) of this window's rows is let go of. True: it was one of them. */
+    bool masterClick (juce::Point<int> p)
+    {
+        const int sx = viewport.getViewPositionX();
+        juce::Rectangle<int> mm, ms; bool letters = true; masterRects (sx, mm, ms, letters);
+        const bool onM = mm.expanded (2, 2).contains (p), onS = ! onM && ms.expanded (1, 2).contains (p);
+        if (! onM && ! onS) return false;
+        std::set<juce::String> seen; int n = 0;
+        for (auto& t : rowTracks())
+        {
+            if (! seen.insert (t.id.toString()).second) continue;                  // (a track's extra lane rows are the same track)
+            if (const auto st = msOf (t.id); st.mute != nullptr)
+            {
+                if (onM && st.mute->get()) { st.mute->set (false); ++n; }
+                if (onS && st.solo->get()) { st.solo->set (false); ++n; }
+            }
+        }
+        if (n > 0) { app.project.markDirty(); app.setNotice (juce::String (onM ? "Mute" : "Solo") + " let go of on " + juce::String (n) + (n == 1 ? " channel." : " channels.")); }
+        repaint();
+        return true;
+    }
+    juce::String masterTip (juce::Point<int> p) const
+    {
+        const int sx = viewport.getViewPositionX();
+        juce::Rectangle<int> mm, ms; bool letters = true; masterRects (sx, mm, ms, letters);
+        if (mm.expanded (2, 2).contains (p)) return "Lit when a channel here is muted. Click: every mute off.";
+        if (ms.expanded (1, 2).contains (p)) return "Lit when a channel here is soloed. Click: every solo off.";
+        return {};
     }
     /** The meters show what the mixer strip measures while it runs; when nothing plays (stopped or paused) the strip's last value stays in it, so the bar falls back to zero smoothly instead, as a live meter does when the signal stops. Returns true while any bar is still moving. */
     std::map<juce::String, float> shownLevel;
@@ -4070,7 +4178,7 @@ private:
         return dIn <= dOut ? 1 : 2;
     }
     bool dragOverdub = false; juce::int64 overdubBase = 0;
-    bool insertDrag = false, insertSnapped = true; int insertShownX = 0, insertDragIndex = 0;                 // the insert flag being dragged
+    bool insertDrag = false, insertSnapped = true; int insertShownX = 0, insertDragIndex = 0, insertGrab = 0; juce::int64 insertDragSample = 0;                 // the insert flag being dragged
     juce::Uuid shuffleId = juce::Uuid::null(); juce::int64 shuffleGrab = 0, shuffleSample = 0, shuffleGhost = 0; bool shuffleMoved = false; int shuffleStartX = 0;     // a piece being shuffled by its banner (null: none; see clipMoveRegion)
     int fadeDrag = 0; juce::Uuid fadeId; double fadeBase = 0.0;      // dragging a piece's fade-in (1) or fade-out (2) from its corner
     juce::VBlankAttachment vblank { this, [this] { movePlayhead(); } };     // (last, so everything it uses exists first)
@@ -4615,7 +4723,7 @@ private:
                         auto* v2 = ed2->version (n); if (v2 == nullptr || v2->edit == nullptr) return;
                         const auto& src = *v2->edit;
                         ed2->regions = src.regions; ed2->overdubs = src.overdubs; ed2->lanes = src.lanes; ed2->guide = src.guide; ed2->sampleRate = src.sampleRate > 0.0 ? src.sampleRate : ed2->sampleRate;
-                        ed2->leadIn = src.leadIn; ed2->leadInSeconds = src.leadInSeconds; ed2->insertIndex = -1;
+                        ed2->leadIn = src.leadIn; ed2->leadInSeconds = src.leadInSeconds; ed2->insertAtEnd();
                         ed2->resolveAutomation();
                         safe->app.project.changed();
                         safe->app.setNotice ("This edit is now as Edit " + juce::String (n) + " was. Ctrl+Z undoes it.");
@@ -4802,6 +4910,7 @@ EditWindowComponent::EditWindowComponent (AppContext& a, const juce::Uuid& id) :
     nameEditor.onReturnKey = [this, commitEditName] { commitEditName(); timeline->grabKeyboardFocus(); };     // Enter: the keyboard goes back to the timeline (its keys work at once)
     infoLabel.setColour (juce::Label::textColourId, theme::text);
     infoLabel.setMinimumHorizontalScale (1.0f);              // (3.48.0: on its shared line it is cut short with dots when room is short, not squeezed narrow)
+    infoLabel.setTooltip ("How many takes are in this edit, its length, and marks 1 and 2. Click a join and press T (or double-click it) to trim; drag a piece to slide it; right-click a piece for its volume.");
     // 3.16.0: the edit always begins at 0:00 (the opening fade's first sample) - or, ticked, this many seconds later
     leadInBox.setTooltip ("The edit always begins at 0:00: move the opening fade or the first piece and everything moves with it. Tick this to leave this many seconds of silence before it instead.");
     leadInSecs.setTooltip ("Seconds of silence before the first edit (to a hundredth of a second)");
@@ -4877,7 +4986,7 @@ EditWindowComponent::EditWindowComponent (AppContext& a, const juce::Uuid& id) :
     deleteButton.onClick = [this] { deleteSelected(); };
     leftButton.onClick = [this] { moveSelected (-1); };
     rightButton.onClick = [this] { moveSelected (1); };
-    endButton.onClick = [this] { if (auto* e = edit()) { e->insertIndex = -1; app.project.changed(); } };
+    endButton.onClick = [this] { if (auto* e = edit()) { e->insertAtEnd(); app.project.changed(); } };
     bounceButton.onClick = [this] { openBounce(); };
     videoButton.onClick = [this] { if (app.showVideoExport) app.showVideoExport (editId, this); };
     aafButton.onClick = [this] { if (app.showAafExport) app.showAafExport (editId, this); };
@@ -5033,6 +5142,44 @@ EditWindowComponent::EditWindowComponent (AppContext& a, const juce::Uuid& id) :
     timeline->updateSize();
     app.project.addChangeListener (this);
     startTimerHz (10);
+    // 4.1.0 (asked for on 6 December 2026): each picture button's name, to be written in the button (Project menu > Names on buttons), and its
+    // tooltip cut to its name, its key and ONE short sentence. What the tooltips used to say, in full, is in docs/BUTTONS.md, for the manual.
+    playButton.setWords ("Play", "Play / Stop [Space]: plays from the playhead, or stops.");
+    startButton.setWords ("Start", "Return to start [Home]: goes to the start of the edit.");
+    backButton.setWords ("-5 s", "Rewind: back 5 seconds.");
+    fwdButton.setWords ("+5 s", "Forward: on 5 seconds.");
+    endTransportButton.setWords ("End", "Go to the end [End]: goes to the end of the last piece.");
+    trimButton.setWords ("Trim", "Trim Window [T]: opens the selected join in the trim window.");
+    snipButton.setWords ("Snip", "Snip [F1]: cuts the piece at the playhead.");
+    glueButton.setWords ("Glue", "Glue [F3]: click a snip to join it back together.");
+    deleteButton.setWords ("Delete", "Delete piece: removes the selected piece.");
+    leftButton.setWords ("Earlier", "Move earlier: moves the selected piece one place earlier.");
+    rightButton.setWords ("Later", "Move later: moves the selected piece one place later.");
+    bounceButton.setWords ("Bounce", "Bounce Out: makes a master file of this edit through its mixer.");
+    videoButton.setWords ("Video", "Export for video edit: the mix, the timecode and a check file for the picture editor.");
+    aafButton.setWords ("AAF", "Export AAF: this edit as an AAF for Pro Tools, Resolve or Pyramix.");
+    mixerButton.setWords ("Mixer", "Edit Mixer: opens the mixer this edit plays through.");
+    automationButton.setWords ("Autom.", "Automation: shows the rows for drawing fader, pan, send and plug-in moves.");
+    pitchButton.setWords ("Pitch", "Pitch: corrects the pitch between marks 1 and 2.");
+    repairButton.setWords ("ReTouch", "ReTouch, DeClick & Denoise [Enter]: repairs noises between marks 1 and 2, on a spectrogram.");
+    reharmoniserButton.setWords ("ReHarm", "ReHarmoniSer [H]: retunes single notes between marks 1 and 2.");
+    retimerButton.setWords ("ReTimEr", "ReTimEr: slows down or speeds up the music without changing its pitch.");
+    undoFixButton.setWords ("Undo fix", "Undo fix: undoes the last pitch correction, repair, ReTimEr or export for processing.");
+    tracksButton.setWords ("Tracks", "Tracks: adds, removes and orders the tracks of this edit.");
+    feedbackButton.setWords ("Feedback", "Feedback: imports listeners' comments and shows them as flags.");
+    endButton.setWords ("To end", "Next goes at end: moves the INSERT flag to the end of the edit.");
+    exportProcButton.setWords ("Export", "Export for Processing: sends the part between marks 1 and 2 out to other software.");
+    importButton.setWords ("Import", "Multitrack import: brings a multitrack recording into this edit.");
+    alignButton.setWords ("Align", "Align spot mics: measures and sets each spot mic's delay against the main pair.");
+    roomToneButton.setWords ("Room", "Room tone: tells fermata which part of the recording is only the room.");
+    noiseModeButton.setWords ("Noise", "Noise mode: the whole edit in one spectral window, with the repair tools to hand.");
+    slipLeftToggle.setWords ("Slip L", "Slip Left: the pieces before the one you slide move with it.");
+    slipRightToggle.setWords ("Slip R", "Slip Right: the pieces after the one you slide move with it.");
+    shuffleToggle.setWords ("Shuffle", "Shuffle: drag a piece by its banner to swap it with its neighbour.");
+    insertFlagToggle.setWords ("INSERT", "Insert flag: shows or hides the INSERT flag.");
+    markersToggle.setWords ("Markers", "Markers: shows or hides your markers.");
+    feedbackToggle.setWords ("Comments", "Feedback markers: shows or hides the listeners' comments.");
+    guideToggle.setWords ("Guide", "Visual guide: shows or hides the guide take above the tracks.");
     setSize (juce::jlimit (900, 1700, juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()->userArea.getWidth() - 60), 420);
 }
 
@@ -5060,7 +5207,8 @@ void EditWindowComponent::resized()
 {
     auto r = getLocalBounds().reduced (6);
     using grid::FlowItem;
-    constexpr int IW = 34, IH = 26;                               // the picture buttons
+    shownNames = IconButton::showNames();                         // (4.1.0: with their names in them the picture buttons are bigger)
+    const int IW = shownNames ? 46 : 34, IH = shownNames ? 38 : 26;   // the picture buttons
     const int clockW = clock.getIdealWidth (kClockH) + 4;
     // the picture buttons: to the right of the time readout, on as many lines as they need (two fit in the readout's height)
     const std::vector<FlowItem> items
@@ -5940,6 +6088,7 @@ void EditWindowComponent::changeListenerCallback (juce::ChangeBroadcaster*) { re
 void EditWindowComponent::timerCallback()
 {
     if (auto* fc = juce::Component::getCurrentlyFocusedComponent(); fc != nullptr && isParentOf (fc)) app.setTransportHandler (this, [this] { togglePlay(); });
+    if (shownNames != IconButton::showNames()) resized();        // (4.1.0: Project menu > Names on buttons was switched)
     if (insertFlagToggle.getToggleState() != app.showInsertFlag) insertFlagToggle.setToggleState (app.showInsertFlag, juce::dontSendNotification);
     if (slipLeftToggle.getToggleState() != app.trimSlipLeft)   { slipLeftToggle.setToggleState (app.trimSlipLeft, juce::dontSendNotification);   timeline->slipLeft = app.trimSlipLeft; }
     if (slipRightToggle.getToggleState() != app.trimSlipRight) { slipRightToggle.setToggleState (app.trimSlipRight, juce::dontSendNotification); timeline->slipRight = app.trimSlipRight; }
@@ -5969,6 +6118,6 @@ void EditWindowComponent::timerCallback()
         infoLabel.setText (juce::String (takesInEdit (*e)) + (takesInEdit (*e) == 1 ? " Take" : " Takes") + (e->overdubs.empty() ? juce::String() : ", " + juce::String ((int) e->overdubs.size()) + " overdub(s)") + ", " + formatTimeShort (e->lengthSeconds(), 0)
                            + (e->fixIn >= 0 ? "   [1] " + formatTimeShort (e->fixIn, 2) : juce::String())
                            + (e->fixOut >= 0 ? "   [2] " + formatTimeShort (e->fixOut, 2) : juce::String())
-                           + (e->regions.size() > 1 ? "   -   click a join and press T (or double-click it) to trim.  Drag a piece to slide it.  Right-click a piece for its volume." : ""), juce::dontSendNotification);
+                           , juce::dontSendNotification);     // (4.1.0: the hint that followed - "click a join and press T ..." - was always cut short on this shared line: it is the line's tooltip now)
 }
 } // namespace td

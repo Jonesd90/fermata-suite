@@ -431,7 +431,7 @@ private:
     }
     void restore (EditDef& e) const
     {
-        e.regions = base.regions; e.overdubs = base.overdubs; e.lanes = base.lanes; e.fixIn = base.fixIn; e.fixOut = base.fixOut; e.insertIndex = base.insertIndex;
+        e.regions = base.regions; e.overdubs = base.overdubs; e.lanes = base.lanes; e.fixIn = base.fixIn; e.fixOut = base.fixOut; e.insertIndex = base.insertIndex; e.insertSample = -1;
         e.markers = base.markers; e.feedback = base.feedback; e.guide = base.guide; e.playheadSeconds = base.playheadSeconds;
     }
     void audition (int rowIndex)
@@ -459,7 +459,7 @@ private:
         {
             if (auto* e = a->project.findEdit (id))
             {
-                e->regions = old.regions; e->overdubs = old.overdubs; e->lanes = old.lanes; e->fixIn = old.fixIn; e->fixOut = old.fixOut; e->insertIndex = old.insertIndex;
+                e->regions = old.regions; e->overdubs = old.overdubs; e->lanes = old.lanes; e->fixIn = old.fixIn; e->fixOut = old.fixOut; e->insertIndex = old.insertIndex; e->insertSample = -1;
                 e->markers = old.markers; e->feedback = old.feedback; e->guide = old.guide; e->playheadSeconds = old.playheadSeconds;
                 a->project.changed();
             }

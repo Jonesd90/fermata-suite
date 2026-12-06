@@ -3,6 +3,7 @@
 #include "StageMixer.h"
 #include "DeskLook.h"
 #include "SurfacePanel.h"
+#include "StatusLines.h"
 
 namespace td
 {
@@ -347,7 +348,7 @@ public:
     {
         int w = 0;                                                       // (two lines: the wider one; a long notice wraps onto the second)
         for (auto& l : juce::StringArray::fromLines (t)) w = juce::jmax (w, juce::GlyphArrangement::getStringWidthInt (statusLabel.getFont(), l));
-        return juce::jlimit (60, 520, w + 10);
+        return juce::jlimit (60, 620, w + 10);                           // (4.1.0: 620, was 520 - the Manuscript UI's lines are wider; the stage boxes keep their room: see resized)
     }
     int statusWidth() const { return statusWidthFor (statusLabel.getText()); }
     int lastStatusTextW = -1;
@@ -381,13 +382,14 @@ private:
 
     AppContext& app;
     MenuBarButton projectButton { "Project" }, preampsButton { "Preamps" }, designButton { "Project Designer" },      // (3.76.0: Audio settings is in the Project menu)
+                  mainWinButton { "Main Window" },             // 4.1.0: every other window to the rail along the bottom (again: they come back); lit while they are there
                   takesButton { "Take Window" }, editsButton { "Edit Window" }, mixersButton { "Mixer" }, bridgeButton { "Meter bridge" }, mediaButton { "Media" }, masteringButton { "Mastering" },
                   takeDisplayButton { "Take Display" }, organiserButton { "Display Organiser" }, pitchPipeButton { "Pitch pipe" }, clickButton { "Click" },
                   exportsButton { "Exports" },                 // 3.76.0: what was the Mastering window; Mastering is the spectrogram window (SpecEditWindow.h)
                   helpButton { "Help" };
     int menuBarH = 34;
     std::unique_ptr<MenuBarStrip> menuStrip;                  // declared after the buttons: it goes first when this window is destroyed
-    std::vector<MenuBarButton*> menuItems() { return { &projectButton, &preampsButton, &designButton, &takesButton, &editsButton, &mixersButton, &bridgeButton, &takeDisplayButton, &organiserButton, &pitchPipeButton, &clickButton, &mediaButton, &masteringButton, &exportsButton, &helpButton }; }
+    std::vector<MenuBarButton*> menuItems() { return { &projectButton, &preampsButton, &designButton, &mainWinButton, &takesButton, &editsButton, &mixersButton, &bridgeButton, &takeDisplayButton, &organiserButton, &pitchPipeButton, &clickButton, &mediaButton, &masteringButton, &exportsButton, &helpButton }; }
     LogoBadge logo;
     static constexpr int kTakeBoxW = 36;                       // the take counter at the left of the menu bar
     void layoutMenuBar();                                      // everything in the bar on one line, as large as the width allows
@@ -431,7 +433,11 @@ private:
     juce::String diskAlarm;                    // while recording: "DISK NEARLY FULL ..." when the drive has only minutes left
     bool problemNoticed = false;               // the notice about a file that stopped taking data was shown for this recording
     DockBar dock;
-    juce::Label projectName, timeLabel, recStatus, statusLabel, inputsCaption, outputsCaption;
+    juce::Label projectName, timeLabel, recStatus, inputsCaption, outputsCaption;
+    StatusLines statusLabel;                                         // 4.1.0: the driver lines - two lines that always fit; click for everything (StatusLines.h)
+    juce::StringArray statusNow;                                     // (4.1.0: the warnings and states put in front of the driver line, for its details panel)
+    /** 4.1.0: what the driver lines' panel shows - everything in full. */
+    juce::String statusDetails() const;
     // Driver inputs (left) and outputs (right) are always shown; the divider between them can be dragged
     juce::Viewport inputsViewport, outputsViewport;
     juce::Component inputsHolder, outputsHolder;

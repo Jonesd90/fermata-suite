@@ -1843,6 +1843,12 @@ class IconButton : public juce::TextButton
 public:
     using juce::TextButton::TextButton;
     void setIcon (Icon i, const juce::String& name) { icon = i; label = name; repaint(); }
+    /** 4.1.0 (asked for on 6 December 2026: "experiment with the buttons in the take and edit window to put their title in the button square ...
+        REALLY tighten the text that pops up ... so it's one short sentence"): the name written in the button under its picture (while showNames()
+        is on and the button is high enough), and the whole of its tooltip - its name, its key and one short sentence. */
+    void setWords (const juce::String& inButton, const juce::String& tip) { caption = inButton; label.clear(); setTooltip (tip); repaint(); }
+    /** Project menu > Names on buttons. The take and edit windows give their picture buttons more room while it is on. */
+    static bool& showNames() { static bool on = true; return on; }
     /** Drawn like the Next Take box (corners of 5, a light outline) with its text in the top third and the picture below (the take window's big record button). */
     void setBoxLook (bool on) { boxLook = on; repaint(); }
     juce::String getTooltip() override
@@ -1872,11 +1878,20 @@ public:
             g.drawText (txt, top.withTrimmedTop (3), juce::Justification::centred, false);
             picture = b.withTrimmedTop ((float) top.getHeight()).reduced (3.0f, 3.0f);
         }
+        else if (showNames() && caption.isNotEmpty() && getHeight() >= 34)       // 4.1.0: the picture a little smaller, its name under it
+        {
+            auto all = getLocalBounds().reduced (2, 1);
+            auto words = all.removeFromBottom (12);
+            picture = all.toFloat().reduced (3.0f, 1.0f).withTrimmedTop (1.0f);
+            g.setColour (theme::inkOn (base));
+            g.setFont (juce::FontOptions (9.5f, juce::Font::bold));
+            g.drawFittedText (ic == Icon::Stop ? juce::String ("Stop") : caption, words.withTrimmedBottom (1), juce::Justification::centred, 1, 0.7f);
+        }
         drawIcon (g, ic, picture, theme::inkOn (base));          // dark pictures on the light keys, light ones on a lit key
         if (dim) g.endTransparencyLayer();
     }
 private:
-    Icon icon = Icon::Play; juce::String label; bool boxLook = false;
+    Icon icon = Icon::Play; juce::String label, caption; bool boxLook = false;
     struct NoText { explicit NoText (juce::Component& c) { c.getProperties().set (fit::kNoText, true); } } noText { *this };   // (its text is its name: a picture shows - FitLayout.h)
 };
 

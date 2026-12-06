@@ -28,7 +28,14 @@ public:
         table.setColour (juce::ListBox::backgroundColourId, theme::window);
         table.getHeader().setStretchToFitActive (false);
         addAndMakeVisible (table);
+        addChildComponent (dropLine);
     }
+
+    /** 4.1.0 (asked for on 6 December 2026: "click and drag them into a new order rather than having to click move up or move down each time. I
+        should also be able to SHIFT click multiple tracks and move them as a group"): with this set, rows can be dragged up and down. A line shows
+        where they will go; letting go calls it with the rows that move (top to bottom: the dragged row, or every selected row when the dragged one
+        is one of them) and the row they are put in front of (the number of rows = after the last). The owner moves them and selects them again. */
+    std::function<void (std::vector<int> rows, int insertBefore)> onReorder;
 
     /** Called on right-click: add menu items (each with its own action) for the row. */
     std::function<void (int row, juce::PopupMenu&)> addContextItems;
@@ -78,6 +85,16 @@ private:
         void mouseDown (const juce::MouseEvent& e) override
         {
             if (! juce::isPositiveAndBelow (row, owner.getNumRows())) return;     // (3.46.1: see commit)
+            // 4.1.0: a row can be taken hold of by its text (not by a button, a list or a tick box, nor while its text is being typed)
+            const bool onControl = e.eventComponent == &button || button.isParentOf (e.eventComponent) || e.eventComponent == &combo || combo.isParentOf (e.eventComponent)
+                                   || e.eventComponent == &toggle || toggle.isParentOf (e.eventComponent) || label.isBeingEdited();
+            owner.dragRow = owner.onReorder && ! onControl && ! e.mods.isPopupMenu() ? row : -1;
+            owner.collapseOnUp = -1;
+            if (owner.multi && owner.dragRow >= 0 && ! e.mods.isAnyModifierKeyDown() && owner.table.isRowSelected (row) && owner.table.getNumSelectedRows() > 1)
+            {
+                owner.collapseOnUp = row;                                         // (one of several selected: they stay selected in case this is the start of a drag;
+                return;                                                           //  a plain click selects this row alone when the button comes up)
+            }
             // 3.86.0: with several rows allowed, Ctrl / Shift + click select as everywhere else; a right-click on a row that is already one of the
             // selected ones keeps them all (its menu can then act on them all); a click on a row's own button acts on that row alone (button.onClick)
             if (! owner.multi) owner.table.selectRow (row);
@@ -91,6 +108,17 @@ private:
                 owner.addContextItems (row, m);
                 if (m.getNumItems() > 0) m.showMenuAsync (juce::PopupMenu::Options());
             }
+        }
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            if (owner.dragRow < 0 || (! owner.dragging && e.getDistanceFromDragStart() < 6)) return;
+            owner.dragMove (e.getEventRelativeTo (&owner.table).getPosition());
+        }
+        void mouseUp (const juce::MouseEvent& e) override
+        {
+            if (owner.dragging) owner.dragEnd();
+            else if (owner.collapseOnUp >= 0 && e.mouseWasClicked() && juce::isPositiveAndBelow (owner.collapseOnUp, owner.getNumRows())) owner.table.selectRow (owner.collapseOnUp);
+            owner.dragRow = owner.collapseOnUp = -1;
         }
         void update (int r, int c)
         {
@@ -148,6 +176,57 @@ private:
         c->update (row, columnId - 1);
         return c;
     }
+
+    // ---- 4.1.0: dragging rows into a new order (onReorder)
+    struct DropLine : juce::Component
+    {
+        DropLine() { setInterceptsMouseClicks (false, false); }
+        void paint (juce::Graphics& g) override
+        {
+            g.setColour (theme::accent); g.fillRect (getLocalBounds().withSizeKeepingCentre (getWidth(), 3));
+            juce::Path p; p.addTriangle (0.0f, 0.0f, 7.0f, (float) getHeight() * 0.5f, 0.0f, (float) getHeight()); g.fillPath (p);
+        }
+    };
+    /** The rows that go along with the one being dragged, top to bottom. */
+    std::vector<int> draggedRows() const
+    {
+        if (multi && table.isRowSelected (dragRow)) return getSelectedRows();
+        return { dragRow };
+    }
+    void dragMove (juce::Point<int> inTable)
+    {
+        const int n = getNumRows();
+        if (! juce::isPositiveAndBelow (dragRow, n)) return;
+        if (! dragging)
+        {
+            dragging = true;
+            if (! table.isRowSelected (dragRow)) table.selectRow (dragRow);          // (a row that was not selected: it is the one that moves)
+            setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+        }
+        // near the top or the bottom of the list: it scrolls along
+        const int headH = table.getHeader().getHeight();
+        if (inTable.y < headH + 14) table.scrollToEnsureRowIsOnscreen (juce::jmax (0, dropBefore - 2));
+        else if (inTable.y > table.getHeight() - 14) table.scrollToEnsureRowIsOnscreen (juce::jmin (n - 1, dropBefore + 1));
+        dropBefore = juce::jlimit (0, n, table.getInsertionIndexForPosition (inTable.x, juce::jlimit (headH + 1, juce::jmax (headH + 1, table.getHeight() - 2), inTable.y)));
+        const auto rowBox = dropBefore < n ? table.getRowPosition (dropBefore, true) : table.getRowPosition (n - 1, true).translated (0, table.getRowHeight());
+        const int y = juce::jlimit (headH, juce::jmax (headH, table.getHeight() - 4), rowBox.getY() + table.getY());
+        dropLine.setBounds (table.getX(), y - 4, juce::jmax (20, table.getWidth() - 12), 9);
+        dropLine.setVisible (true); dropLine.toFront (false);
+    }
+    void dragEnd()
+    {
+        const auto rows = draggedRows();
+        const int to = dropBefore;
+        dragging = false; dropLine.setVisible (false);
+        setMouseCursor (juce::MouseCursor::NormalCursor);
+        if (rows.empty() || ! onReorder) return;
+        // (dropped where they already are: in front of the first of an unbroken run, or just after its last)
+        const bool run = rows.back() - rows.front() + 1 == (int) rows.size();
+        if (run && to >= rows.front() && to <= rows.back() + 1) return;
+        onReorder (rows, to);
+    }
+    DropLine dropLine;
+    int dragRow = -1, collapseOnUp = -1, dropBefore = 0; bool dragging = false;
 
     juce::TableListBox table;
     std::vector<Column> cols;

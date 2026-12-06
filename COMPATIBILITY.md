@@ -143,6 +143,13 @@ copies it like everything else, which is fine.
   project without them reads as before, and an older fermata ignores them. fermata:Live does not use the maps; it reads `tempoClick` with the
   take window and writes it back unchanged.
 
+- **The bounce folder's name and the free insert point** (fermata 4.1.0, fermata:Live 0.10.31, still contract 3): a project's bounce folder is
+  `_Bounced Media` (it was `Bounced Media`). Both programs use `Project::bouncedFolder()`, which gives the old folder for a project that has it
+  and has not been renamed; only fermata renames (it asks). Paths saved as inside `Bounced Media` are read as inside `_Bounced Media` once the
+  old folder is gone and the new one is there. An edit's file may have `insertSample` (a sample position; absent = the insert point is at
+  `insertIndex`, as before): fermata:Live keeps it. An older fermata ignores `insertSample` and looks for bounces in `Bounced Media` (it makes
+  that folder again, empty, beside the renamed one: harmless).
+
 ## Still to decide
 
 - **A project open in two programs at once.** Nothing stops fermata and fermata:Live from opening the same project together today, and their saves

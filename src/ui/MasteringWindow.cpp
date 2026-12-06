@@ -1901,7 +1901,7 @@ void MasteringComponent::buildAtmosTab()
     atmosDitherToggle.setButtonText ("Dither (TPDF) when cutting the render to 24 bits");
     atmosDitherToggle.onClick = [this] { def().atmos.dither = atmosDitherToggle.getToggleState(); touched(); };
     atmosFolderEditor.onTextChange = [this] { def().atmos.folder = atmosFolderEditor.getText(); touched(); };
-    atmosFolderEditor.setTooltip ("Empty: the project's Bounced Media / Mastered Audio / Atmos folder");
+    atmosFolderEditor.setTooltip ("Empty: the project's _Bounced Media / Mastered Audio / Atmos folder");
     atmosChoose.onClick = [this] { chooseAtmosFolder(); };
     atmosExport.setColour (juce::TextButton::buttonColourId, theme::accent);
     atmosExport.onClick = [this] { startAtmosExport(); };

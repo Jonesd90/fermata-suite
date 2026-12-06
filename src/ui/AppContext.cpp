@@ -1649,7 +1649,7 @@ bool AppContext::newProject (const juce::File& file, double rate)
         startBlankProject();
         return false;
     }
-    project.createFolders();                         // Recorded Media, Bounced Media, Bounced Media/Mastered Audio
+    project.createFolders();                         // Recorded Media, _Bounced Media, _Bounced Media/Mastered Audio
     afterProjectReplaced();
     props.getUserSettings()->setValue ("lastProject", file.getFullPathName());
     juce::Logger::writeToLog ("New project " + file.getFullPathName() + (rate > 0.0 ? " at " + juce::String (rate, 0) + " Hz" : juce::String (", sample rate not chosen yet")));
@@ -1744,9 +1744,42 @@ void AppContext::offerNewerBackup()
                                   });
 }
 
+/** 4.1.0 (6 December 2026: the bounce folder is "_Bounced Media", "so that it sits at the top of the list in file explorer"; for the projects there
+    already: "B" - fermata asks, once, when such a project is opened, and renames the folder). Asked BEFORE the project is read, so that no file in the
+    folder is open here. True: nothing to ask (or it has been answered), carry on opening. False: asked - the open is started again by the answer. */
+bool AppContext::askBouncedName (const juce::File& file)
+{
+    const auto folder = file.getParentDirectory();
+    const auto path = file.getFullPathName();
+    auto* st = props.getUserSettings();
+    if (bouncedAnsweredFor == path || ! file.existsAsFile() || ! Project::hasOldBouncedFolder (folder)) return true;
+    if (st != nullptr && st->getBoolValue ("keepBouncedName|" + path)) return true;
+    if (project.projectFile == file) return true;                         // (it is the project that is open: its files are in use - asked when it is next opened)
+    juce::AlertWindow::showAsync (juce::MessageBoxOptions().withIconType (juce::MessageBoxIconType::QuestionIcon).withTitle ("Bounce folder")
+                                      .withMessage ("fermata's bounce folder is now called \"_Bounced Media\", so that it is at the top of the project's folder in File Explorer.\n\n"
+                                                    "This project has the folder under its old name, \"Bounced Media\". Rename it?\n\n"
+                                                    "Everything in it stays in it, and whatever in the project points into it is changed to match.")
+                                      .withButton ("Rename it").withButton ("Keep the old name").withButton ("Ask me next time"),
+                                  [this, file, folder, path, alive = saverAlive] (int r)
+                                  {
+                                      if (! *alive) return;
+                                      bouncedAnsweredFor = path;
+                                      if (r == 1)
+                                      {
+                                          juce::String err;
+                                          if (Project::renameOldBouncedFolder (folder, err)) bouncedRenamedFor = path;
+                                          else showError ("Bounce folder", "The folder could not be renamed, so it keeps its old name for now (fermata will ask again next time).\n\n" + err);
+                                      }
+                                      else if (r == 2) { if (auto* s2 = props.getUserSettings()) s2->setValue ("keepBouncedName|" + path, true); }
+                                      openProject (file);
+                                  });
+    return false;
+}
+
 bool AppContext::openProject (const juce::File& file)
 {
     if (engine.isRecording()) { showError ("Recording", "Stop recording first."); return false; }
+    if (! askBouncedName (file)) return false;       // (4.1.0: "Bounced Media" -> "_Bounced Media", asked before anything of the project is read)
     if (! askBeforeLeaving ("Open project", [this, file] { openProject (file); })) return false;     // (3.91.0: the open project is no longer saved without asking)
     if (saveHold > 0) { showError ("A fix is being tried out", "A ReTouch or Pitch window is still trying something out. Write it back or close it first."); return false; }   // (3.27.1: a preview must not be saved as the project)
     // The "please wait" window: up at once, told what is being read as it goes, and closed only after the windows have caught up with the new project.
@@ -1793,6 +1826,7 @@ bool AppContext::openProject (const juce::File& file)
     StepTimer steps ("Opening");                      // 3.17.0: each step into the log with its time, so a stuck open shows where it stopped
     openSteps = &steps;
     struct ClearSteps { AppContext& a; ~ClearSteps() { a.openSteps = nullptr; } } clearSteps { *this };
+    bouncedAnsweredFor.clear();                      // (4.1.0: the question about the bounce folder's name has had its answer for this opening)
     if (! project.load (file, err)) { showError ("Could not open project", err); return false; }
     const auto tRead = juce::Time::getMillisecondCounterHiRes();
     openStep ("project files read and set up (tracks, mixers, plug-ins)");
@@ -1865,6 +1899,22 @@ bool AppContext::openProject (const juce::File& file)
     props.getUserSettings()->setValue ("lastProject", file.getFullPathName());
     // 3.9.0: a project from before 3.9.0 with no takes has no rate yet: asked for (it can wait: Record asks again). Otherwise the device is offered the
     // project's rate when it runs at another.
+    if (bouncedRenamedFor == file.getFullPathName())      // 4.1.0: the folder has just been renamed - the paths that pointed into it are written anew
+    {
+        bouncedRenamedFor.clear();
+        const auto oldPath = project.projectFolder().getChildFile ("Bounced Media").getFullPathName();
+        if (auto* st = props.getUserSettings())           // (the folders remembered for this project: the Bounce window's, the video export's ...)
+        {
+            const auto all = st->getAllProperties();
+            for (auto& k : all.getAllKeys())
+                if (const auto v = all[k]; v.startsWithIgnoreCase (oldPath)) if (const auto now = project.mapOldBouncedPath (v); now != v) st->setValue (k, now);
+        }
+        project.markDirty();
+        juce::String serr;
+        if (! saveNow (false, &serr)) juce::Logger::writeToLog ("The project could not be saved after its bounce folder was renamed: " + serr);
+        juce::Logger::writeToLog ("\"Bounced Media\" renamed to \"_Bounced Media\" for " + project.name);
+        setNotice ("This project's bounce folder is now \"_Bounced Media\": it is at the top of the project's folder in File Explorer.");
+    }
     juce::MessageManager::callAsync ([this]
     {
         if (! hasProject()) return;

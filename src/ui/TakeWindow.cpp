@@ -13,12 +13,13 @@
 #include "TuningLine.h"
 #include "../core/StereoJoin.h"
 #include "KeyMap.h"
+#include "TrackHead.h"
 
 namespace td
 {
 static constexpr int kBannerH = 50;      // (3.63.0: the banner strip; the band under the ruler is laneH - the banners and, when shown, the tuning line. 3.72.0: the ruler's
                                          //  height - with the marker strip at its top - is TakeTimeline::rulerH: the strip folds away)
-static int kNameW = 150;                          // width of the track-name column (drag its right edge to change it; shared by all take windows)      // (the top 14 pixels of the ruler band are the marker strip)
+static int kNameW = 170;                          // width of the track-name column (drag its right edge to change it; shared by all take windows)      // (the top 14 pixels of the ruler band are the marker strip)
 
 /** 3.18.4: one word along the bottom of a take ("DUD", "LOST 0.3 s", "ROOM TONE", "Bar 17 - 39"), the shorter forms it may take on a narrow take
     (see fitLabel), and where it ends up. */
@@ -193,6 +194,7 @@ public:
     /** Pointing at a take that has notes shows them. */
     juce::String getTooltip() override
     {
+        if (const auto t = masterTip (getMouseXYRelative()); t.isNotEmpty()) return t;       // 4.1.0
         if (const auto t = foldTip (getMouseXYRelative()); t.isNotEmpty()) return t;         // 3.72.0
         if (const auto t = tuningTipAt (getMouseXYRelative()); t.isNotEmpty()) return t;      // 3.63.0
         if (auto* g = groupAt (getMouseXYRelative(), true))
@@ -289,6 +291,7 @@ public:
         coordinates (shifted down by 'shift' when the band is held at the top of a scrolled window). */
     bool foldClick (const juce::MouseEvent& e, int shift)
     {
+        if (e.y >= 0 && e.y < rulerH + laneH && ! e.mods.isPopupMenu() && masterClick (e.getPosition())) return true;      // 4.1.0: the master M / S
         if (folds == nullptr || e.y < 0 || e.y >= rulerH + laneH) return false;
         const int sx = viewport.getViewPositionX();
         const auto p = e.getPosition();
@@ -885,36 +888,21 @@ public:
                 g.setColour (juce::Colour (0xff29b6ff).withAlpha (0.22f)); theme::fillBox (g, sel.reduced (1));
                 g.setColour (juce::Colour (0xff29b6ff)); theme::drawBox (g, sel.reduced (1), 2.0f);
             }
-            // 3.48.0: the weight is named (see the Edit window's names: a height alone takes the weight of whatever was drawn last, so the first track's
-            // name could change weight from one redraw to the next). Bold, as every row under the first has always been.
-            g.setColour (theme::text); g.setFont (juce::FontOptions (juce::jlimit (9.0f, 14.0f, (float) rowH - 4.0f), juce::Font::bold));
-            const bool tall = rowH >= 44;
-            g.drawText (tracks[i]->name, tall ? r.reduced (8, 0).withTrimmedRight (36).withTrimmedTop (22).withTrimmedBottom (14) : r.withTrimmedLeft (46).withTrimmedRight (38), juce::Justification::centredLeft, true);
-            if (auto* st = stripOf (tracks[i]->id))       // M / S at the top left, above the name (the same flags as the mixer strip)
+            // 4.1.0: one line - M, S, the name, ARM - and the meter under it, as wide as the box and as high as the row has room for (TrackHead.h).
+            // ("mono" / "stereo" is no longer written: the meter has a bar for each channel.)
+            const auto H = trackhead::row (sx, top + (int) i * rowH, kNameW, rowH, 32, true);
+            trackhead::paintName (g, H.name, tracks[i]->name);
+            if (auto* st = stripOf (tracks[i]->id))       // M / S (the same flags as the mixer strip)
             {
-                auto drawBtn = [&] (juce::Rectangle<int> br, const char* t, bool on, juce::Colour c)
-                {
-                    g.setColour (on ? c : juce::Colour (0xff2a2f36)); g.fillRoundedRectangle (br.toFloat(), 3.0f);
-                    g.setColour (theme::border); g.drawRoundedRectangle (br.toFloat(), 3.0f, 1.0f);
-                    g.setColour (on ? juce::Colours::black : theme::text); g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
-                    g.drawText (t, br, juce::Justification::centred, false);
-                };
-                drawBtn (muteRect (sx, top + (int) i * rowH), "M", st->mute.get(), juce::Colour (0xffe05a3a));
-                drawBtn (soloRect (sx, top + (int) i * rowH), "S", st->solo.get(), juce::Colour (0xfff2c200));
+                trackhead::paintMute (g, H.mute, st->mute.get(), H.letters);
+                trackhead::paintSolo (g, H.solo, st->solo.get(), H.letters);
             }
-            g.setColour (theme::dimText); g.setFont (juce::FontOptions (11.0f, juce::Font::bold));     // (3.48.0: named, as above)
-            if (tall)
-            g.drawText (tracks[i]->format == TrackFormat::Mono ? "mono" : tracks[i]->format == TrackFormat::Stereo ? "stereo" : juce::String (tracks[i]->channelCount()) + "-ch",
-                        r.reduced (8, 0).withTrimmedTop (30), juce::Justification::centredLeft);
-            {   // little horizontal level meters of the signal arriving on this track's inputs: one bar per channel (a stereo track shows left over right)
-                const bool big = rowH >= 44;
+            {   // the level arriving on this track's inputs: one bar per channel (a stereo track shows left over right)
                 const int nch = juce::jlimit (1, kMaxMeterCh, tracks[i]->channelCount());
-                const float totalH = big ? 9.0f : 6.0f, gap = 1.0f, barH = (totalH - gap * (float) (nch - 1)) / (float) nch;
-                const float y0 = (float) (top + (int) i * rowH + rowH) - totalH - 2.0f;
                 const auto& tm = meterOf (tracks[i]->id);
                 for (int c = 0; c < nch; ++c)
                 {
-                    const juce::Rectangle<float> mr ((float) sx + 14.0f, y0 + (float) c * (barH + gap), (float) kNameW - 14.0f - 44.0f, barH);
+                    const auto mr = trackhead::meterBar (H.meter, c, nch);
                     g.setColour (juce::Colours::black.withAlpha (0.55f)); g.fillRect (mr);
                     const float lv = tm.level[(size_t) c], hv = tm.hold[(size_t) c];
                     const float db = juce::Decibels::gainToDecibels (lv, -80.0f);
@@ -925,17 +913,17 @@ public:
                     if (hf > 0.0f) { g.setColour (juce::Colours::white.withAlpha (0.8f)); g.fillRect (mr.getX() + mr.getWidth() * hf - 1.0f, mr.getY(), 1.5f, mr.getHeight()); }
                 }
             }
-            {   // the ARM switch of this track: lit red = it records
-                const auto ar = armRect (top + (int) i * rowH).toFloat();
-                const bool on = tracks[i]->isArmed();
-                g.setColour (on ? juce::Colour (0xffd32f2f) : theme::field); g.fillRoundedRectangle (ar, 3.0f);
-                g.setColour (on ? juce::Colour (0xffff8a80) : theme::border); g.drawRoundedRectangle (ar.reduced (0.5f), 3.0f, 1.0f);
-                g.setColour (on ? juce::Colours::white : theme::dimText); g.setFont (juce::FontOptions (10.0f, juce::Font::bold));
-                g.drawText ("ARM", ar.toNearestInt(), juce::Justification::centred);
-            }
+            trackhead::paintArm (g, H.right, tracks[i]->isArmed(), H.rightLetters);      // lit red = it records
         }
         g.setColour (theme::panel.withAlpha (0.96f)); g.fillRect (sx, rowsBottom, kNameW, juce::jmax (0, getHeight() - rowsBottom));     // the name column carries on to the bottom
         g.setColour (theme::panel.withAlpha (0.96f)); g.fillRect (sx, 0, kNameW, top);
+        {   // 4.1.0: the master M and S, above the first track's: lit when any track here is muted / soloed; a click lets go of them all
+            juce::Rectangle<int> mm, ms; bool letters = true; masterRects (sx, mm, ms, letters);
+            bool anyM = false, anyS = false;
+            for (auto* t : shownTracks()) if (auto* st = stripOf (t->id)) { anyM = anyM || st->mute.get(); anyS = anyS || st->solo.get(); }      // (not 'tracks': that is empty when only the band is drawn)
+            trackhead::paintMute (g, mm, anyM, letters); trackhead::paintSolo (g, ms, anyS, letters);
+            if (ms.getRight() + 60 < sx + kNameW) { g.setColour (theme::dimText); g.setFont (juce::FontOptions (10.0f, juce::Font::bold)); g.drawText ("ALL OFF", ms.getRight() + 6, ms.getY(), 60, ms.getHeight(), juce::Justification::centredLeft, false); }
+        }
         if (tuneH() > 0)                                                                                     // 3.63.0 (a click: its menu)
         {
             const juce::Rectangle<int> tb (sx, rulerH + kBannerH, kNameW, tuneH());
@@ -1055,15 +1043,15 @@ public:
                 if (auto* st = stripOf (shown[(size_t) row]->id))
                 {
                     const int rowTop = rulerH + laneH + row * rowH;
-                    if (muteRect (sx, rowTop).expanded (1).contains (e.getPosition())) { st->mute.set (! st->mute.get()); app.project.markDirty(); repaint(); return; }
-                    if (soloRect (sx, rowTop).expanded (1).contains (e.getPosition())) { st->solo.set (! st->solo.get()); app.project.markDirty(); repaint(); return; }
+                    if (muteRect (sx, rowTop).expanded (2, 1).contains (e.getPosition())) { st->mute.set (! st->mute.get()); app.project.markDirty(); repaint(); return; }
+                    if (soloRect (sx, rowTop).expanded (1, 1).contains (e.getPosition())) { st->solo.set (! st->solo.get()); app.project.markDirty(); repaint(); return; }
                 }
         }
         if (! e.mods.isPopupMenu() && e.x >= sx && e.x < sx + kNameW && e.y >= rulerH + laneH)    // click on a track's ARM switch
         {
             const auto shown = shownTracks();
             const int row = (e.y - rulerH - laneH) / juce::jmax (1, rowH);
-            if (juce::isPositiveAndBelow (row, (int) shown.size()) && armRect (rulerH + laneH + row * rowH).contains (e.getPosition()))
+            if (juce::isPositiveAndBelow (row, (int) shown.size()) && armRect (rulerH + laneH + row * rowH).expanded (2, 1).contains (e.getPosition()))
             {
                 if (! app.engine.isRecording())
                 {
@@ -1343,8 +1331,37 @@ private:
     TakeWindowDef* def() const { return app.project.findTakeWindow (windowId); }
     /** The ARM switch of the track row that starts at y (it stays at the left edge while the window is scrolled sideways). */
     bool widthDrag = false;
-    juce::Rectangle<int> muteRect (int sx, int rowTop) const { return { sx + 10, rowTop + 3, 18, 16 }; }
-    juce::Rectangle<int> soloRect (int sx, int rowTop) const { return { sx + 30, rowTop + 3, 18, 16 }; }
+    juce::Rectangle<int> muteRect (int sx, int rowTop) const { return trackhead::row (sx, rowTop, kNameW, rowH, 32, true).mute; }       // (4.1.0: TrackHead.h)
+    juce::Rectangle<int> soloRect (int sx, int rowTop) const { return trackhead::row (sx, rowTop, kNameW, rowH, 32, true).solo; }
+    /** 4.1.0: the master M and S - at the foot of the banner band in the names column, above the first track's own. */
+    void masterRects (int sx, juce::Rectangle<int>& mute, juce::Rectangle<int>& solo, bool& letters) const { trackhead::masters (sx, rulerH + kBannerH - 20, kNameW, mute, solo, letters); }
+    /** A click on one of them: every mute (or solo) of this window's tracks is let go of. True: it was one of them. */
+    bool masterClick (juce::Point<int> p)
+    {
+        const int sx = viewport.getViewPositionX();
+        juce::Rectangle<int> mm, ms; bool letters = true; masterRects (sx, mm, ms, letters);
+        const bool onM = mm.expanded (2, 2).contains (p), onS = ! onM && ms.expanded (1, 2).contains (p);
+        if (! onM && ! onS) return false;
+        int n = 0;
+        for (auto* t : shownTracks())
+            if (auto* st = stripOf (t->id))
+            {
+                if (onM && st->mute.get()) { st->mute.set (false); ++n; }
+                if (onS && st->solo.get()) { st->solo.set (false); ++n; }
+            }
+        if (n > 0) { app.project.markDirty(); app.setNotice (juce::String (onM ? "Mute" : "Solo") + " let go of on " + juce::String (n) + (n == 1 ? " track." : " tracks.")); }
+        repaint();
+        return true;
+    }
+    juce::String masterTip (juce::Point<int> p) const
+    {
+        const int sx = viewport.getViewPositionX(), sy = viewport.getViewPositionY();
+        if (sy > 0 && p.y >= sy && p.y < sy + rulerH + laneH) p.y -= sy;
+        juce::Rectangle<int> mm, ms; bool letters = true; masterRects (sx, mm, ms, letters);
+        if (mm.expanded (2, 2).contains (p)) return "Lit when a track here is muted. Click: every mute off.";
+        if (ms.expanded (1, 2).contains (p)) return "Lit when a track here is soloed. Click: every solo off.";
+        return {};
+    }
     StripState* stripOf (const juce::Uuid& trackId) const          // the processing mixer's strip: the take window plays through it
     {
         return app.project.mixers.empty() ? nullptr : app.project.mixers.front()->stripFor (trackId);
@@ -1352,7 +1369,7 @@ private:
     juce::Rectangle<int> armRect (int rowTop) const
     {
         const int sx = viewport.getViewPositionX();
-        return { sx + kNameW - 36, rowTop + juce::jmax (2, (rowH - 18) / 2), 32, 18 };
+        return trackhead::row (sx, rowTop, kNameW, rowH, 32, true).right;
     }
     int xOf (double seconds) const { return kNameW + (int) (seconds * pixelsPerSecond); }
     markerui::Controller markers { *this, kNameW,
@@ -2622,6 +2639,31 @@ TakeWindowComponent::TakeWindowComponent (AppContext& a, const juce::Uuid& wid) 
     timeline->updateSize();
     app.project.addChangeListener (this);
     startTimerHz (10);
+    // 4.1.0 (asked for on 6 December 2026): each picture button's name, to be written in the button (Project menu > Names on buttons), and its
+    // tooltip cut to its name, its key and ONE short sentence. What the tooltips used to say, in full, is in docs/BUTTONS.md, for the manual.
+    armAllButton.setWords ("Arm all", "Arm all: arms every track of this window.");
+    armNoneButton.setWords ("Arm none", "Arm none: disarms every track.");
+    playButton.setWords ("Play", "Play / Stop [Space]: plays from the playhead, or stops.");
+    startButton.setWords ("Start", "Return to start [Home]: goes to the start of the window.");
+    backButton.setWords ("-5 s", "Rewind: back 5 seconds.");
+    fwdButton.setWords ("+5 s", "Forward: on 5 seconds.");
+    endTransportButton.setWords ("End", "Go to the end [End]: goes to the end of the last take.");
+    bounceButton.setWords ("Bounce", "Bounce Out: makes a master file of the marked take through the processing mixer.");
+    pitchButton.setWords ("Pitch", "Pitch: corrects the pitch of the part between marks 1 and 2.");
+    repairButton.setWords ("ReTouch", "ReTouch, DeClick & Denoise: repairs noises in the marked part, on a spectrogram.");
+    undoFixButton.setWords ("Undo fix", "Undo fix: undoes the last pitch correction, repair or export for processing.");
+    editInButton.setWords ("Mark 1", "Mark 1 [1]: marks where the part to use starts, at the playhead.");
+    editOutButton.setWords ("Mark 2", "Mark 2 [2]: marks where the part to use ends, at the playhead.");
+    toEditButton.setWords ("To edit", "To edit [3]: sends the marked part to the edit, at its INSERT flag.");
+    toEditAtButton.setWords ("To head", "To playhead [4]: puts the marked part at the edit's playhead, over what is there (Shift: inserts it).");
+    editWindowButton.setWords ("Edit win", "Edit window: opens the edit this take window sends to.");
+    importButton.setWords ("Import", "Import takes: brings in takes recorded in another program.");
+    exportProcButton.setWords ("Export", "Export for Processing: sends the marked part out to other software, such as RX.");
+    barSearchButton.setWords ("Find bar", "Search for bar: frames every take that contains the bar you type.");
+    alignButton.setWords ("Align", "Align spot mics: measures and sets each spot mic's delay against the main pair.");
+    takeSheetButton.setWords ("Sheet", "Take sheet: every take of this window as a PDF and a CSV.");
+    overdubBox.setWords ("Overdub", "Overdub: pieces sent to the edit are laid over what is already there.");
+    markersToggle.setWords ("Markers", "Markers: shows or hides your markers.");
     setSize (juce::jlimit (900, 1700, juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()->userArea.getWidth() - 60), 520);
 }
 
@@ -2668,7 +2710,8 @@ void TakeWindowComponent::resized()
 {
     auto r = getLocalBounds().reduced (6);
     using grid::FlowItem;
-    constexpr int IW = 34, IH = 26;                               // the picture buttons
+    shownNames = IconButton::showNames();                         // (4.1.0: with their names in them the picture buttons are bigger)
+    const int IW = shownNames ? 46 : 34, IH = shownNames ? 38 : 26;   // the picture buttons
     const int clockW = clock.getIdealWidth (kClockH) + 4;
     // the picture buttons: to the right of the time readout, on as many lines as they need (two fit in the readout's height)
     const std::vector<FlowItem> items
@@ -2722,7 +2765,13 @@ void TakeWindowComponent::resized()
         recordLamps.setBounds (matchLamp.getRight() + 4, y, RecordLamps::idealWidth (h), h);
         const int lx = recordLamps.getRight() + 12;
         const int right = buttonsBottom <= y - 2 ? r.getRight() - 6 : clock.getRight();       // (to the window's edge when the buttons above leave the line free)
-        markLabel.setBounds (lx, y, juce::jmax (80, right - lx), h); statusLabel.setBounds (markLabel.getBounds());
+        if (shownNames && buttonsBottom > y - 2)              // 4.1.0: with their names in them the buttons reach down past this line - the marks would have only the
+        {                                                     // room up to the readout's edge and be cut short ("Playhead: 00:00.000 (betwee..."): a line of their own
+            markLabel.setBounds (takeBox.getX(), r.getY() + headH + 1, juce::jmax (80, r.getRight() - 6 - takeBox.getX()), 20);
+            headH += 21;
+        }
+        else markLabel.setBounds (lx, y, juce::jmax (80, right - lx), h);
+        statusLabel.setBounds (markLabel.getBounds());
     }
     r.removeFromTop (headH + 4);
     // the bar-coverage map (3.4.0): a strip under the head while any take has bars entered
@@ -3054,6 +3103,7 @@ void TakeWindowComponent::changeListenerCallback (juce::ChangeBroadcaster*)
 void TakeWindowComponent::timerCallback()
 {
     if (auto* fc = juce::Component::getCurrentlyFocusedComponent(); fc != nullptr && isParentOf (fc)) app.setTransportHandler (this, [this] { togglePlay(); });   // the Stream Deck's Play uses the window you last worked in
+    if (shownNames != IconButton::showNames()) resized();        // (4.1.0: Project menu > Names on buttons was switched)
     const bool rec = app.engine.isRecording();
     if (auto* tw = dynamic_cast<juce::TopLevelWindow*> (getTopLevelComponent())) if (tw->isActiveWindow() && ! app.engine.isRecording()) app.recordTarget = windowId;
     if (const bool lit = app.tempoClickRunning (windowId); lit != tempoMapLit) { tempoMapLit = lit; tempoMapButton.setToggleState (lit, juce::dontSendNotification); }      // (4.0.0: lit while its click plays)

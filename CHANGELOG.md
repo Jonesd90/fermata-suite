@@ -6,6 +6,101 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.1.0
+Built 6 December 2026 (the conversation for both programs), with Claude Fable (the driver lines' first part with Claude Opus). Ten things asked for
+on 6 December 2026, most of them with a picture, in one build.
+
+### Text that fits
+- **The driver lines at the top of the main window always fit now.** Asked for on 6 December 2026, with a picture: "the text doesn't populate
+  properly - you can see that it doesn't fit properly. I think this text can be really useful to the user ... it should be a sort of info bar
+  that you can click on and it pops up temporarily with more info." The two lines (the driver and device; then the buffer, channels,
+  converter and load) were one text in a box two lines high: when the first was longer than the room it was wrapped, and four lines were drawn
+  in the room of two, cut off at the top and the bottom.
+  - It is always two lines now. Each stays on its own line: made a little narrower if it is too long (to 85% at the most), and if it still
+    does not fit, cut after the last whole word that fits, with "...". A notice is wrapped onto the two lines the same way.
+  - **Click the lines for everything in full**: a panel with the driver and device, the device's and the project's sample rates, what the
+    converter is doing (when the two differ), the bit depth, the buffer in samples and in milliseconds, the latency the driver reports, the
+    channels in use out of those there are, the second recording drive, the dropouts the driver has counted, the load (average and peak, late
+    blocks, and while recording how full the recording buffer got), and any warning or notice word for word. It keeps up to date while it is
+    open. **Copy** puts it all on the clipboard, to paste into a message. Escape or a click elsewhere closes it.
+  - The pointer turns into a hand over the lines and they light up a little, to show they can be clicked.
+  - The converting note on the second line is shorter ("CONVERTING 96 -> 44.1 kHz, no recording"); the whole sentence is in the panel.
+  - (4.1.0) Before a line is narrowed it is written a little smaller (to 88%), so the Manuscript UI's wider type has more of its line showing
+    ("in the manuscript style a lot of it gets lost so it might just be a text sizing issue"), and the lines may be up to 620 pixels wide (520).
+
+### The take and edit windows
+- **Track names on one line** ("we could have the M, S, TRACK TITLE and ARM lamp all in one line ... which would allow the meter to be higher
+  too"). Each track's box has M, S, its name and (take window) ARM along the top, and under them **the meter, as wide as the box** - it used to
+  stop short of ARM - **and higher**: up to 24 pixels, with a bar for each channel. "mono" / "stereo" is no longer written.
+  - **Colours.** M: dark red, bright red when on. S: dark yellow, bright yellow when on. ARM: a black lamp with white writing, red when on. The
+    name is white.
+  - **Narrow columns.** As the names column is dragged narrower the buttons shrink; below about 145 pixels M, S and ARM lose their letters and
+    are narrow lamps in the same colours. The take windows' names column starts at 170 pixels (150), as the name shares its line now.
+  - **Master M and S** above the first track: lit when any track in the window is muted (or soloed); a click lets go of every mute (or every
+    solo) at once.
+  - The edit window's rows are the same (its bus and VCA rows too), with its master M and S. Its magnet and padlock stay beside the automation
+    lane's own box on the second line: they belong to the lane and are only there while the automation rows are shown.
+- **Names in the buttons** ("experiment with the buttons ... to put their title in the button square"). Each picture button has its name under
+  its picture (Snip, Trim, Glue, Bounce ...), and is a little bigger to hold it (46 x 38, was 34 x 26). **Project menu > Names on buttons**
+  switches this off and on, to compare; it is remembered.
+- **Short tooltips** ("REALLY tighten the text ... so it's one short sentence"). Each of those 59 buttons now says its name, its key and one
+  short sentence. Everything the tooltips used to say is kept, word for word, in the new `docs/BUTTONS.md`, for the manual.
+- **MATCHING lamp** (take window): a click now opens its panel; a right-click switches matching on or off for the window (they were the other
+  way round).
+- **MAIN and 2ND are one box** with a line down the middle, each half lit in its own colour as before; DEVICE is its own box beside it. The
+  same in the Recording monitor window.
+
+### The INSERT flag (edit window)
+"Sometimes, clicking around ... accidentally moves the INSERT flag position, to the point where multiple times I have made errors sending audio
+clips from the take window to the edit window."
+- **Only the flag moves the flag.** A click in the ruler no longer moves it, nor a click elsewhere in its strip: take hold of the flag itself
+  and drag.
+- **It can go anywhere**, and **a join catches it** when it comes within 12 pixels - so the further in you are zoomed, the closer in time you
+  must be. Let go inside a piece and the next take cuts that piece in two there.
+- **Takes sent one after another stack up in order.** After a take is put in, the flag is at that take's END - wherever the first one went -
+  so ten in a row follow each other. (It used to jump to the end of the edit after the first.)
+- **Right-click the flag**: Move to time... (type a time, in the readout's format), Move to playhead, Move to the end.
+- The End button ("To end") still puts it at the end.
+- **Shared:** an edit's file gained `insertSample` (a free insert point; written only when there is one), and `EditDef::insertRegion` leaves
+  the insert point at the end of the piece put in.
+
+### The Project designer
+- **Drag tracks into their order** on the Audio tracks page: take a track by its name and drag; a line shows where it will go. With several
+  selected (Shift + click, Ctrl + click) **they move together**, and Move up / Move down move them all a step. Tracks that were apart end up
+  together, in the order they had. A click on one of several selected tracks still selects that one alone (when the button comes up).
+
+### The main window
+- **"Main Window"** in the menu bar, between Project Designer and Take Window: every other open window goes to the rail along the bottom and
+  the main window is shown. Press it again and they come back, the one used last on top. It is lit while they are away.
+
+### The bounce folder
+- **"_Bounced Media"** ("so that it sits at the top of the list in file explorer"). New projects have the folder under that name.
+- **A project from before**: when it is opened, fermata asks once - Rename it / Keep the old name / Ask me next time. Rename: the folder is
+  renamed before the project is read, and everything that pointed into it follows - the takes and pieces whose files are in it, the Exports
+  window's folders, the folders the Bounce and video export windows remember - and the project is saved. If Windows will not rename it (a file
+  in it open in another program), fermata says so, carries on with the old name and asks again next time. A project not renamed works as before.
+- A project copy has the folder under its new name whatever the original has.
+- **Shared:** `Project::bouncedFolder()` and the rename are in the shared core, so fermata:Live's bounces go to the same folder as fermata's.
+
+### Also
+- The edit window's line of facts (takes, length, marks 1 and 2) no longer ends in a hint that was always cut short ("click a join and press
+  T ..."): the hint is the line's tooltip.
+- With names in the buttons, the take window's marks / playhead line has a line of its own under the head (beside the lamps it had too little
+  room and was cut short).
+
+### Checked here
+- The core tests pass, with new ones: the insert point after each piece (several in a row, a free place inside a piece, the place moving with
+  the music, saved and read back); tracks moved as a group; the bounce folder before and after the rename (a take's file, the export folders,
+  a copy, the window files written anew). The compatibility check passes. The Windows-names scan passes (it caught one name, put right).
+- Every window file that changed, and all of fermata:Live's, compiled with warnings on (none).
+- The program was built for Linux and its main, take and edit windows drawn off the screen on a made-up project, at 1536 x 816 and 1280 x 680,
+  in both UI styles: the track boxes, the master M and S, the buttons with their names, MAIN | 2ND and the INSERT flag are as described, and
+  the check's "text that does not fit" list for those windows is empty. The driver lines and the track boxes were also drawn on their own at
+  several widths. (The main window's menu bar is not in those pictures, so the Main Window entry was not seen.)
+- **Not tried here: anything with a mouse or by ear** - dragging tracks in the designer, dragging the INSERT flag and its menu, the master M
+  and S, the Names on buttons switch, the Main Window entry, the rename question on a real older project.
+- Not run for this build: the long test run, fermata:Live's recorder tests, and the compile of every window file of both programs.
+
 ## 4.0.0
 Built 6 December 2026 (the conversation for both programs), with Claude Fable. Two things in one build: the **tempo map click** (asked for on
 5 and 6 December 2026: "a way to build a click tempo map ... a button in each specific take window, and actually separate from the 'click'

@@ -14,7 +14,7 @@ Fermata makes one folder with the name you give, and everything for the project 
 
 - the project file (`.fermata`)
 - **Recorded Media**: every recorded audio file
-- **Bounced Media**: files bounced from the Take and Edit windows
+- **_Bounced Media**: files bounced from the Take and Edit windows (the underscore keeps it at the top in File Explorer; a project from before 4.1.0 has "Bounced Media" until fermata is let to rename it)
   - **Mastered Audio**: files made in the Mastering window
 
 Copying that one folder to another drive or computer is a complete copy of the project. **Project > Save as...** saves under a new name; **Project > Create copy of entire project...** makes a checked copy of everything (for example onto an external drive) and stays in the project you are in.

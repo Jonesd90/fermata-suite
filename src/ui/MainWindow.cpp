@@ -665,6 +665,11 @@ MainComponent::MainComponent (AppContext& a) : app (a), controllerBox (a)
     editsButton.onClick = [this] { showEditsMenu(); };
     projectButton.onClick = [this] { showProjectMenu(); };
     designButton.onClick  = [this] { if (app.showDesign) app.showDesign(); };
+    // 4.1.0 (asked for on 6 December 2026: "Between Project Designer and Take Window ... an option called 'Main Window'. Pressing it minimizes all
+    // open windows to the bottom of the Main Window Page"): the same as the controller's "minimise all" - pressed again, the windows come back
+    mainWinButton.onClick = [this] { if (app.deskWindowToggle) app.deskWindowToggle ("minimiseall"); };
+    mainWinButton.setTooltip ("Main Window: every other open window goes to the rail along the bottom. Press again to bring them back.");
+    mainWinButton.setColour (juce::TextButton::buttonOnColourId, theme::accent.withAlpha (0.55f));
     takesButton.onClick   = [this] { showTakesMenu(); };
     mixersButton.onClick  = [this] { showMixersMenu(); };
     bridgeButton.onClick  = [this] { if (app.showBridge) app.showBridge(); };
@@ -733,6 +738,7 @@ MainComponent::MainComponent (AppContext& a) : app (a), controllerBox (a)
         if (path.isNotEmpty() && juce::File::isAbsolutePath (path)) app.engine.setBackupFolder (juce::File (path));
     }
     statusLabel.setFont (juce::FontOptions (12.5f));
+    statusLabel.details = [this] { return statusDetails(); };
     addAndMakeVisible (statusLabel);
     inputsCaption.setText ("DRIVER INPUTS", juce::dontSendNotification);
     inputsCaption.setJustificationType (juce::Justification::centredLeft);
@@ -1111,6 +1117,7 @@ void MainComponent::timerCallback()
         auto light = [&] (const char* k) { return app.windowLight ? app.windowLight (k) : (kind == k ? 2 : 0); };
         flagT.set (light ("take")); flagE.set (light ("edit")); flagM.set (light ("mixer"));
     }
+    if (const bool away = app.deskWindowState && app.deskWindowState ("minimiseall") == 3; away != mainWinButton.getToggleState()) mainWinButton.setToggleState (away, juce::dontSendNotification);   // (4.1.0)
     if (auto* sf = app.surface) controllerLamp.set (sf->connected() && sf->target() != SurfaceController::Target::Off, sf->statusText());
     {
         const auto& p = app.project;
@@ -1195,7 +1202,9 @@ void MainComponent::timerCallback()
     }
 
     // two lines: what is happening and the driver on the first, the driver's numbers (buffer, channels, load) on the second
+    // (4.1.0: each is drawn on one line, narrowed or cut to fit; a click shows everything in full - statusDetails)
     juce::String s, nums;
+    statusNow.clearQuick();
     if (auto* dev = app.devices.getCurrentAudioDevice())
     {
         s = dev->getTypeName() + ": " + dev->getName();
@@ -1205,12 +1214,13 @@ void MainComponent::timerCallback()
              + " / out " + juce::String (dev->getActiveOutputChannels().countNumberOfSetBits());
         if (app.engine.getBackupFolder() != juce::File()) nums += "   2nd drive on";
         if (app.engine.isConverting())                                  // 3.8.0
-            nums += "   CONVERTING " + juce::String (app.engine.getSampleRate() / 1000.0, 1).trimCharactersAtEnd ("0").trimCharactersAtEnd (".") + " kHz project -> "
-                  + juce::String (dev->getCurrentSampleRate() / 1000.0, 1).trimCharactersAtEnd ("0").trimCharactersAtEnd (".") + " kHz device (+" + juce::String (app.engine.converterDelayMs(), 1) + " ms, no recording)";
-        if (rec && app.engine.overruns() > 0) s = "DISK OVERRUN - " + lostText (app.engine.samplesLost(), app.engine.getSampleRate()) + " of audio lost (silence in its place)   " + s;
-        if (rec && diskAlarm.isNotEmpty()) s = diskAlarm + "   " + s;
+            nums += "   CONVERTING " + juce::String (app.engine.getSampleRate() / 1000.0, 1).trimCharactersAtEnd ("0").trimCharactersAtEnd (".") + " -> "
+                  + juce::String (dev->getCurrentSampleRate() / 1000.0, 1).trimCharactersAtEnd ("0").trimCharactersAtEnd (".") + " kHz, no recording";      // (4.1.0: shorter; the full sentence is in the details)
+        if (rec && app.engine.overruns() > 0) { const auto w = "DISK OVERRUN - " + lostText (app.engine.samplesLost(), app.engine.getSampleRate()) + " of audio lost (silence in its place)"; statusNow.add (w); s = w + "   " + s; }
+        if (rec && diskAlarm.isNotEmpty()) { statusNow.add (diskAlarm); s = diskAlarm + "   " + s; }
         if (const auto problem = app.engine.recordingProblem(); rec && problem.isNotEmpty())
         {
+            statusNow.add ("RECORDING HAS STOPPED REACHING THE DISK - " + problem);
             s = "RECORDING HAS STOPPED REACHING THE DISK - " + problem + "   " + s;
             if (! problemNoticed) { problemNoticed = true; app.setNotice ("RECORDING PROBLEM: " + problem + ". Stop, free space or change drive, then record again."); juce::Logger::writeToLog ("Recording: " + problem); }
         }
@@ -1218,19 +1228,29 @@ void MainComponent::timerCallback()
         // the device itself has stopped, or is "running" but has delivered nothing for two seconds (a hung driver): the take is getting no sound. It
         // used to look like any other take - the clock simply stood still (3.1.5)
         if (rec && (! app.engine.isRunning() || app.quietSeconds >= 2))
-            s = juce::String (app.engine.isRunning() ? "AUDIO DEVICE NOT DELIVERING - no sound is reaching the take (the driver has stalled?)" : "AUDIO DEVICE STOPPED - no sound is reaching the take") + "   " + s;
+        {
+            const juce::String w = app.engine.isRunning() ? "AUDIO DEVICE NOT DELIVERING - no sound is reaching the take (the driver has stalled?)" : "AUDIO DEVICE STOPPED - no sound is reaching the take";
+            statusNow.add (w); s = w + "   " + s;
+        }
         if (auto* x = dynamic_cast<juce::AudioIODevice*> (dev); x != nullptr && dev->getXRunCount() > 0)
             nums += "   xruns: " + juce::String (dev->getXRunCount());
         if (app.lastLoad.blocks > 0)                                    // the load meter: how much of each block's time the audio thread needs
             nums += "   DSP " + juce::String (juce::roundToInt (app.lastLoad.average)) + "% (peak " + juce::String (juce::roundToInt (app.lastLoad.peak)) + "%)"
                  + (app.lastLoad.late > 0 ? "  LATE BLOCKS: " + juce::String (app.lastLoad.late) : juce::String());
     }
-    else s = rec ? "AUDIO DEVICE STOPPED - no sound is reaching the take" : "No audio device - open Project > Audio settings";
-    if (rec && ! s.startsWith ("DISK") && ! s.startsWith ("RECORDING HAS") && ! s.startsWith ("AUDIO DEVICE")) s = "RECORDING  -  " + s;
+    else { s = rec ? "AUDIO DEVICE STOPPED - no sound is reaching the take" : "No audio device - open Project > Audio settings"; if (rec) statusNow.add (s); }
+    if (rec && ! s.startsWith ("DISK") && ! s.startsWith ("RECORDING HAS") && ! s.startsWith ("AUDIO DEVICE")) { s = "RECORDING  -  " + s; statusNow.insert (0, "RECORDING"); }
     if (app.crMicOpen() || app.tbPlaybackOn())
+    {
+        if (app.crMicOpen()) statusNow.add ("CR MIC OPEN (the control room mic is going to the talkback outputs)");
+        if (app.tbPlaybackOn()) statusNow.add ("TB PLAYBACK ON (the playback is going to the talkback outputs)");
         s = juce::String (app.crMicOpen() ? "CR MIC OPEN  " : "") + (app.tbPlaybackOn() ? "TB PLAYBACK ON  " : "") + "-  " + s;
+    }
     else if (! app.talkbackReady() && (app.crWanted || app.tbWanted))
+    {
+        statusNow.add ("Talkback key pressed, but no CR input / TB outputs are chosen (CR button on an input, TB button on an output)");
         s = "Talkback key pressed, but no CR input / TB outputs are chosen (CR button on an input, TB button on an output)  -  " + s;
+    }
     const bool noticeOn = juce::Time::getMillisecondCounter() < app.noticeUntil;
     const bool alarmLine = s.startsWith ("DISK") || s.startsWith ("No audio") || s.startsWith ("RECORDING HAS") || s.startsWith ("AUDIO DEVICE");
     if (noticeOn) s = app.notice;                                       // (a notice has both lines: it wraps)
@@ -1240,6 +1260,46 @@ void MainComponent::timerCallback()
     if (noticeOn) statusLabel.setColour (juce::Label::textColourId, juce::Colour (0xff3ee0c0)); else
     statusLabel.setColour (juce::Label::textColourId, rec ? juce::Colour (0xffff5555) : alarmLine ? theme::warn : desk::pal().cream.withAlpha (0.8f));
     if (rec && (s.startsWith ("DISK") || s.startsWith ("RECORDING HAS") || s.startsWith ("AUDIO DEVICE"))) statusLabel.setColour (juce::Label::textColourId, ((now2 / 500) & 1) ? juce::Colour (0xffff5555) : juce::Colours::white);     // (flashes)
+}
+
+/** 4.1.0: everything the driver lines stand for, in full, for the panel a click on them opens (StatusLines). Built only while the panel is open. */
+juce::String MainComponent::statusDetails() const
+{
+    auto kHz = [] (double hz) { return juce::String (hz / 1000.0, 1).trimCharactersAtEnd ("0").trimCharactersAtEnd (".") + " kHz"; };
+    auto ms  = [] (int samples, double rate) { return juce::String (1000.0 * samples / juce::jmax (1.0, rate), 1) + " ms"; };
+    juce::StringArray out;
+    if (juce::Time::getMillisecondCounter() < app.noticeUntil && app.notice.isNotEmpty()) { out.add ("# Message"); out.add (app.notice); out.add ({}); }
+    if (! statusNow.isEmpty()) { out.add ("# Now"); out.addArray (statusNow); out.add ({}); }
+    out.add ("# Audio device");
+    auto* dev = app.devices.getCurrentAudioDevice();
+    if (dev == nullptr) { out.add ("No audio device is open: Project > Audio settings."); return out.joinIntoString ("\n"); }
+    const auto lamp = app.deviceLamp();
+    if (lamp.level >= 1 && ! app.engine.isConverting()) out.add ("Look out: " + lamp.detail);      // (converting: said in full just below)
+    out.add ("Driver: " + dev->getTypeName() + (dev->getTypeName() != "ASIO" ? "  (not an ASIO driver)" : ""));
+    out.add ("Device: " + dev->getName());
+    const double dr = dev->getCurrentSampleRate();
+    out.add ("Sample rate: " + kHz (dr) + " (the device)" + (app.hasProject() ? ", " + kHz (app.engine.getSampleRate()) + " (the project)" : juce::String()));
+    if (app.engine.isConverting()) out.add ("Converting: " + app.converterNote());
+    out.add ("Bit depth: " + juce::String (dev->getCurrentBitDepth()));
+    const int buf = dev->getCurrentBufferSizeSamples();
+    out.add ("Buffer: " + juce::String (buf) + " samples (" + ms (buf, dr) + ")");
+    out.add ("Latency the driver reports: in " + ms (dev->getInputLatencyInSamples(), dr) + ", out " + ms (dev->getOutputLatencyInSamples(), dr));
+    out.add ("Channels in use: " + juce::String (dev->getActiveInputChannels().countNumberOfSetBits()) + " of " + juce::String (dev->getInputChannelNames().size()) + " inputs, "
+             + juce::String (dev->getActiveOutputChannels().countNumberOfSetBits()) + " of " + juce::String (dev->getOutputChannelNames().size()) + " outputs");
+    out.add ("Second recording drive: " + (app.engine.getBackupFolder() != juce::File() ? app.engine.getBackupFolder().getFullPathName() : juce::String ("off")));
+    if (const int x = dev->getXRunCount(); x > 0) out.add ("Dropouts the driver has counted (xruns): " + juce::String (x));
+    out.add ({});
+    out.add ("# Load (the last second)");
+    const auto& L = app.lastLoad;
+    if (L.blocks > 0)
+    {
+        out.add ("Audio processing (DSP): " + juce::String (juce::roundToInt (L.average)) + "% on average, " + juce::String (juce::roundToInt (L.peak))
+                 + "% at the most - of the time each block of " + juce::String (buf) + " samples lasts");
+        out.add ("Late blocks (took longer than the block lasts: a dropout is likely): " + juce::String (L.late));
+        if (app.engine.isRecording()) out.add ("Recording buffer: at the most " + juce::String (juce::roundToInt (L.recordBufferPeak)) + "% full (100% would lose audio)");
+    }
+    else out.add ("Not measured yet.");
+    return out.joinIntoString ("\n");
 }
 
 /** 3.40.0: Project menu > Post-fader slots - one more insert slot under every fader (Project::postFaderSlots). Switched off while plug-ins sit in
@@ -1324,6 +1384,7 @@ void MainComponent::showProjectMenu()
     m.addItem (16, "HotKeys...");                                         // every key and what it does (3.69.0: and changing them)
     m.addSeparator();
     auto picked = std::make_shared<int> (-1);
+    m.addItem (27, "Names on buttons (take and edit windows)", true, IconButton::showNames());      // 4.1.0: each picture button's name written in it
     {
         juce::PopupMenu style;                                                   // the look of the whole program: the desk, or the illuminated manuscript
         for (int i = 0; i < 2; ++i) style.addItem (20 + i, theme::styleName (i), true, theme::styleIndex() == i);
@@ -1348,6 +1409,14 @@ void MainComponent::showProjectMenu()
             return;
         }
         if (r == 24) { togglePostFaderSlots (app); return; }
+        if (r == 27)                                                             // 4.1.0 (the take and edit windows see the change on their next tick and lay out again)
+        {
+            IconButton::showNames() = ! IconButton::showNames();
+            if (auto* st = app.props.getUserSettings()) { st->setValue ("buttonNames", IconButton::showNames()); app.props.saveIfNeeded(); }
+            app.setNotice (IconButton::showNames() ? "Names on buttons: on - each picture button in the take and edit windows has its name under its picture."
+                                                   : "Names on buttons: off - the take and edit windows' buttons are pictures only, and smaller.");
+            return;
+        }
         if (r == 26) { if (app.showAudioSettings) app.showAudioSettings(); return; }
         if (r == 11) { if (*picked >= 0) pickColour (*picked); return; }
         if (r == 20 || r == 21) { pickStyle (r - 20); return; }

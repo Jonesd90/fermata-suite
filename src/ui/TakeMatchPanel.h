@@ -203,7 +203,8 @@ inline void showTakeMatchPanel (AppContext& app, juce::Component& anchor)
 }
 
 /** The take matching lamp in a take window's marks row, beside the recording lamps: MATCHING over OFF / 12 / 26 / 45 % / PAUSED / HELD / READY.
-    A click switches take matching on or off for this window; a right-click opens the panel. */
+    A click opens the panel; a right-click switches take matching on or off for this window (4.1.0, asked for on 6 December 2026: "Left clicking it
+    should open the window. Basically the left and right click action of this button should swap"). */
 class TakeMatchLamp : public juce::Component, public juce::SettableTooltipClient, private juce::Timer
 {
 public:
@@ -211,8 +212,7 @@ public:
     {
         setMouseCursor (juce::MouseCursor::PointingHandCursor);
         setWantsKeyboardFocus (false);
-        setTooltip ("Take matching for this take window (needed by J and Find other versions): click to switch it on or off. It analyses this window's takes "
-                    "in the background - never while Rec is on. Right-click: how far it has got, Pause, and every window's switch.");
+        setTooltip ("Take matching for this take window (J and Find other versions need it). Click: how far it has got, Pause, every window's switch. Right-click: on / off for this window.");
         startTimerHz (2);
         timerCallback();
     }
@@ -234,7 +234,7 @@ public:
     }
     void mouseDown (const juce::MouseEvent& e) override
     {
-        if (e.mods.isPopupMenu()) { showTakeMatchPanel (app, *this); return; }
+        if (! e.mods.isPopupMenu()) { showTakeMatchPanel (app, *this); return; }
         if (auto* w = app.project.findTakeWindow (id)) app.setTakeMatching (id, ! w->takeMatching);
         timerCallback();
     }

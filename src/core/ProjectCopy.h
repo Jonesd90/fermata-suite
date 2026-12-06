@@ -57,7 +57,9 @@ inline juce::String run (juce::var root, const juce::File& srcFolder, const juce
         for (auto& f : srcFolder.findChildFiles (juce::File::findFiles, true, "*"))
         {
             if (f.hasFileExtension ("takedaw") || f.hasFileExtension ("fermata") || f.hasFileExtension ("fmedit") || f.hasFileExtension ("fmtake") || f.hasFileExtension ("fmmix") || f.hasFileExtension ("bak") || f.hasFileExtension ("damaged") || f.getFileName().endsWith ("~")) continue;   // (the project files are written afresh, below)
-            add (f, destFolder.getChildFile (f.getRelativePathFrom (srcFolder)));
+            auto rel = f.getRelativePathFrom (srcFolder).replaceCharacter ('\\', '/');
+            if (rel.startsWith ("Bounced Media/")) rel = "_" + rel;       // (4.1.0: the copy has the folder under its new name; the project file's paths follow, below)
+            add (f, destFolder.getChildFile (rel));
         }
         std::vector<juce::var> objs; collect (root, objs);
         for (auto& o : objs)                                         // audio that lives somewhere else is brought in too
@@ -136,7 +138,7 @@ inline juce::String run (juce::var root, const juce::File& srcFolder, const juce
         }
         if (auto* ro = root.getDynamicObject()) ro->setProperty ("name", newName);
     }
-    for (const char* sub : { "Recorded Media", "Bounced Media", "Bounced Media/Mastered Audio" }) destFolder.getChildFile (sub).createDirectory();
+    for (const char* sub : { "Recorded Media", "_Bounced Media", "_Bounced Media/Mastered Audio" }) destFolder.getChildFile (sub).createDirectory();
     rep.projectFile = destFolder.getChildFile (juce::File::createLegalFileName (newName) + ".fermata");
     juce::String err;
     if (! filesync::replaceTextSafely (rep.projectFile, juce::JSON::toString (root, false), false, &err))     // (3.1.3: checked - the copy's project file must be whole, like its audio)

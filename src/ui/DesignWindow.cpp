@@ -257,8 +257,29 @@ void DesignComponent::buildTracksPage()
                       });
     };
     auto remove = [removeRows] (int row) { removeRows ({ row }); };
-    tracksPage.addButton ("Move up",   [this, move] { move (tracksPage.grid.getSelectedRow(), -1); });
-    tracksPage.addButton ("Move down", [this, move] { move (tracksPage.grid.getSelectedRow(), 1); });
+    // 4.1.0 (asked for on 6 December 2026): the tracks are dragged into their order - one, or every selected one together (Shift / Ctrl + click
+    // selects several); Move up / Move down move all the selected ones a step. Tracks that were apart are together afterwards, in the order they had.
+    auto moveRows = [this, &p] (std::vector<int> rows, int insertBefore)
+    {
+        if (rows.empty()) return;
+        if (locked()) { showError ("Recording", "The project design is locked while recording."); return; }
+        const int n = (int) rows.size();
+        const int at = p.moveTracks (std::move (rows), insertBefore);
+        if (at < 0) return;
+        tracksPage.grid.refresh();
+        tracksPage.grid.selectRow (at);
+        for (int i = 1; i < n; ++i) tracksPage.grid.addToSelection (at + i);
+    };
+    auto step = [this, &p, move, moveRows] (int delta)
+    {
+        const auto rows = tracksPage.grid.getSelectedRows();
+        if (rows.size() <= 1) { move (tracksPage.grid.getSelectedRow(), delta); return; }
+        if (delta < 0) { if (rows.front() > 0) moveRows (rows, rows.front() - 1); else moveRows (rows, 0); }                    // (at the top already: gathered there)
+        else           { if (rows.back() + 1 < (int) p.tracks.size()) moveRows (rows, rows.back() + 2); else moveRows (rows, (int) p.tracks.size()); }
+    };
+    g.onReorder = moveRows;
+    tracksPage.addButton ("Move up",   [step] { step (-1); });
+    tracksPage.addButton ("Move down", [step] { step (1); });
     tracksPage.addButton ("Delete selected", [this, removeRows] { removeRows (tracksPage.grid.getSelectedRows()); });
     g.addColumn ({ "", 52, GridEditor::Type::Button, [] (int) { return juce::String ("Up"); },   [move] (int r, const juce::String&) { move (r, -1); }, {}, {} });
     g.addColumn ({ "", 60, GridEditor::Type::Button, [] (int) { return juce::String ("Down"); }, [move] (int r, const juce::String&) { move (r, 1); }, {}, {} });
@@ -276,7 +297,8 @@ void DesignComponent::buildTracksPage()
         if (sel.size() > 1) m.addItem ("Delete the " + juce::String ((int) sel.size()) + " selected tracks", [removeRows, sel] { removeRows (sel); });
         else m.addItem ("Delete track '" + p.tracks[(size_t) row].name + "'", [remove, row] { remove (row); });
     };
-    tracksPage.note.setText ("Pick the input (or inputs) of each track here. Choosing a stereo track's first input fills in the next one too - change the second if you need to. "
+    tracksPage.note.setText ("Drag a track up or down by its name to change the order; with several selected (Ctrl+click, Shift+click) they move together, and Move up / Move down move them all. "
+                             "Pick the input (or inputs) of each track here. Choosing a stereo track's first input fills in the next one too - change the second if you need to. "
                              "Click a row to select it - Ctrl+click to add more, Shift+click for a run of them; Delete selected (or the Delete key, or right-click) removes them all after one question, and the Delete button on a row removes that one. Each armed track creates its own file: 005 - Take - violin.wav", juce::dontSendNotification);
     tracksPage.note.setJustificationType (juce::Justification::topLeft);
 }

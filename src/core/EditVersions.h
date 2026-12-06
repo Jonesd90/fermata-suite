@@ -566,7 +566,7 @@ inline juce::String putBack (EditDef& b, const EditDef& a, const Change& c)
     const int nPut = (int) put.size();
     b.regions.insert (b.regions.begin() + at, put.begin(), put.end());
     if (b.sampleRate <= 0.0 && ! put.empty()) b.sampleRate = put.front().sampleRate;
-    b.insertIndex = -1;
+    b.insertIndex = -1; b.insertSample = -1;
     // the joins at the two edges: A's fades when the neighbour is the same piece as in A, else the default crossfade; the joins inside came with the pieces
     auto edgeJoin = [&] (int k, bool start)
     {

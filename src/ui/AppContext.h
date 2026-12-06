@@ -669,6 +669,9 @@ public:
         (leaveDecision then says which: 1 save, 2 don't). True: nothing to ask, carry on now. */
     bool askBeforeLeaving (const juce::String& title, std::function<void()> again);
     int leaveDecision = 0, takesSinceSave = 0;
+    /** 4.1.0: "Bounced Media" -> "_Bounced Media" for a project from before 4.1.0, asked when it is opened (see AppContext.cpp). */
+    bool askBouncedName (const juce::File& projectFile);
+    juce::String bouncedAnsweredFor, bouncedRenamedFor;
     bool backupQuestionOpen = false;
     /** After a project has been opened: an automatic backup newer than the project itself (the program ended without a save) is offered. */
     void offerNewerBackup();

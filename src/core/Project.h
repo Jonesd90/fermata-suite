@@ -302,6 +302,7 @@ public:
     void setOutputCount (int n);
     TrackDef& addTrack (const juce::String& trackName, TrackFormat f, int firstInput);
     void moveTrack (int from, int to);
+    int moveTracks (std::vector<int> rows, int insertBefore);       // 4.1.0: several together; returns where the first of them is afterwards (-1: nothing moved)
     /** Gives the track its inputs: channel 0 gets 'first', channel 1 gets first+1, ... (clipped to the inputs that exist). */
     void assignInputsFrom (TrackDef&, int first) const;
     void removeTrack (int index);
@@ -479,8 +480,8 @@ public:
     juce::File loadBase() const { return readingFrom != juce::File() ? readingFrom : projectFile.getParentDirectory(); }
     /** The project's own folder (where the .fermata file is) and its three working folders:
           Recorded Media            every recording made by the program
-          Bounced Media             what is bounced from the Take / Edit windows
-          Bounced Media/Mastered Audio   what is bounced from the Mastering window
+          _Bounced Media            what is bounced from the Take / Edit windows (4.1.0: with the underscore, so it is first in File Explorer)
+          _Bounced Media/Mastered Audio  what is bounced from the Mastering window
           Analysis                  the takes' fingerprints for "the same place in another take" (3.4.0; made again if missing)
           Waveforms                 the coloured waveforms' cache (made again if missing) */
     juce::File projectFolder() const;
@@ -512,14 +513,22 @@ public:
     bool stashMixer (const MixerState&, const juce::var& workingState);
     void dropMixerStash (const juce::Uuid& mixerId);
     juce::File processingFolder() const;            // Processing Media: audio sent out with "Export for Processing"
-    juce::File bouncedFolder() const;                // Bounced Media
+    juce::File bouncedFolder() const;                // _Bounced Media (4.1.0; "Bounced Media" in a project made before that, until it is renamed)
+    /** 4.1.0: a project folder from before 4.1.0 - it has "Bounced Media" and no "_Bounced Media". */
+    static bool hasOldBouncedFolder (const juce::File& projectFolder);
+    /** 4.1.0: renames "Bounced Media" to "_Bounced Media" (with everything in it). To be called while the project is NOT open - nothing of it is
+        being read. What the project's files say is in "Bounced Media" is then found in "_Bounced Media" when they are read. False with the reason
+        when the folder could not be renamed (a file in it open in another program): nothing has changed then. */
+    static bool renameOldBouncedFolder (const juce::File& projectFolder, juce::String& error);
+    /** 4.1.0: a full path as it was saved: one inside this project's "Bounced Media", when that has been renamed, is given in "_Bounced Media". */
+    juce::String mapOldBouncedPath (const juce::String& path) const;
     /** 3.51.0: the scores. Each edit can have one PDF (EditDef::score); the file is COPIED into the project's "PDFs" folder when it is chosen, so
         that it is copied, moved and archived with the project. addScore returns an error text, or "" when the edit now has that score. */
     juce::File pdfsFolder() const;                   // PDFs
     juce::File tempoMapsFolder() const;              // Tempo maps (4.0.0: the tempo map files, see TempoMap.h)
     juce::File scoreFileFor (const EditDef&) const;  // the edit's score in that folder (a file that may not exist), or no file when it has none
     juce::String addScore (EditDef&, const juce::File& pdf);
-    juce::File masteredFolder() const;               // Bounced Media/Mastered Audio
+    juce::File masteredFolder() const;               // _Bounced Media/Mastered Audio
     void createFolders() const;
     /** After a crash or power cut: recordings that were still being made have a header that says 'empty'. Puts the headers right and the takes' lengths,
         so everything that was recorded up to the moment it stopped is there. Returns a line for each take that was mended.

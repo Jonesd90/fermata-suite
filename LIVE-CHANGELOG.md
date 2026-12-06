@@ -8,6 +8,17 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.31
+Built 6 December 2026 (the conversation for both programs), with fermata 4.1.0. Nothing of fermata:Live's own changed but one line of text.
+- **Shared:** the bounce folder is **"_Bounced Media"** (`Project::bouncedFolder()`), so that it is first in File Explorer: fermata:Live's Bounce
+  out writes there in a new project. A project that has "Bounced Media" goes on using it until fermata renames it (fermata asks when it opens
+  the project; fermata:Live does not ask and does not rename). After the rename, what the project's files say is in "Bounced Media" is found in
+  "_Bounced Media" when they are read - in both programs.
+- **Shared:** `EditDef` gained `insertSample` (fermata's INSERT flag can be anywhere, not only on a join), saved with the edit only when set;
+  `EditDef::insertRegion` leaves the insert point at the end of the piece put in (it went back to the end of the edit); `Project::moveTracks`
+  is new (fermata's Project designer). fermata:Live has no edit window: it reads `insertSample` and writes it back unchanged.
+- To test: Bounce out in a new project writes into "_Bounced Media"; in a project recorded before, into its "Bounced Media" as before.
+
 ## 0.10.30
 Built 6 December 2026 (the conversation for both programs), with fermata 4.0.0. Nothing of fermata:Live's own changed.
 - **Shared:** fermata's tempo map click is in the shared core: `src/core/TempoMap.h` (new: the map, its file, a take window's settings for it),

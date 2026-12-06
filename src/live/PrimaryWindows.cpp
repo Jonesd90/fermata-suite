@@ -440,7 +440,7 @@ public:
     {
         styleCaption (title, "BOUNCE OUT: a stereo mix of a take, through the processing mixer", true);
         styleCaption (help, "Choose a take of the piece (merged takes only). \"Between marks 1 and 2\" uses the marks set with keys 1 and 2 in the take window. "
-                            "The file goes to the project's Bounced Media folder (24-bit WAV).");
+                            "The file goes to the project's _Bounced Media folder (24-bit WAV).");
         help.setJustificationType (juce::Justification::topLeft);
         for (auto* c : std::initializer_list<juce::Component*> { &title, &help, &takeBox, &whole, &marks, &go, &progressLabel, &result, &reveal, &lTake })
             addAndMakeVisible (c);
