@@ -6,6 +6,39 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.2.2
+Built 7 December 2026 (the conversation for both programs). An AAF with a take on spare tracks under other takes is drawn where it plays.
+
+Asked about on 7 December 2026, with two videos and the AAF (from Pyramix): "some of the audio clips SEEM to be playing (you can see them playing
+through the audio track's meter) but there is no audio clip in the audio track stream ... The sound we get through the mixer now is correct - it just
+doesn't look right ... I just want them to be there so I can see them in place and then edit them later if I need to".
+- **What it was.** The AAF had a take on six spare tracks (a second set of the main pair's tracks) from the start of the piece to 1:06, and the next
+  take on the main fourteen tracks from 0:11.6, over it. An edit has one row of pieces, so the import put both in the row, overlapping by almost a
+  minute - and fermata's rule that a join's pieces meet in the middle of its crossfade (3.84.0's commitJoin, run on every change) took the overlap for
+  one long crossfade and moved both pieces' edges to its middle, 0:39, keeping the sound. So the take on fourteen tracks was drawn from 0:39 but
+  played from 0:11.6 - the spot tracks' meters moved over empty rows - and the take on the spare tracks was drawn ending at 0:39 but played on to
+  1:06 under the next two takes, stopping without a fade. A crossfade over 30 s is not drawn as one (XfadeWave.h), so nothing showed there.
+- **The import now makes such a take an OVERDUB.** A piece that overlaps another take by more than a second (or lies wholly inside it) is a layer;
+  of the two, the one on fewer tracks becomes the overdub (on as many, the later one). It plays together with what is under it, as in Pyramix, and is
+  drawn where it plays; the row keeps the other, at its own place. The import's report and notes say how many pieces were made overdubs.
+  - One take's pieces on different tracks (split apart when one track has a crossfade of its own) are never a layer.
+  - An overdub gets a 5 ms fade at each end unless the AAF gives it a fade there (it has no neighbour to crossfade with). The first piece of the row
+    gets the usual 25 ms fade-in at its start (it had none).
+- **A join is no longer moved when its two pieces overlap by more than their crossfade** (the fade-in beginning before the piece before it begins,
+  or the fade-out running on past the piece after it): moving them drew each piece far from where it plays. A long crossfade that lies within both
+  pieces is moved as before.
+- An edit already imported keeps its moved edges (the sound was right): import the AAF again.
+- **Shared:** `src/core/Aaf.h/.cpp` (AafPiece::overdubs, aafLayers), `src/core/Edit.h` (EditDef::commitJoin).
+
+### Checked here
+- The AAF from the conversation read with the new reader (it is not in the repository or the tests): the take on the spare tracks is one overdub,
+  0:00 - 1:06.6, the six takes after it in the row at their own places. That edit, rebuilt the way the import builds it, drawn off the screen: the
+  take on fourteen tracks from 0:11.6 on every track, the overdub over the main pair to 1:06.6, the joins at the real joins.
+- New core tests: a made-up AAF with a take on a spare track under two takes (written with fermata's own AAF writer, read back); the layer rule
+  on its own (a short patch inside a take, a piece on more tracks taking the row, one take's pieces on two tracks); a layered overlap's join not
+  moved, and the sound the same; a long crossfade within both pieces still moved. All core tests pass.
+- Not tried: the import itself in the program (its window and the files it finds), nothing heard.
+
 ## 4.2.1
 Built 6 December 2026 (the conversation for both programs). The last of the take and edit windows' buttons made like the rest.
 

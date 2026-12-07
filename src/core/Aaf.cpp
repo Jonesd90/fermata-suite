@@ -277,6 +277,34 @@ juce::String aafFileNameOf (const juce::String& url)
     return u.fromLastOccurrenceOf ("/", false, false);
 }
 
+std::vector<bool> aafLayers (const std::vector<AafRegion>& v, juce::int64 tolerance)
+{
+    std::vector<bool> layer (v.size(), false);
+    auto endOf = [&] (size_t i) { return v[i].startSample + (v[i].srcOut - v[i].srcIn); };
+    auto sameTake = [&] (size_t a, size_t b)                                       // one take at one place in it: its pieces on different tracks
+    {
+        return v[a].takeName == v[b].takeName && v[a].startSample - v[a].srcIn == v[b].startSample - v[b].srcIn;
+    };
+    std::vector<size_t> row;                                                       // the pieces in the row so far
+    for (size_t i = 0; i < v.size(); ++i)
+    {
+        std::vector<size_t> over;                                                  // the row's pieces this one lies over (or under)
+        for (auto k : row)
+        {
+            if (sameTake (k, i)) continue;
+            const bool inside = v[i].startSample >= v[k].startSample && endOf (i) <= endOf (k) && v[i].startSample < endOf (k);
+            if (inside || endOf (k) - v[i].startSample > tolerance) over.push_back (k);
+        }
+        if (over.empty()) { row.push_back (i); continue; }
+        size_t widest = over.front();
+        for (auto k : over) if (v[k].files.size() > v[widest].files.size()) widest = k;
+        if (v[i].files.size() <= v[widest].files.size()) { layer[i] = true; continue; }       // on no more tracks than what is under it: it is the layer
+        for (auto k : over) { layer[k] = true; row.erase (std::find (row.begin(), row.end(), k)); }      // on more tracks: what it overlaps is the layer
+        row.push_back (i);
+    }
+    return layer;
+}
+
 AafResult readAaf (const juce::File& file, double gapSeconds)
 {
     AafResult res;
@@ -487,6 +515,17 @@ AafResult readAaf (const juce::File& file, double gapSeconds)
         if (p.name.isEmpty()) p.name = "Piece " + juce::String ((int) res.pieces.size() + 1);
         if (usedPiece.count (p.name) != 0) { int k = 2; while (usedPiece.count (p.name + " " + juce::String (k)) != 0) ++k; p.name << " " << juce::String (k); }
         usedPiece.insert (p.name);
+        // 4.2.2 (asked about on 7 December 2026, with a Pyramix AAF: a take on six spare tracks under the takes on the main fourteen): what lies over
+        // other pieces is an overdub, so the row of pieces has no overlap longer than a crossfade (1 s at most counts as one)
+        {
+            const auto isLayer = aafLayers (p.regions, (juce::int64) R);
+            std::vector<AafRegion> row;
+            for (size_t i = 0; i < p.regions.size(); ++i) (isLayer[i] ? p.overdubs : row).push_back (std::move (p.regions[i]));
+            p.regions = std::move (row);
+            if (! p.overdubs.empty())
+                res.notes.add (juce::String ((int) p.overdubs.size()) + " piece(s) of \"" + p.name + "\" lie over other pieces (another take on other tracks, at the same time): "
+                               "they were made overdubs, which play together with what is under them.");
+        }
         p.startSeconds = (double) (origin - timelineZero) / R; p.lengthSeconds = (double) end / R;
         for (int t : tracksUsed) p.trackNames.push_back (res.trackNames[(size_t) t]);
         res.pieces.push_back (std::move (p));

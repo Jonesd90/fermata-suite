@@ -2620,6 +2620,17 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.2.2 - layered AAF pieces become overdubs (7 December 2026)
+
+- `aafLayers` (src/core/Aaf.cpp) walks a piece's regions in timeline order keeping a row: a region that overlaps a row region of another take (or of
+  the same take at another place in it: `startSample - srcIn` differs) by more than the tolerance (1 s at the AAF's rate), or lies wholly inside it,
+  is a layer unless it has more files than the widest region it overlaps - then those go out of the row and it goes in. `readAaf` moves the layers
+  to `AafPiece::overdubs`; the import (FixTools.cpp, AafImportDialog::build, its `makeRegion`) makes them the edit's overdubs.
+- `EditDef::commitJoin` returns 0 when `b.fadeInBegin() < a.startSample || a.fadeOutFinish() > b.endSample()`. Before, an overlap of two pieces
+  with no fades in it counted as a crossfade from the end of one to the start of the other, and its middle became the join.
+- An edit already imported this way keeps the edges commitJoin gave it: the overlap is still in the row (it plays right). It is not repaired on load
+  (asked: the AAF is imported again).
+
 ## 4.2.1 - the last buttons with names (6 December 2026)
 
 - `drawButtonName` (src/ui/Uikit.h) writes a small toggle's name as IconButton does (9 pt bold, the bottom 11 pixels, while names are shown and

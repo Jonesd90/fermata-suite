@@ -1521,7 +1521,9 @@ struct EditDef
     /** Puts the boundary between the two pieces of join k (the point where the audio is "handed over") exactly in the middle of the crossfade, which is where the edit point flag is.
         The fades keep their ABSOLUTE times and each piece keeps reading the same file samples at the same timeline times, so the sound is sample-for-sample the same; only the pieces' edges
         (and so the piece names, the click line of the spectrogram, which take an offline fix opens, ...) move to where the edit really is.
-        Does nothing for joins made by offline fixes, for pieces waiting for processed audio, joins with silence between them, or when a piece would become too short / run out of audio.
+        Does nothing for joins made by offline fixes, for pieces waiting for processed audio, joins with silence between them, pieces that overlap by more than
+        their crossfade (4.2.2: the fade-in reaching back before the piece before begins, or the fade-out running on past the piece after ends), or when a
+        piece would become too short / run out of audio.
         Returns the number of samples the boundary moved (0 = nothing changed). */
     juce::int64 commitJoin (int k)
     {
@@ -1530,6 +1532,9 @@ struct EditDef
         auto& a = regions[(size_t) k - 1]; auto& b = regions[(size_t) k];
         if (a.waiting.active() || b.waiting.active()) return 0;
         if (b.startSample > a.endSample()) return 0;                                   // silence between them: not a handover
+        // 4.2.2: nor two pieces that overlap by more than their crossfade - a layer (an AAF from Pyramix had a take on spare tracks under the next
+        // takes: its edges were moved some 27 s, so each piece was drawn far from where it plays). A crossfade lies within both pieces.
+        if (b.fadeInBegin() < a.startSample || a.fadeOutFinish() > b.endSample()) return 0;
         const auto J = editPointSample (k);
         const auto dA = J - a.endSample(), dB = J - b.startSample;
         if (dA == 0 && dB == 0) return 0;

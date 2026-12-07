@@ -8,6 +8,13 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.34
+Built 7 December 2026 (the conversation for both programs), with fermata 4.2.2. Nothing of fermata:Live's own changed.
+- **Shared:** `src/core/Edit.h` - EditDef::commitJoin no longer moves the edges of two pieces that overlap by more than their crossfade (a layer,
+  not a join); every other join as before. `src/core/Aaf.h/.cpp` - AafPiece::overdubs and aafLayers (fermata's AAF import; fermata:Live does not use
+  them).
+- To test: an edit made in fermata, trimmed in its Trim window, opens and plays in fermata:Live as before.
+
 ## 0.10.33
 Built 6 December 2026 (the conversation for both programs), with fermata 4.2.1. Nothing of fermata:Live's own changed.
 - **Shared:** `src/ui/Uikit.h` - the small drawn toggles (fermata:Live's take window uses LoopButton) can have a name written under their

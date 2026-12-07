@@ -2794,35 +2794,49 @@ private:
         };
         std::map<juce::String, juce::Uuid> aafTrackId;
         int edits = 0, regionsMade = 0, regionsLost = 0, rateSkipped = 0, shortened = 0; juce::Uuid firstEdit = juce::Uuid::null();
+        int overdubsMade = 0;
+        // one piece of the AAF as a piece of the edit (false: none of its files could be used)
+        auto makeRegion = [&] (const AafRegion& ar, EditRegion& r) -> bool
+        {
+            r = EditRegion(); r.id = juce::Uuid(); r.takeName = ar.takeName; r.sampleRate = res.sampleRate;
+            r.srcIn = ar.srcIn; r.srcOut = ar.srcOut; r.startSample = ar.startSample;
+            r.inStart = ar.inStart; r.inEnd = ar.inEnd; r.outStart = ar.outStart; r.outEnd = ar.outEnd;
+            juce::int64 minLen = (std::numeric_limits<juce::int64>::max)();
+            std::set<juce::String> seenFiles;
+            for (auto& af : ar.files)
+            {
+                auto it = found.find (af.fileName.toLowerCase());
+                if (it == found.end()) continue;
+                if (std::abs (it->second.rate - res.sampleRate) > 0.5) { ++rateSkipped; continue; }
+                juce::Uuid tid; juce::String tname;
+                trackFor (af, it->second, tid, tname);
+                aafTrackId[af.trackName] = tid;
+                if (! seenFiles.insert (it->second.file.getFullPathName()).second) continue;          // the left and right halves of one stereo file: one entry
+                RegionFile rf; rf.trackId = tid; rf.trackName = tname; rf.file = it->second.file; rf.numChannels = juce::jlimit (1, 2, it->second.channels);
+                r.files.push_back (rf); minLen = juce::jmin (minLen, it->second.length);
+            }
+            if (r.files.empty()) { ++regionsLost; return false; }
+            r.sourceLength = minLen;
+            if (r.srcOut > minLen) { r.srcOut = minLen; ++shortened; }
+            if (r.srcIn < 0 || r.srcIn >= r.srcOut) { ++regionsLost; return false; }
+            return true;
+        };
         for (auto& pc : res.pieces)
         {
-            std::vector<EditRegion> regs;
-            for (auto& ar : pc.regions)
+            std::vector<EditRegion> regs, ods;
+            for (auto& ar : pc.regions) { EditRegion r; if (makeRegion (ar, r)) regs.push_back (std::move (r)); }
+            // 4.2.2: the pieces that lie over others (AafPiece::overdubs) - the overdub layer, with a short fade at each end unless the AAF gives one
+            // inside the piece (an overdub has no neighbour to crossfade with)
+            for (auto& ar : pc.overdubs)
             {
-                EditRegion r; r.id = juce::Uuid(); r.takeName = ar.takeName; r.sampleRate = res.sampleRate;
-                r.srcIn = ar.srcIn; r.srcOut = ar.srcOut; r.startSample = ar.startSample;
-                r.inStart = ar.inStart; r.inEnd = ar.inEnd; r.outStart = ar.outStart; r.outEnd = ar.outEnd;
-                juce::int64 minLen = (std::numeric_limits<juce::int64>::max)();
-                std::set<juce::String> seenFiles;
-                for (auto& af : ar.files)
-                {
-                    auto it = found.find (af.fileName.toLowerCase());
-                    if (it == found.end()) continue;
-                    if (std::abs (it->second.rate - res.sampleRate) > 0.5) { ++rateSkipped; continue; }
-                    juce::Uuid tid; juce::String tname;
-                    trackFor (af, it->second, tid, tname);
-                    aafTrackId[af.trackName] = tid;
-                    if (! seenFiles.insert (it->second.file.getFullPathName()).second) continue;          // the left and right halves of one stereo file: one entry
-                    RegionFile rf; rf.trackId = tid; rf.trackName = tname; rf.file = it->second.file; rf.numChannels = juce::jlimit (1, 2, it->second.channels);
-                    r.files.push_back (rf); minLen = juce::jmin (minLen, it->second.length);
-                }
-                if (r.files.empty()) { ++regionsLost; continue; }
-                r.sourceLength = minLen;
-                if (r.srcOut > minLen) { r.srcOut = minLen; ++shortened; }
-                if (r.srcIn < 0 || r.srcIn >= r.srcOut) { ++regionsLost; continue; }
-                regs.push_back (std::move (r));
+                EditRegion r;
+                if (! makeRegion (ar, r)) continue;
+                const double len = (double) r.length() / juce::jmax (1.0, r.sampleRate);
+                if (r.inStart < 0.0 || r.inEnd < 0.005)  { r.inStart = 0.0;  r.inEnd = juce::jmin (0.005, len / 2.0); }
+                if (r.outEnd > 0.0 || r.outStart > -0.005) { r.outEnd = 0.0; r.outStart = -juce::jmin (0.005, len / 2.0); }
+                ods.push_back (std::move (r)); ++overdubsMade;
             }
-            if (regs.empty()) continue;
+            if (regs.empty() && ods.empty()) continue;
             auto& e = p.addEdit (pc.name, juce::Uuid::null());             // (from no take window: null, not a made-up id)
             e.sampleRate = res.sampleRate;
             for (auto& tn : pc.trackNames)
@@ -2832,10 +2846,12 @@ private:
             }
             // 3.63.0: and EVERY track the pieces play gets a row (asked about on 23 November 2026: an imported edit played all its tracks through the
             // mixer but showed a single, nearly empty row - its list of rows had only that one track in it)
-            for (auto& r : regs)
-                for (auto& f : r.files)
-                    if (std::find (e.trackIds.begin(), e.trackIds.end(), f.trackId) == e.trackIds.end()) e.trackIds.push_back (f.trackId);
+            for (auto* list : { &regs, &ods })
+                for (auto& r : *list)
+                    for (auto& f : r.files)
+                        if (std::find (e.trackIds.begin(), e.trackIds.end(), f.trackId) == e.trackIds.end()) e.trackIds.push_back (f.trackId);
             e.regions = std::move (regs); regionsMade += (int) e.regions.size();
+            e.overdubs = std::move (ods);
             e.insertIndex = -1; e.hardenEnds(); e.clampAll();
             if (edits++ == 0) firstEdit = e.id;
         }
@@ -2855,6 +2871,8 @@ private:
         if (regionsLost > 0) t << juce::String (regionsLost) << " piece(s) were left out because none of their files were found.\n";
         if (rateSkipped > 0) t << juce::String (rateSkipped) << " file(s) were left out because their sample rate is not the AAF's (" << juce::String (res.sampleRate, 0) << " Hz).\n";
         if (shortened > 0) t << juce::String (shortened) << " piece(s) were shortened to the length of their file.\n";
+        if (overdubsMade > 0) t << juce::String (overdubsMade) << " piece(s) lie over other pieces in the AAF (another take on other tracks, playing at the same time - Pyramix's spare tracks, say): "
+                                   "each was made an OVERDUB, so it is drawn where it plays and plays as before, together with what is under it.\n";
         if (joinedHome > 0) t << juce::String (joinedHome) << " clip(s) play a file that is not one of their track's takes (a pitch correction or a CEDAR render, say): "
                                  "each was put on the row of the Pyramix track it sits on.\n";
         return t.trimEnd();

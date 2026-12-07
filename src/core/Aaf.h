@@ -33,6 +33,10 @@ struct AafPiece
     juce::String name;                     // from the take names, e.g. "LV01 - Gravity"
     double       startSeconds = 0.0, lengthSeconds = 0.0;      // where it sits in the AAF's timeline (the timeline's first sound = 0)
     std::vector<AafRegion> regions;        // in timeline order
+    /** 4.2.2: pieces that lie OVER others - a take on other tracks at the same time, as a Pyramix timeline can have on spare tracks - in timeline
+        order. They become the edit's overdubs (they play together with what is under them), so that the row of pieces ('regions') holds no
+        piece overlapping another by more than a crossfade: two such pieces in the row were played where they lay but drawn elsewhere. */
+    std::vector<AafRegion> overdubs;
     std::vector<juce::String> trackNames;  // the tracks used, top to bottom
 };
 
@@ -48,6 +52,12 @@ struct AafResult
 
 /** Reads the AAF. gapSeconds: nothing on any track for longer than this starts a new piece. */
 AafResult readAaf (const juce::File&, double gapSeconds = 10.0);
+
+/** 4.2.2: of pieces in timeline order (by startSample), the ones that are a layer over the others - see AafPiece::overdubs. A piece overlaps another
+    as a layer when it begins more than 'tolerance' samples before the other ends, or lies wholly inside it, and is not the same take at the same place
+    in it (one take's pieces on different tracks, which a crossfade made on one track only splits apart). Of the two, the one on fewer tracks is the
+    layer; on as many, the later one. Returns, for each piece, true if it is a layer. */
+std::vector<bool> aafLayers (const std::vector<AafRegion>& inOrder, juce::int64 tolerance);
 
 /** For tests: the file names only. */
 juce::String aafFileNameOf (const juce::String& url);

@@ -6784,6 +6784,26 @@ int main()
             e.regions[1].startSample += 100;
             CHECK (e.commitAllJoins() == 0);
         }
+        // 4.2.2: nor two pieces that overlap by more than their crossfade (a layer: an AAF with a 66 s take on spare tracks, the next take 11.6 s into it
+        // on the main ones). Their edges were moved to the middle of the overlap - each drawn some 27 s away from where it plays
+        {
+            const juce::int64 R = 48000;
+            EditDef e; e.sampleRate = 48000.0;
+            e.regions.push_back (mk (0, R * 66, 0));                                   // 0 - 66 s, no fade at its end
+            e.regions.push_back (mk (R * 12, R * 33, R * 116 / 10));                   // 11.6 - 44.6 s, no fade at its start
+            e.regions[0].sourceLength = e.regions[1].sourceLength = R * 120;
+            const EditDef before = e;
+            CHECK (e.commitJoin (1) == 0 && e.commitAllJoins() == 0);
+            CHECK (e.regions[0].endSample() == R * 66 && e.regions[1].startSample == R * 116 / 10 && e.regions[1].srcIn == R * 12);
+            CHECK (same (before, e, 0, R * 70));
+            // a long crossfade that does lie within both pieces is still committed
+            EditDef f; f.sampleRate = 48000.0;
+            f.regions.push_back (mk (0, R * 20, 0)); f.regions.push_back (mk (R * 30, R * 20, R * 20));
+            f.regions[0].outStart = -2.0; f.regions[0].outEnd = 2.0; f.regions[1].inStart = -2.0; f.regions[1].inEnd = 2.0;
+            f.regions[0].outStart += 1.0; f.regions[0].outEnd += 1.0; f.regions[1].inStart += 1.0; f.regions[1].inEnd += 1.0;      // moved 1 s later in the trim window
+            f.clampAll();
+            CHECK (f.commitJoin (1) != 0 && f.regions[1].startSample == R * 21);
+        }
     }
 
     SECTION ("trim at the ends of the edit: the audio a moved fade leaves out is cut off");
@@ -12415,6 +12435,56 @@ int main()
                     // the stereo file: one region with two files (its two channels on two tracks)
                     CHECK (main3->files[0].fileName == "Take 003_Main.wav" && main3->files[1].fileName == "Take 003_Main.wav" && main3->files[0].trackName == "Main L" && main3->files[1].trackName == "Main R");
                 }
+            }
+            CHECK (r.pieces.size() == 1 && r.pieces[0].overdubs.empty());           // (4.2.2: one take's pieces on different tracks overlapping, and a 0.05 s overlap: no layer)
+            // 4.2.2: a take on spare tracks UNDER the takes on the main ones (as a Pyramix AAF had it): it becomes an overdub, and the row keeps the
+            // takes on more tracks - each at its own place, so the edit draws them where they play
+            {
+                aafwrite::Document L; L.name = "Layers"; L.sampleRate = rate; L.fps = 25.0; L.length = S (80.0); L.productVersion = "test";
+                auto file = [&] (const char* take, const char* track)
+                {
+                    aafwrite::SourceFile f; f.file = folder.getChildFile (juce::String (take) + "_" + track + ".wav"); f.name = juce::String (take) + " (1) " + track;
+                    f.lengthSamples = S (120.0); L.files.push_back (f); return L.files.size() - 1;
+                };
+                auto clip = [&] (size_t f, double at, double len, double src) { aafwrite::Clip c; c.file = f; c.at = S (at); c.length = S (len); c.sourceStart = S (src); return c; };
+                for (const char* tr : { "Main", "Spot" })
+                {
+                    aafwrite::Track t; t.name = tr;
+                    t.clips.push_back (clip (file ("Take 006", tr), 11.6, 32.9, 12.0));
+                    t.clips.push_back (clip (file ("Take 008", tr), 44.5, 30.0, 26.0));
+                    L.tracks.push_back (t);
+                }
+                aafwrite::Track spare; spare.name = "Main 2"; spare.clips.push_back (clip (file ("Take 015", "Main 2"), 0.0, 66.6, 2.6)); L.tracks.push_back (spare);
+                const auto lf = folder.getChildFile ("layers.aaf");
+                CHECK (aafwrite::writeAaf (L, lf).isEmpty());
+                const auto lr = readAaf (lf, 10.0);
+                CHECK (lr.error.isEmpty() && lr.pieces.size() == 1);
+                if (lr.pieces.size() == 1)
+                {
+                    const auto& lp = lr.pieces[0];
+                    CHECK (lp.regions.size() == 2 && lp.overdubs.size() == 1);
+                    if (lp.regions.size() == 2 && lp.overdubs.size() == 1)
+                    {
+                        CHECK (lp.regions[0].takeName == "Take 006" && lp.regions[0].files.size() == 2 && lp.regions[0].startSample == S (11.6));
+                        CHECK (lp.regions[1].takeName == "Take 008" && lp.regions[1].startSample == S (44.5));
+                        CHECK (lp.overdubs[0].takeName == "Take 015" && lp.overdubs[0].files.size() == 1 && lp.overdubs[0].startSample == 0
+                               && lp.overdubs[0].srcOut - lp.overdubs[0].srcIn == S (66.6));
+                        CHECK (std::abs (lp.lengthSeconds - 74.5) < 1.0e-6);                      // (the piece still runs from the overdub's start to the last take's end)
+                    }
+                    CHECK (lr.notes.joinIntoString (" ").contains ("overdubs"));
+                }
+                // the rule on its own: a short patch wholly inside a take is a layer however short; a piece on MORE tracks than what it overlaps takes its
+                // place in the row; the same take at the same place in it (another track's piece of it) is never a layer
+                auto reg = [] (const char* take, juce::int64 start, juce::int64 len, juce::int64 src, int files)
+                {
+                    AafRegion g; g.takeName = take; g.startSample = start; g.srcIn = src; g.srcOut = src + len; g.files.resize ((size_t) files); return g;
+                };
+                const auto a1 = aafLayers ({ reg ("A", 0, 1000, 0, 4), reg ("B", 200, 50, 0, 2), reg ("C", 1000, 500, 0, 4) }, 100);
+                CHECK (a1.size() == 3 && ! a1[0] && a1[1] && ! a1[2]);
+                const auto a2 = aafLayers ({ reg ("A", 0, 1000, 0, 2), reg ("B", 300, 1000, 0, 6) }, 100);
+                CHECK (a2.size() == 2 && a2[0] && ! a2[1]);
+                const auto a3 = aafLayers ({ reg ("A", 0, 1000, 500, 2), reg ("A", 0, 990, 500, 4), reg ("D", 950, 500, 0, 4) }, 100);
+                CHECK (a3.size() == 3 && ! a3[0] && ! a3[1] && ! a3[2]);
             }
             // a clip referring to a file the document has not got is refused; an empty document too
             aafwrite::Document bad = d; bad.tracks[0].clips[0].file = 9;
