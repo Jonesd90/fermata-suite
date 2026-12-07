@@ -4743,6 +4743,80 @@ int main()
         CHECK (p.moveTracks ({ 5, 5, 0 }, 99) == 4 && order() == "cebdaf");             // (a row given twice, and a place past the end)
         CHECK (p.moveTracks ({ 2 }, 0) == 0 && order() == "bcedaf");                    // one alone
     }
+    // ---- 4.2.3: a project moved or copied finds its files in its own folder - and its next save writes where they are now, so the opening after
+    // that asks the disc nothing (it did not: every opening found them all over again)
+    {
+        std::printf ("4.2.3 a moved project writes its files' new places\n");
+        auto a = tmp.getChildFile ("Moved A"), b = tmp.getChildFile ("Moved B");
+        a.deleteRecursively(); b.deleteRecursively(); a.createDirectory();
+        std::vector<std::vector<float>> sig (1, std::vector<float> (4800, 0.25f));
+        const auto rel = juce::String ("Recorded Media/W/Take 1.wav");
+        a.getChildFile ("Recorded Media/W").createDirectory();
+        CHECK (audioops::writeWav (a.getChildFile (rel), sig, 48000.0));
+        juce::String er; juce::Uuid twId, edId;
+        {
+            Project p; p.projectFile = a.getChildFile ("P.fermata"); p.setInputCount (2); p.setOutputCount (2); p.tracks.clear();
+            p.addTrack ("t", TrackFormat::Mono, 0);
+            auto& tw = p.addTakeWindow ("W"); twId = tw.id;
+            TakeGroup g; g.id = juce::Uuid(); g.number = 1; g.lengthSamples = 4800; g.sampleRate = 48000.0; g.verified = true;
+            TakeFile f; f.trackId = p.tracks[0].id; f.trackName = "t"; f.file = a.getChildFile (rel); f.numChannels = 1; g.files.push_back (f);
+            tw.groups.push_back (g);
+            auto& e = p.addEdit ("E", tw.id); edId = e.id; e.sampleRate = 48000.0;
+            EditRegion r; r.id = juce::Uuid(); r.takeName = "Take 1"; r.sampleRate = 48000.0; r.srcIn = 0; r.srcOut = 4800; r.sourceLength = 4800;
+            RegionFile rf; rf.trackId = p.tracks[0].id; rf.trackName = "t"; rf.file = a.getChildFile (rel); rf.numChannels = 1; r.files.push_back (rf);
+            e.regions.push_back (r);
+            p.markDirty(); CHECK (p.save (er));
+        }
+        {   // opened where it was saved: nothing moved, nothing to save
+            Project q; CHECK (q.load (a.getChildFile ("P.fermata"), er));
+            CHECK (! q.filesMoved && ! q.dirty.load());
+        }
+        CHECK (a.copyDirectoryTo (b));
+        auto mentionsOfA = [&]
+        {
+            int n = 0;
+            for (auto& f : b.findChildFiles (juce::File::findFiles, true))
+                if (! f.hasFileExtension ("wav") && ! f.hasFileExtension ("bak") && f.loadFileAsString().contains ("Moved A")) ++n;
+            return n;
+        };
+        CHECK (mentionsOfA() > 0);                                                         // (the copy's files still say where the original's recordings are)
+        {
+            Project q; CHECK (q.load (b.getChildFile ("P.fermata"), er));
+            auto* tw = q.findTakeWindow (twId);
+            CHECK (tw != nullptr && tw->groups.size() == 1 && tw->groups[0].files[0].file == b.getChildFile (rel));      // its OWN file
+            CHECK (q.findEdit (edId) != nullptr && q.findEdit (edId)->regions.size() == 1 && q.findEdit (edId)->regions[0].files[0].file == b.getChildFile (rel));
+            CHECK (q.filesMoved && q.dirty.load());                                        // moved: every take looked at this once, and a save is due
+            CHECK (q.save (er));
+        }
+        CHECK (mentionsOfA() == 0);                                                        // the save wrote every file's new place (it wrote none of them before)
+        {
+            Project q; CHECK (q.load (b.getChildFile ("P.fermata"), er));
+            CHECK (! q.filesMoved && ! q.dirty.load());                                    // so this opening is an ordinary one
+            auto* tw = q.findTakeWindow (twId);
+            CHECK (tw != nullptr && tw->groups[0].files[0].file == b.getChildFile (rel));
+        }
+        {   // an edit alone (no take's file moved) counts too: filesMoved was set for the takes' files only
+            auto c = tmp.getChildFile ("Moved C"), d = tmp.getChildFile ("Moved D");
+            c.deleteRecursively(); d.deleteRecursively(); c.getChildFile ("Recorded Media/From elsewhere").createDirectory();
+            const auto rel2 = juce::String ("Recorded Media/From elsewhere/x.wav");
+            CHECK (audioops::writeWav (c.getChildFile (rel2), sig, 48000.0));
+            {
+                Project p; p.projectFile = c.getChildFile ("P.fermata"); p.setInputCount (2); p.setOutputCount (2); p.tracks.clear();
+                p.addTrack ("t", TrackFormat::Mono, 0);
+                auto& e = p.addEdit ("E", juce::Uuid::null()); e.sampleRate = 48000.0;
+                EditRegion r; r.id = juce::Uuid(); r.sampleRate = 48000.0; r.srcIn = 0; r.srcOut = 4800; r.sourceLength = 4800;
+                RegionFile rf; rf.trackId = p.tracks[0].id; rf.file = c.getChildFile (rel2); rf.numChannels = 1; r.files.push_back (rf);
+                e.regions.push_back (r);
+                p.markDirty(); CHECK (p.save (er));
+            }
+            CHECK (c.copyDirectoryTo (d));
+            Project q; CHECK (q.load (d.getChildFile ("P.fermata"), er));
+            CHECK (q.filesMoved && q.dirty.load() && q.edits.size() == 1 && q.edits[0]->regions[0].files[0].file == d.getChildFile (rel2));
+            CHECK (q.save (er));
+            Project q2; CHECK (q2.load (d.getChildFile ("P.fermata"), er));
+            CHECK (! q2.filesMoved && ! q2.dirty.load());
+        }
+    }
     // ---- 4.1.0: "Bounced Media" becomes "_Bounced Media"; a project from before goes on with its folder until it is renamed, and is whole afterwards
     {
         std::printf ("4.1.0 the bounce folder's new name\n");

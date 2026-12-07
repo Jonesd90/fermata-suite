@@ -8,6 +8,13 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.35
+Built 7 December 2026 (the conversation for both programs), with fermata 4.2.3. Nothing of fermata:Live's own changed.
+- **Shared:** `src/core/Project.cpp` - a project whose files are found in its own folder but not where they were saved (it was moved or copied)
+  is marked as changed when it is read, and its next save writes every window file again with the files' places as they are now. Before, every
+  opening of such a project asked the disc about every file.
+- To test: a project copied to another folder opens in fermata:Live with its own recordings, and after a save opens as quickly as any other.
+
 ## 0.10.34
 Built 7 December 2026 (the conversation for both programs), with fermata 4.2.2. Nothing of fermata:Live's own changed.
 - **Shared:** `src/core/Edit.h` - EditDef::commitJoin no longer moves the edges of two pieces that overlap by more than their crossfade (a layer,

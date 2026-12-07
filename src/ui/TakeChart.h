@@ -13,7 +13,7 @@ namespace td
     yellow three, green from four - very light - to ten and more - dark.
     The buttons No take / Only 1 / 2 takes / 3 takes / 4+ light those bars up across the chart, and the list underneath says where they are ("Bars 51 - 58: only
     take 3"); with no button on, the list has the whole piece, run by run. Click a take's line, the ALL line or a line of the list: the take window goes
-    there (in that take, when a take's line was clicked). It never takes the keyboard (but for its own box): the take window's keys work while it is down.
+    there (in that take, when a take's line was clicked). It never takes the keyboard (but for its own box, and that only when the box itself is clicked: 4.2.3): the take window's keys work while it is down.
     3.89.0 (asked for on 2 December 2026: "the ability to zoom in and out and move around ... with more [takes] it gets too congested and I can't read
     it properly"): the chart zooms and scrolls. A take's line is never under 14 pixels high now (the takes scroll when they do not all fit; "Fit all"
     squeezes them all in, as before); Bars - / + and Takes - / + (or Ctrl + wheel and Alt + wheel, about the mouse) zoom; the wheel, the scroll bars or
@@ -21,6 +21,22 @@ namespace td
 class TakeChartComponent : public juce::Component, private juce::ChangeListener, private juce::Timer, private juce::ListBoxModel
 {
 public:
+    /** 4.2.3 (asked for on 7 December 2026: "only clicking inside the 'Bars in the piece' box puts the user into that box and typing. Too many times
+        I am clicking other stuff and I find myself randomly focussed in there"): a box that takes the keyboard ONLY when it is clicked. It was the
+        one thing in the chart that wanted the keyboard, so a click on anything that does not (the chart, its buttons, its list - and JUCE then
+        looks for the nearest thing that does), and Windows giving the program its keyboard back, put the typing in it. It does not want the
+        keyboard until it is clicked, and stops wanting it the moment it loses it. */
+    struct ClickToTypeBox : public juce::TextEditor
+    {
+        ClickToTypeBox() { setWantsKeyboardFocus (false); }
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            if (! hasKeyboardFocus (true)) { setWantsKeyboardFocus (true); grabKeyboardFocus(); }
+            juce::TextEditor::mouseDown (e);
+        }
+        void focusLost (FocusChangeType cause) override { juce::TextEditor::focusLost (cause); setWantsKeyboardFocus (false); }
+    };
+
     /** One of the No take / Only 1 / 2 takes / 3 takes / 4+ buttons: drawn here, whatever the look, so it always shows its coverage colour - a swatch
         beside the words while it is off, the whole button in the colour while it is on. */
     struct CoverageButton : public juce::TextButton
@@ -442,7 +458,7 @@ private:
     AppContext& app;
     juce::Uuid windowId;
     juce::Label barsCaption, summary;
-    juce::TextEditor barsBox;
+    ClickToTypeBox barsBox;
     std::array<CoverageButton, 5> shows;
     juce::TextButton closeButton { "Close" }, barsOut, barsIn, takesOut, takesIn, fitAll;
     View view;

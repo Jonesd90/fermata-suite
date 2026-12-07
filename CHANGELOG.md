@@ -6,6 +6,35 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.2.3
+Built 7 December 2026 (the conversation for both programs), with Claude Fable. A moved project opens quickly again after its next save; the take
+chart's box takes the keyboard only when it is clicked.
+
+- **A project that was moved or copied is slow to open once, not every time.** Found on 7 December 2026 from a freeze report: a project copied
+  to another drive took 15.5 s to open (285 takes; the same PC opens another project in 2 s), and the stall watch wrote a report at 15 s.
+  Nothing was wrong with the project - fermata found every recording in the project's own folder, as it should - but it asked the disc about
+  every file, three times over (reading the project, "recordings checked", "missing audio files looked for"), and it would have at every
+  opening: the files' new places were in memory only. The take windows' and edits' files were not written again by a save, because nothing
+  else in them had changed.
+  - Now a project whose files were found in its own folder but not where they were saved is marked as changed, and **its next save writes
+    every window file again with where its files are now**. The opening after that is an ordinary one.
+  - So after opening a moved project, fermata asks at closing whether to save it (answer Save, or press Ctrl+S before): "Don't save" leaves
+    the old places in the files, and the next opening is slow again.
+  - An edit's files count too (a project with edits but no takes was not noticed as moved).
+  - **Shared:** `src/core/Project.cpp` (getFilePath, Project::load).
+- **The take chart's "Bars in the piece" box takes the keyboard only when it is clicked.** Asked for on 7 December 2026: "only clicking inside
+  the 'Bars in the piece' box puts the user into that box and typing. Too many times I am clicking other stuff and I find myself randomly
+  focussed in there". It was the one thing in the chart that wanted the keyboard, so a click on anything that does not want it (the chart, its
+  buttons, its list: JUCE then gives the keyboard to the nearest thing that does) put the typing in the box - as did Windows giving the program
+  its keyboard back. The box now wants the keyboard only from a click inside it until it loses it again (Enter and Esc still hand the keyboard
+  back to the take window).
+
+### Checked here
+- A new core test: a project with a take and an edit, copied to another folder - opened there it finds its own files and is marked changed; its
+  save leaves no mention of the old folder in any of its files; opened again it is not marked moved or changed. And the same for a project
+  with an edit alone. All core tests pass.
+- The box: JUCE's rule read in its source (Component::grabKeyboardFocusInternal); the take window compiled. Not tried with a mouse.
+
 ## 4.2.2
 Built 7 December 2026 (the conversation for both programs). An AAF with a take on spare tracks under other takes is drawn where it plays.
 

@@ -2620,6 +2620,18 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.2.3 - a moved project's files written with their new places; the take chart's box (7 December 2026)
+
+- `getFilePath` (Project.cpp) counts a file found by its path inside the project folder when that is not the saved place (the same counter as
+  4.1.0's "_Bounced Media" mapping, `bouncedNameCache().mapped`: "the window files are out of date"). `Project::load` compares the counter before
+  and after: changed -> every `windowFiles` hash emptied (so the next save writes each file), `filesMoved = true`, `markDirty()`. Why it was needed:
+  `refreshWindowFileHashes` sets the hashes from what is in memory, which already has the new places, so a save saw nothing to write. Read from
+  the freeze report: the main thread in `File::existsAsFile` under `getFilePath` (Project.cpp:1885) for 14 of 15 s; the log's "Opening:" lines
+  gave 5.7 s + 4.8 s + 5.0 s.
+- `TakeChartComponent::ClickToTypeBox` (TakeChart.h): a TextEditor with `setWantsKeyboardFocus (false)`; `mouseDown` sets it true and grabs the
+  keyboard, `focusLost` sets it false again. JUCE's `grabKeyboardFocusInternal` gives a click on a component that does not want the keyboard to
+  the first child of an ancestor that does - which, inside the chart, was only ever this box.
+
 ## 4.2.2 - layered AAF pieces become overdubs (7 December 2026)
 
 - `aafLayers` (src/core/Aaf.cpp) walks a piece's regions in timeline order keeping a row: a region that overlaps a row region of another take (or of

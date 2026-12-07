@@ -1882,7 +1882,12 @@ static juce::File getFilePath (const var& fv, const juce::File& base, bool* move
         }
         auto f = base.getChildFile (rel);
         if (f.getFullPathName() == fv[key::k_file].toString()) return f;      // the project is still where it was saved: no need to ask the disk (thousands of files)
-        if (f.existsAsFile()) { if (moved != nullptr) *moved = true; return f; }
+        if (f.existsAsFile())
+        {
+            if (moved != nullptr) *moved = true;
+            ++bouncedNameCache().mapped;                                           // (4.2.3: the window files are written anew at the next save - see load)
+            return f;
+        }
     }
     return juce::File (fv[key::k_file].toString());
 }
@@ -3759,7 +3764,12 @@ bool Project::load (const juce::File& f, juce::String& error)
     quickPluginState = true; refreshWindowFileHashes(); quickPluginState = false;      // (the plug-ins' states as just loaded, not asked for again)
     if (bouncedNameCache().mapped.load() != bouncedMappedBefore)      // 4.1.0: files were found in "_Bounced Media" that the window files say are in "Bounced Media":
     {                                                                 // every window file is written again at the next save, with where its files are now
+        // 4.2.3 (found on 7 December 2026, from a freeze report: a project copied to another drive took 15 s to open, and would have every time): and
+        // files found inside the project's folder but not where they were saved - the project was moved or copied. Its window files were read and
+        // their hashes set to what is in memory (the files' new places), so no save wrote them again, and every opening asked the disc about every
+        // file, three times over. An edit's files count too (filesMoved was set for the takes' only).
         for (auto& kv : windowFiles) kv.second.hash = {};
+        filesMoved = true;
         markDirty();
     }
     tHashes = juce::Time::getMillisecondCounterHiRes() - t3;
