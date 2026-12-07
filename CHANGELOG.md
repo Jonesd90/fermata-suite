@@ -6,6 +6,35 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.2.6
+Built 7 December 2026 (the conversation for both programs), with Claude Fable. The Smart Organiser's guards put right, and a window for it.
+
+Asked for on 7 December 2026: "Maybe the guards of stopping to process are too high now. How about it gets to work after 5 seconds of playback or
+recording stopping and stops instantly when recording or using the playback? Perhaps also we should block it from working entirely when fermata
+is in Record mode. Finally ... right clicking the box brings up a 'Smart Organiser' window that basically lists all the take windows in the
+project and shows if they are processed, processing or waiting to process with bars showing the progress of any processing".
+- **It stops at once when anything plays or records, and gets back to work 5 s after it stops.** Its thread asks the engine itself before every
+  small piece it reads (a few thousandths of a second of work each), so there is no wait for a timer; it keeps its place in the take and carries
+  on from there. (4.2.4 waited 3 s, and looked at playback four times a second.)
+- **The wait for your clicks is gone** (4.2.4 stood aside for 3 s after any click, drag or wheel).
+- **While Rec is on it does nothing at all**, as it has since 4.2.0: the take in hand is dropped, its files closed, nothing begun until Rec is off.
+- **Recording without Rec on** now makes it wait as playback does (it dropped the take in hand and began it again afterwards).
+- **The Smart Organiser window: right-click the box.** A line for each take window of the project:
+  - its tick - click the line to switch its Smart Organiser on or off;
+  - a bar of how much of it is done, with "12 / 26" in it - green when all of it is;
+  - a word: **Processed**, **Processing** (with how far the take in hand has got), **Waiting**, **Paused** (playing or recording), **Held: Rec
+    is on**, **Off**, or **No takes**.
+  Above them, what the finder is doing as a whole - at work and how many takes to go, standing aside for playback or recording, held by Rec, or
+  finished. It is a window like the Click window: it stays where it is put while you work.
+- The Full Session Export page and the box's tooltip say the same things in the same words.
+- **Shared:** `src/core/MusicFind.h` (analyseFiles asks a function whether to wait).
+
+### Checked here
+- The finder's tests (63 checks: waiting, carrying on, stopping while it waits). The window drawn off the screen. The window files that use it
+  compiled.
+- **Not tried here:** playing or recording while the finder has work (nothing can be played here) - that it stops at once and starts 5 s after
+  is from the code; the window with a mouse.
+
 ## 4.2.5
 Built 7 December 2026 (the conversation for both programs). The Smart Organiser's words fit inside its bar.
 

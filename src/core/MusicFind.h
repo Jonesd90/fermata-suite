@@ -326,11 +326,12 @@ struct TakeResult
 
 /** Looks at a take's files (each a track: its channels are added together), one after another, and decides for the take. 'takeLength' and
     'takeRate': the take's own (the result is in its samples, never outside it). Stops early, with ok = false, when 'cancel' is set.
-    4.2.4: while 'pause' is set it reads nothing and works at nothing - it waits where it is (about 0.7 s of one track at the most is finished
-    first) and carries on from there when 'pause' is cleared, so what it has done is not thrown away. */
+    4.2.4: while 'paused' says so it reads nothing and works at nothing - it waits where it is (about 0.7 s of one track at the most is finished
+    first: a few thousandths of a second of work) and carries on from there afterwards, so what it has done is not thrown away. (4.2.6: asked
+    before every block, as a function - the finder's service looks at the engine itself, so playback and recording stop it at once.) */
 inline TakeResult analyseFiles (juce::AudioFormatManager& fm, const std::vector<juce::File>& files, juce::int64 takeLength, double takeRate,
                                 const std::atomic<bool>* cancel = nullptr, const std::function<void (float)>& progress = nullptr, int maxFiles = 32,
-                                const std::atomic<bool>* pause = nullptr)
+                                const std::function<bool()>& paused = nullptr)
 {
     TakeResult res;
     Looks all;
@@ -350,7 +351,7 @@ inline TakeResult analyseFiles (juce::AudioFormatManager& fm, const std::vector<
         const juce::int64 length = r->lengthInSamples;
         for (juce::int64 pos = 0; pos < length; pos += block)
         {
-            while (pause != nullptr && pause->load() && ! (cancel != nullptr && cancel->load())) juce::Thread::sleep (40);
+            while (paused != nullptr && paused() && ! (cancel != nullptr && cancel->load())) juce::Thread::sleep (25);
             if (cancel != nullptr && cancel->load()) return {};
             const int n = (int) juce::jmin ((juce::int64) block, length - pos);
             tmp.setSize ((int) r->numChannels, n, false, false, true);

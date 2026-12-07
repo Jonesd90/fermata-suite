@@ -278,14 +278,14 @@ int main()
             CHECK (b.ok && b.hasMusic && near ((double) a.in / 96000.0, (double) b.in / 44100.0, 0.1));       // (the general resampler's way, for 44.1 kHz, agrees)
             // 4.2.4: made to wait (fermata is playing, or the person is at work) it does nothing; let go, it carries on and finds the same
             std::atomic<bool> pause { true }, done { false }; musicfind::TakeResult waited;
-            std::thread worker ([&] { waited = musicfind::analyseFiles (fm2, { f96 }, 20 * 96000, 96000.0, nullptr, nullptr, 32, &pause); done = true; });
+            std::thread worker ([&] { waited = musicfind::analyseFiles (fm2, { f96 }, 20 * 96000, 96000.0, nullptr, nullptr, 32, [&] { return pause.load(); }); done = true; });
             juce::Thread::sleep (300);
             CHECK (! done.load());
             pause = false; worker.join();
             CHECK (done.load() && waited.ok && waited.hasMusic && waited.in == a.in && waited.out == a.out);
             // and told to stop while it waits, it stops
             std::atomic<bool> pause2 { true }, stop2 { false }; musicfind::TakeResult stopped; stopped.ok = true;
-            std::thread worker2 ([&] { stopped = musicfind::analyseFiles (fm2, { f96 }, 20 * 96000, 96000.0, &stop2, nullptr, 32, &pause2); });
+            std::thread worker2 ([&] { stopped = musicfind::analyseFiles (fm2, { f96 }, 20 * 96000, 96000.0, &stop2, nullptr, 32, [&] { return pause2.load(); }); });
             juce::Thread::sleep (100); stop2 = true; worker2.join();
             CHECK (! stopped.ok);
             dir2.deleteRecursively();

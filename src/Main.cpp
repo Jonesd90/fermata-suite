@@ -338,6 +338,7 @@ public:
         ctx->showSurfacePanel = [this] { showWindow ("surface", "Mixer controller", [this] { return new SurfacePanel (*ctx); }); };
         ctx->showPitchPipe = [this] { showWindow ("pitchpipe", "Pitch pipe", [this] { return new PitchPipeComponent (*ctx); }); };
         ctx->showClick = [this] { showWindow ("click", "Click", [this] { return new ClickComponent (*ctx); }); };
+        ctx->showSmartOrganiser = [this] { showWindow ("smartorganiser", "Smart Organiser", [this] { return new SmartOrganiserPanel (*ctx); }); };      // (4.2.6)
         ctx->showHotKeys = [this] { showWindow ("hotkeys", "HotKeys", [] { return new HotKeysComponent(); }); };
         ctx->showRecordMonitor = [this] { showRecordMonitor(); };
         // ---- the Stream Deck + XL: windows by name, the Loop button, "minimise all but the main window"

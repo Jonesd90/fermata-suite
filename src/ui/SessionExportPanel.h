@@ -192,10 +192,10 @@ private:
     {
         const auto many = juce::String (waiting) + (waiting == 1 ? " take" : " takes");
         const int why = app.musicFind.waitingFor();
-        if (why == 1) return "Waiting to look at " + many + ": not while recording, or while Rec is on.";
+        if (why == 1) return "Waiting to look at " + many + ": Rec is on - nothing is looked at until it is off.";
         const auto here = pr.working ? " (the one in hand is " + juce::String (juce::roundToInt (pr.nowProgress * 100.0f)) + "% done)" : juce::String();
-        if (why == 2) return "Waiting to look at " + many + here + ": fermata is playing - it carries on 3 s after playback stops.";
-        if (why == 3) return "Waiting to look at " + many + here + ": you are working in fermata - it carries on after 3 s of quiet.";
+        if (why == 2) return "Waiting to look at " + many + here + ": fermata is playing - it carries on 5 s after playback stops.";
+        if (why == 3) return "Waiting to look at " + many + here + ": fermata is recording - it carries on 5 s after it stops.";
         if (pr.working) return "Looking for the music: " + many + " to go (this one " + juce::String (juce::roundToInt (pr.nowProgress * 100.0f)) + "%) ...";
         const int ahead = app.musicFind.othersAhead (w.id);
         if (ahead > 0) return "Looking for the music: " + many + " to go, after " + juce::String (ahead) + (ahead == 1 ? " take" : " takes") + " of other take windows ...";

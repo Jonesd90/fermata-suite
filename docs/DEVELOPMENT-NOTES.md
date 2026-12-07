@@ -2620,6 +2620,17 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.2.6 - the finder's guards, the Smart Organiser window (7 December 2026)
+
+- `MusicFindService::aside()` = `engine.isRecording() || engine.isPlaying() || pause` (the first two are atomic loads, read on the finder's
+  thread); it is the `paused` function given to `analyseFiles` and asked before a job is begun. `pause` is the "under 5 s ago" part only, from
+  the 250 ms timer (`lastBusyMs`, `kQuietMs` 5000). `held()` is Rec mode alone now (cancel and drop); recording outside Rec mode pauses. The
+  sweep does not run while recording. The global mouse listener of 4.2.4 is gone. `waitingFor()`: 1 Rec mode, 2 playing, 3 recording.
+  `now()` gives the take in hand, its window, its progress and the queue's length.
+- `SmartOrganiserPanel` (SmartOrganiser.h), shown by `AppContext::showSmartOrganiser` -> Main's `showWindow ("smartorganiser", ...)`. A status
+  label, a Viewport over `Rows` (one painted component, 28 pixels a line, click = `setFindMusic`), a hint. `refresh()` four times a second builds
+  the lines and a signature string and repaints only when the signature has changed. In the off-screen check as the scene "smartorganiser".
+
 ## 4.2.4 - the Smart Organiser box, the finder out of the way, slow redraws in the log (7 December 2026)
 
 - `SmartOrganiserBox` (src/ui/SmartOrganiser.h): a Component (never the keyboard) at `(x, y0, tlW, kClockH - tlH - 2)` in the take window's head,

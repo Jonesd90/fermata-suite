@@ -20,25 +20,29 @@ namespace td
     Everything here is called on the message thread except the thread's own run(); results are put into the project on the message thread.
 
     4.2.4 (asked for on 7 December 2026: "It is really important that this background process ... does NOT interfere with the program playback. It
-    already had recording safeguards but it NEEDS to not slow down or lag the playback of fermata either"): it stands aside for PLAYBACK and for the
-    person at work, too. While anything plays, and for 3 s after; and for 3 s after any click, drag or turn of the mouse wheel anywhere in fermata:
-    it reads nothing and works at nothing. It waits where it is in the take (analyseFiles' pause) and carries on from there, so a long take is not
-    started again each time. (Recording and Rec mode still drop the take in hand and close its files, as before.) The take window the person chose
-    on the Full Session Export page goes first (setFirst). */
-class MusicFindService : private juce::Thread, private juce::Timer, private juce::MouseListener
+    already had recording safeguards but it NEEDS to not slow down or lag the playback of fermata either"): it stands aside for PLAYBACK too.
+    4.2.6 (7 December 2026: "Maybe the guards of stopping to process are too high now. How about it gets to work after 5 seconds of playback or
+    recording stopping and stops instantly when recording or using the playback? Perhaps also we should block it from working entirely when
+    fermata is in Record mode"):
+      - while anything PLAYS or RECORDS it reads nothing and works at nothing. Its thread asks the engine itself before every block it reads (a
+        few thousandths of a second of work), so it stops at once; it waits where it is in the take and carries on from there, so a long take
+        is not begun again each time.
+      - it gets back to work 5 s after playback or recording has stopped (the timer here, four times a second).
+      - while REC MODE is on it does nothing at all: the take in hand is dropped, its files closed, and nothing is begun (as from 4.2.0).
+      - 4.2.4's wait for the person's clicks is gone.
+    The take window the person chose on the Full Session Export page goes first (setFirst). */
+class MusicFindService : private juce::Thread, private juce::Timer
 {
 public:
     MusicFindService (Project& p, AudioEngine& e) : juce::Thread ("Music finder"), project (p), engine (e)
     {
         registerAudioFormats (formats);
-        juce::Desktop::getInstance().addGlobalMouseListener (this);
         startThread (juce::Thread::Priority::low);
         startTimer (kTickMs);
     }
     ~MusicFindService() override
     {
         *alive = false;
-        juce::Desktop::getInstance().removeGlobalMouseListener (this);
         stop();
         if (isThreadRunning()) stopThread (2000);
     }
@@ -70,8 +74,12 @@ public:
     /** This take window's takes are looked at before any other's (the one chosen on the Full Session Export page). Null: in the order they came. */
     void setFirst (const juce::Uuid& takeWindowId) { const juce::ScopedLock sl (lock); first = takeWindowId; }
 
-    /** Why the finder is not at work, when it is not: 0 nothing holds it, 1 recording or Rec mode, 2 fermata is playing, 3 the person is at work. */
-    int waitingFor() const noexcept { return held() ? 1 : pauseWhy.load(); }
+    /** Why the finder is not at work, when it is not: 0 nothing holds it, 1 Rec mode is on, 2 fermata is playing (or stopped under 5 s ago),
+        3 it is recording (or stopped under 5 s ago). */
+    int waitingFor() const noexcept { return held() ? 1 : engine.isRecording() ? 3 : engine.isPlaying() ? 2 : pauseWhy.load(); }
+    /** The take in hand (null: none), its take window, and how far it has got (0 .. 1) - for the Smart Organiser window. */
+    struct Now { juce::Uuid take, window; float progress = 0.0f; int queued = 0; };
+    Now now() const { const juce::ScopedLock sl (lock); return { current, currentWindow, currentProgress.load(), (int) queue.size() }; }
     /** How many takes of OTHER take windows will be looked at before this window's next one (the one in hand counts). */
     int othersAhead (const juce::Uuid& takeWindowId) const
     {
@@ -114,7 +122,7 @@ public:
 
 private:
     struct Job { juce::Uuid takeId, windowId; std::vector<juce::File> files; juce::int64 length = 0; double rate = 0.0; int generation = 0; };
-    static constexpr int kTickMs = 250, kQuietMs = 3000;
+    static constexpr int kTickMs = 250, kQuietMs = 5000;
 
     const TrackDef* trackOf (const juce::Uuid& id) const { for (auto& t : project.tracks) if (t.id == id) return &t; return nullptr; }
     /** Every track of the take but the LTC track: a spot microphone hears a soft entry the main pair may not. */
@@ -129,26 +137,20 @@ private:
         }
         return out;
     }
-    bool held() const { return recHeld.load() || engine.isRecording(); }
+    bool held() const { return recHeld.load(); }                                         // Rec mode: nothing at all
+    bool aside() const { return engine.isRecording() || engine.isPlaying() || pause.load(); }      // playing or recording now, or under 5 s ago (any thread)
 
-    // the person at work: any click, drag or wheel anywhere in fermata (message thread)
-    void mouseDown (const juce::MouseEvent&) override { lastUserMs = juce::Time::getMillisecondCounter(); }
-    void mouseUp (const juce::MouseEvent&) override   { lastUserMs = juce::Time::getMillisecondCounter(); }
-    void mouseDrag (const juce::MouseEvent&) override { lastUserMs = juce::Time::getMillisecondCounter(); }
-    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override { lastUserMs = juce::Time::getMillisecondCounter(); }
-
-    /** Four times a second: is fermata playing, or the person at work? Then the finder waits (see the class's comment). Every 2 s: the sweep. */
+    /** Four times a second: has fermata played or recorded in the last 5 s? Then the finder waits (see the class's comment). Every 2 s: the sweep. */
     void timerCallback() override
     {
         const auto now = juce::Time::getMillisecondCounter();
-        const bool playing = engine.isPlaying();
-        if (playing) lastPlayMs = now;
-        const bool afterPlay = playing || (lastPlayMs != 0 && now - lastPlayMs < (juce::uint32) kQuietMs);
-        const bool afterUser = lastUserMs != 0 && now - lastUserMs < (juce::uint32) kQuietMs;
+        if (engine.isRecording()) { lastBusyMs = now; lastBusyWhy = 3; }
+        else if (engine.isPlaying()) { lastBusyMs = now; lastBusyWhy = 2; }
+        const bool busy = lastBusyMs != 0 && now - lastBusyMs < (juce::uint32) kQuietMs;
         const bool was = pause.load();
-        pauseWhy = afterPlay ? 2 : afterUser ? 3 : 0;
-        pause = afterPlay || afterUser;
-        if (pause.load()) { const juce::ScopedLock sl (lock); if (! current.isNull()) waitedMs += kTickMs; }
+        pauseWhy = busy ? lastBusyWhy : 0;
+        pause = busy;
+        if (busy) { const juce::ScopedLock sl (lock); if (! current.isNull()) waitedMs += kTickMs; }
         else if (was) wake.signal();
         if (++ticks % (2000 / kTickMs) == 0) sweep();
     }
@@ -157,6 +159,7 @@ private:
     void sweep()
     {
         if (held()) { cancel = true; return; }
+        if (engine.isRecording()) return;                                 // (the take being recorded is not a take to look at yet)
         const juce::ScopedLock sl (lock);
         {   // 4.2.4: a window switched off (its Smart Organiser box unticked) is let go of at once - its takes on the queue, and the one in hand
             std::set<juce::Uuid> on;
@@ -187,7 +190,7 @@ private:
         while (! threadShouldExit())
         {
             if (held()) { wake.wait (500); continue; }
-            if (pause.load()) { wake.wait (kTickMs); continue; }            // (playing, or the person at work: nothing is begun)
+            if (aside()) { wake.wait (kTickMs); continue; }                 // (playing or recording, or under 5 s since: nothing is begun)
             Job job; bool have = false;
             {
                 const juce::ScopedLock sl (lock);
@@ -202,7 +205,7 @@ private:
             cancel = false;
             musicfind::TakeResult res;
             const auto t0 = juce::Time::getMillisecondCounterHiRes();
-            if (! held()) res = musicfind::analyseFiles (formats, job.files, job.length, job.rate, &cancel, [this] (float p) { currentProgress = p; }, 32, &pause);
+            if (! held()) res = musicfind::analyseFiles (formats, job.files, job.length, job.rate, &cancel, [this] (float p) { currentProgress = p; }, 32, [this] { return aside(); });
             const bool dropped = cancel.load() || held();
             int waited = 0;
             {
@@ -214,7 +217,7 @@ private:
             }
             juce::Logger::writeToLog ("Music finder: " + juce::String (res.tracks) + (res.tracks == 1 ? " track" : " tracks") + " of a take (" + juce::String ((double) job.length / job.rate, 1) + " s) looked at in "
                                       + juce::String (juce::jmax (0, juce::roundToInt (juce::Time::getMillisecondCounterHiRes() - t0) - waited)) + " ms"
-                                      + (waited > 0 ? " (and it stood aside for " + juce::String (waited / 1000.0, 1) + " s while fermata played or was in use)" : juce::String()) + ": "
+                                      + (waited > 0 ? " (and it stood aside for " + juce::String (waited / 1000.0, 1) + " s while fermata played or recorded)" : juce::String()) + ": "
                                       + (res.hasMusic ? "music from " + juce::String ((double) res.in / job.rate, 2) + " s to " + juce::String ((double) res.out / job.rate, 2) + " s" : juce::String ("no music")));
             juce::MessageManager::callAsync ([this, ok = alive, job, res]
             {
@@ -244,9 +247,9 @@ private:
     juce::Uuid currentWindow = juce::Uuid::null();       // (under 'lock') and its take window
     juce::Uuid first = juce::Uuid::null();               // (under 'lock') the take window whose takes go first (setFirst)
     int waitedMs = 0;                                    // (under 'lock') how long the take in hand has stood aside
-    std::atomic<bool> pause { false };                   // playing, or the person at work (set by the timer; read by the thread and by analyseFiles)
-    std::atomic<int> pauseWhy { 0 };                     // 2 playing, 3 the person at work
-    juce::uint32 lastPlayMs = 0, lastUserMs = 0; int ticks = 0;      // (message thread)
+    std::atomic<bool> pause { false };                   // fermata played or recorded under 5 s ago (set by the timer; read by the thread)
+    std::atomic<int> pauseWhy { 0 };                     // 2 it was playing, 3 it was recording
+    juce::uint32 lastBusyMs = 0; int lastBusyWhy = 0, ticks = 0;     // (message thread)
     std::atomic<float> currentProgress { 0.0f };
     int generation = 0;                                  // (under 'lock') counts the projects: a result for an earlier one is thrown away
     std::atomic<bool> cancel { false }, recHeld { false };

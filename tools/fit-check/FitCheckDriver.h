@@ -68,6 +68,7 @@ public:
         add ("takedisplay", [this] { if (app.showTakeDisplay) app.showTakeDisplay(); });
         add ("pitchpipe", [this] { if (app.showPitchPipe) app.showPitchPipe(); });
         add ("click", [this] { if (app.showClick) app.showClick(); });
+        add ("smartorganiser", [this] { if (! app.project.takeWindows.empty()) app.setFindMusic (app.project.takeWindows.front()->id, true); if (app.showSmartOrganiser) app.showSmartOrganiser(); });      // (4.2.6)
         add ("surface", [this] { if (app.showSurfacePanel) app.showSurfacePanel(); });
         add ("hotkeys", [this] { if (app.showHotKeys) app.showHotKeys(); });
         add ("recmonitor", [this] { if (app.showRecordMonitor) app.showRecordMonitor(); });
