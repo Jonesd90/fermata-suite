@@ -16,6 +16,17 @@ namespace td
 AppContext::AppContext()
 {
     musicFind.onFound = [this] { ++musicGen; };                                              // (4.2.0: a take's music was found: the take windows draw again)
+    // 4.2.9: the "already used" overlay - its setting, the "other versions" setting it shares, and take matching switched on where it is needed
+    usedParts.isOn = [this] { return usedOverlayOn(); };
+    usedParts.includeNoBars = [this] { auto* st = props.getUserSettings(); return st == nullptr || st->getBoolValue ("versionsIncludeNoBars", true); };
+    usedParts.wantMatching = [this] (const juce::Uuid& id)
+    {
+        if (auto* w = project.findTakeWindow (id); w != nullptr && ! w->takeMatching)
+        {
+            juce::Logger::writeToLog ("Already-used overlay: take matching switched on for the take window \"" + w->name + "\" (its takes are compared with what is in the edit)");
+            setTakeMatching (id, true);
+        }
+    };
     waveColors.folder = [this] { return project.projectFolder().getChildFile ("Waveforms"); };
     waveColors.onReady = [this] { if (waveColour) project.sendChangeMessage(); };          // a file's colours are ready: draw them
     // 3.58.0: several files at once (a take window of an orchestral session asks for hundreds), leaving two cores free; none while recording
@@ -1457,6 +1468,7 @@ void AppContext::afterProjectReplaced()
     ++saveGeneration;                                  // (what a save handed over before this did is not this project's)
     takeMatch.projectReplaced();                       // (the takes' fingerprints were the old project's; the new one's are found by its sweep)
     musicFind.projectReplaced();                       // (4.2.0)
+    usedParts.projectReplaced();                       // (4.2.9)
     takeSearches.clear(); ++takeSearchGen;             // (4.2.7: the old project's searches for other versions)
     waveColors.clear();                                // (3.18.2: and so were the waveform colours - they were kept for the whole run)
     tuningStore.setFolder (project.projectFile == juce::File() ? juce::File() : project.projectFolder().getChildFile ("Analysis"));     // 3.63.0
@@ -2173,6 +2185,7 @@ void AppContext::setRecMode (bool on)
     if (! on && engine.isRecording()) { setNotice ("A take is recording: stop it first, then switch Rec off."); return; }
     recModeOn = on;
     takeMatch.setRecHeld (on);                                                 // (the only work Fermata does on its own: held while Rec is on)
+    usedParts.setRecHeld (on);                                                 // (4.2.9: and the already-used overlay)
     musicFind.setRecHeld (on);                                                 // (4.2.0: and the music finder)
     juce::Logger::writeToLog (on ? "Rec mode ON: recording / tracking - the take matching is held and heavy work asks first"
                                  : "Rec mode off: editing - the take matching carries on where it was");
@@ -3086,6 +3099,7 @@ void AppContext::shutdown()
     plugins.closeAllEditors();
     closing::step ("plug-in windows closed");
     takeMatch.stop();                                  // 3.17.0: the background take analysis stops first (it was what kept a closed Fermata running)
+    usedParts.stop();                                  // (4.2.9: and the already-used overlay)
     musicFind.stop();                                  // (4.2.0: and the music finder)
     closing::step ("take matching stopped");
     closingProgram = true;

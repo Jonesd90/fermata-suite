@@ -2620,6 +2620,25 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.2.9 - the "already used" overlay (7 December 2026)
+
+- `src/ui/VersionSearch.h` (no window code: built by the sandbox tests): `takeversions::Passage`, `passageOf`, `searchSpan`, `searchTake`
+  (moved out of `Search::run`, which calls them), and `usedparts::Part`, `Piece`, `mergePieces`, `tidy`. tests/usedparts_test.cpp.
+- `src/ui/UsedParts.h`: `usedparts::piecesOf (edit, takeWindow)` (regions with a `takeId` of the window; `srcIn / sampleRate` is seconds in
+  the take, as the In / Out flags have it) and `usedparts::Service` (`AppContext::usedParts`): a Thread at low priority and a 250 ms Timer.
+  - The timer makes a signature (the setting, each window's target edit and its regions, each take's length, bars and take-matching state);
+    when it changes, or the thread has finished a search, `rebuild()` makes the plan: the stretch on its own take at once; for each other
+    take a key (stretch + take + lengths + bars) looked up in `cache`, else a `Job` queued with the stretch's `Passage` and the take's
+    fingerprint (shared_ptrs). At most 12 fingerprints are fetched from the TakeMatchService a tick (`fingerprintFor` asks the disc about the
+    take's files and may read the fingerprint back), none while playing; they are held in `fetched` only while there is work. Jobs no longer
+    wanted are taken off the queue.
+  - `run()`: nothing while `recHeld`, `engine.isRecording()`, `engine.isPlaying()` or under 0.7 s since; else one `searchTake` and the result
+    into `cache` under the lock.
+  - `partsOf (windowId)`, `gen()`, `stateOf (windowId)` for the take window, which draws the parts in its per-take loop before the marks and
+    repaints when `gen()` changes. `wantMatching` (AppContext: `setTakeMatching (id, true)`, once per window a session).
+- The setting is the user's ("usedOverlay", on): `AppContext::usedOverlayOn / setUsedOverlay`. `Icon::Used` in Uikit.h (shared).
+- In the off-screen check: the scenes "takewindow" and "takeversions" show it (the check project's edit has pieces of its takes).
+
 ## 4.2.8 - the lag on marks, outlines in the background, a faster redraw (7 December 2026)
 
 Found in two logs of the user's (4.2.5, 42 tracks, 96 kHz, a window 2478 pixels wide, drawn by Direct2D): the "Slow drawing" lines of 4.2.4, the

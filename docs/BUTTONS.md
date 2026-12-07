@@ -127,6 +127,11 @@ picture buttons with their names too; their entries are at the end of each windo
 - Tooltip now: Markers: shows or hides your markers.
 - In full (the tooltip until 4.1.0): Show or hide your own markers (the flags on the top line). Right-click that line to add one.
 
+### Used (new in 4.2.9)
+- In the button: **Used**
+- Tooltip now: Used: green over the parts of the takes whose music is already in the edit. (Then how many stretches are in the edit, and how many takes are still to compare.)
+- In full: light green over every part of a take whose music is in the edit this window sends to - the stretch that was taken, and the same music in the other takes. Paler with dashed ends: found less surely. One setting for every take window.
+
 ### Session export
 - In the button: **Session**
 - Tooltip now: Session export: the music of every take here, through a mixer, as files for someone to audition.

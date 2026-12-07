@@ -2,6 +2,7 @@
 #include "AppContext.h"
 #include "Uikit.h"
 #include "../core/TakeMatch.h"
+#include "VersionSearch.h"
 #include "../core/TimeFormat.h"
 
 namespace td::takeversions
@@ -62,8 +63,8 @@ public:
                           : "Analysing the take the marked part is in ...";
             waiting = true; return;
         }
-        if (part.empty()) { status = "The marked part's take could not be analysed (its audio could not be read)."; waiting = false; return; }
-        if (takematch::mostlySilent (part, 0, part.frames())) { status = "The marked part is mostly silence: there is no music in it to look for."; waiting = false; return; }
+        if (cut.part.empty()) { status = "The marked part's take could not be analysed (its audio could not be read)."; waiting = false; return; }
+        if (takematch::mostlySilent (cut.part, 0, cut.part.frames())) { status = "The marked part is mostly silence: there is no music in it to look for."; waiting = false; return; }
         const bool withNoBars = includeNoBars (app);
         int barLo = 0, barHi = 0;
         if (src->barIn > 0 && src->lengthSeconds() > 0.0)
@@ -93,32 +94,8 @@ public:
                 for (auto& h : done->second.second) hits.push_back (h);
                 continue;
             }
-            const takematch::Fingerprint* fp = full.get();
-            takematch::Fingerprint window; double offset = 0.0;
-            if (! endToEnd && g.barIn > 0)
-            {
-                const auto map = takematch::barMapOf (*full, g.barIn, g.barOut, full->lengthSeconds());
-                double a = 0.0, b = 0.0; searchSpan (map, barLo, barHi, a, b);
-                if (const double need = passage.lengthSeconds() + 4.0; b - a < need) { a -= (need - (b - a)) * 0.5; b = a + need; }
-                const int f0 = juce::jlimit (0, full->frames(), (int) std::floor (a * full->fps)), f1 = juce::jlimit (f0, full->frames(), (int) std::ceil (b * full->fps));
-                if (f0 > 0 || f1 < full->frames()) { window = full->slice (f0, f1); fp = &window; offset = (double) f0 / full->fps; }
-            }
-            auto shifted = [offset] (takematch::Version v) { v.start += offset; v.end += offset; return v; };
-            auto notOwn = [&] (const takematch::Version& v) { return g.id != srcTakeId || (v.start >= srcOut - 0.5 || v.end <= srcIn + 0.5); };      // (not the marked part itself)
-            std::vector<takematch::Version> sure, maybe;
-            for (auto v : takematch::findVersions (passage, *fp, takematch::kVersionCost, innerFrom, innerTo))
-            {
-                v = takematch::placePart (part, *full, shifted (v));
-                if (notOwn (v)) sure.push_back (v);
-            }
-            for (auto v : takematch::findVersions (part, *fp, takematch::kPossibleCost))
-            {
-                v = shifted (v);
-                bool inSure = false;
-                for (auto& s2 : sure) if (v.start < s2.end + 0.5 && v.end > s2.start - 0.5) inSure = true;
-                if (! inSure && notOwn (v)) maybe.push_back (v);
-            }
-            std::sort (sure.begin(), sure.end(), [] (const takematch::Version& a, const takematch::Version& b) { return a.start < b.start; });
+            const auto found = searchTake (cut, *full, endToEnd, barLo, barHi, g.barIn, g.barOut, g.id == srcTakeId, srcIn, srcOut);
+            const auto& sure = found.sure; const auto& maybe = found.maybe;
             std::vector<Hit> mine; int k = 0;
             auto hitOf = [&] (const takematch::Version& v)
             {
@@ -159,30 +136,13 @@ private:
             return true;
         }
         own = fp;
-        const double fps = fp->fps;
-        const int p0 = juce::jlimit (0, fp->frames(), (int) std::lround (srcIn * fps)), p1 = juce::jlimit (p0, fp->frames(), (int) std::lround (srcOut * fps));
-        const int need = (int) std::lround (takematch::kContextSeconds * fps);
-        int c0 = p0, c1 = p1;
-        if (c1 - c0 < need)
-        {
-            const int extra = (need - (c1 - c0)) / 2;
-            c0 = juce::jmax (0, c0 - extra); c1 = juce::jmin (fp->frames(), c1 + extra);
-            if (c1 - c0 < need) { c0 = juce::jmax (0, c1 - need); c1 = juce::jmin (fp->frames(), c0 + need); }
-        }
-        part = fp->slice (p0, p1); passage = fp->slice (c0, c1); innerFrom = p0 - c0; innerTo = p1 - c0;
+        cut = passageOf (*fp, srcIn, srcOut);
         return true;
-    }
-    /** Where in a take with these bars bars lo..hi should be, with room either side (as VersionsComponent::searchSpan). */
-    static void searchSpan (const takematch::BarMap& m, int lo, int hi, double& from, double& to)
-    {
-        const double margin = 2.0 * m.barLength() + 0.05 * (m.to - m.from) + 2.0;
-        from = m.timeOf (juce::jmax (lo, m.barIn)) - margin;
-        to = m.timeOf (juce::jmin (hi, m.barOut) + 1) + margin;
     }
 
     AppContext& app;
     std::shared_ptr<const takematch::Fingerprint> own;
-    takematch::Fingerprint part, passage; int innerFrom = 0, innerTo = -1;
+    Passage cut;
     std::map<juce::Uuid, std::pair<std::shared_ptr<const takematch::Fingerprint>, std::vector<Hit>>> searched;
 };
 

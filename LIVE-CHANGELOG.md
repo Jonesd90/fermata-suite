@@ -8,6 +8,11 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.39
+Built 7 December 2026 (the conversation for both programs), with fermata 4.2.9. Nothing of fermata:Live's own changed.
+- **Shared:** `src/ui/Uikit.h` - a new key picture (`Icon::Used`, for fermata's take window), added at the end of the list.
+- To test: fermata:Live opens, records and plays as before.
+
 ## 0.10.38
 Built 7 December 2026 (the conversation for both programs), with fermata 4.2.8.
 - **Waveforms are drawn faster** (4 to 40 times, the wider the more): the outline's little rectangles were handed to the drawing in a way that

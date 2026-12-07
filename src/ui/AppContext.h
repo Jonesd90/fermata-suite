@@ -13,6 +13,7 @@
 #include "StallWatch.h"
 #include "TakeMatchService.h"
 #include "MusicFindService.h"
+#include "UsedParts.h"
 #include "ClosingLog.h"
 #include "DeviceGuard.h"
 #include "OnceSavedBin.h"
@@ -125,6 +126,10 @@ struct AppContext : private juce::Timer, private juce::ChangeListener
     TakeMatchService takeMatch { project, engine };
     // 4.2.0: where the music is in each take (MusicFindService.h): looked for between takes, for the take windows it is switched on for
     MusicFindService musicFind { project, engine };
+    usedparts::Service usedParts { project, engine, takeMatch };      // 4.2.9: the take windows' "already used" overlay (UsedParts.h)
+    /** The overlay's setting (one for every take window, kept with the user's settings; on to begin with). */
+    bool usedOverlayOn() { auto* st = props.getUserSettings(); return st == nullptr || st->getBoolValue ("usedOverlay", true); }
+    void setUsedOverlay (bool on) { if (auto* st = props.getUserSettings()) { st->setValue ("usedOverlay", on); props.saveIfNeeded(); } usedParts.lookNow(); }
     int musicGen = 0;                                   // goes up when a take's music has been found: the take windows draw again
     /** Switches the music finder on or off for a take window (on: its takes are looked at between takes, and the rest of each is greyed). */
     void setFindMusic (const juce::Uuid& takeWindowId, bool on);

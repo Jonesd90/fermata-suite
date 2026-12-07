@@ -73,6 +73,11 @@ $CXX "$OUT/tempo_map_test.o.x" "$OUT/juce_core.o" "$OUT/juce_audio_basics.o" "$O
 $CXX -c "$HERE/tests/musicfind_test.cpp" -o "$OUT/musicfind_test.o.x"
 $CXX "$OUT/musicfind_test.o.x" "$OUT"/juce_*.o "$OUT/ct.o" -o "$OUT/musicfind_test" -lpthread -ldl -lrt
 "$OUT/musicfind_test"
+# fermata 4.2.9: the take window's "already used" overlay - its parts that need no window (src/ui/VersionSearch.h): pieces joined, parts made ready
+# to draw, and the search on made-up music
+$CXX -c "$HERE/tests/usedparts_test.cpp" -o "$OUT/usedparts_test.o.x"
+$CXX "$OUT/usedparts_test.o.x" "$OUT/TakeMatch.o" "$OUT"/juce_*.o "$OUT/ct.o" -o "$OUT/usedparts_test" -lpthread -ldl -lrt
+"$OUT/usedparts_test"
 # fermata 4.2.8 / fermata:Live 0.10.38: a waveform's outline fetched and written in the background (src/ui/WaveThumb.h, src/ui/WaveStore.h - shared)
 $CXX -c "$HERE/tests/wavethumb_test.cpp" -o "$OUT/wavethumb_test.o.x"
 $CXX "$OUT/wavethumb_test.o.x" "$OUT/CrashReport.o" "$OUT"/juce_*.o "$OUT/ct.o" -o "$OUT/wavethumb_test" -lpthread -ldl -lrt

@@ -1478,7 +1478,8 @@ enum class Icon { Start, Rewind, Play, Stop, Forward, End, Record, Trim, Bounce,
                   Overdub, Mark1, Mark2, ToEdit, ToPlayhead, Flag, EditWin, ArmAll, ArmNone, ImportTakes, Search, Denoise, Align, TakeSheet, RoomTone, NoiseMode, ReTimEr, VideoExport, AafExport, Guide,
                   Snip, Glue,              // (3.35.0: the edit window's Snip - scissors - and Glue - a glue pot; added at the end, so the others keep their numbers)
                   Session,                 // (4.2.0: the take window's Session export - a stack of takes with a note on the top one)
-                  Pdf, Camera, Ltc, TempoMap };      // (4.2.1: the PDF, Video, LTC and Tempo map keys, oblong word buttons until then)
+                  Pdf, Camera, Ltc, TempoMap,        // (4.2.1: the PDF, Video, LTC and Tempo map keys, oblong word buttons until then)
+                  Used };                            // (4.2.9: the take window's "already used" overlay - a take with its first part green and ticked)
 
 inline void drawIcon (juce::Graphics& g, Icon ic, juce::Rectangle<float> area, juce::Colour ink = theme::text)
 {
@@ -1790,6 +1791,15 @@ inline void drawIcon (juce::Graphics& g, Icon ic, juce::Rectangle<float> area, j
             for (float x : xs) { pulses.lineTo (x, y); y = y > 16.0f ? 13.0f : 20.0f; pulses.lineTo (x, y); }
             pulses.lineTo (22.0f, y);
             g.setColour (Ye); g.strokePath (pulses, juce::PathStrokeType (1.5f, juce::PathStrokeType::mitered, juce::PathStrokeType::square));
+            break;
+        }
+        case Icon::Used:
+        {
+            // a take, the part of it that is already in the edit green with a tick; the rest still to choose
+            rect (2.5f, 6.0f, 19.0f, 12.0f, 2.0f, juce::Colour (0xff6b7480));
+            { P u; u.addRoundedRectangle (2.5f, 6.0f, 11.5f, 12.0f, 2.0f); fill (u, juce::Colour (0xff5fe08a)); }
+            seg (14.0f, 5.0f, 14.0f, 19.0f, 1.3f, W);
+            seg (5.2f, 12.2f, 7.4f, 14.6f, 1.6f, juce::Colour (0xff10301c)); seg (7.4f, 14.6f, 11.2f, 9.4f, 1.6f, juce::Colour (0xff10301c));
             break;
         }
         case Icon::TempoMap:

@@ -96,6 +96,24 @@ public:
             add ("takewindow-tall", [this, take] { tallLanes (take); if (app.showTakeWindow) app.showTakeWindow (take); tallLanes (take, false); });   // 3.79.0: the tuning lane dragged taller, scale 100 c
             add ("align-take", [this, take] { app.tuningSet.scale = 25; if (app.showAlign) app.showAlign (false, take); });     // (the scale back: the scene before left it at 100)
         }
+        if (! take.isNull() && ! edit.isNull())
+            add ("takewindow-used", [this, take, edit]                    // 4.2.9: the "already used" overlay - the take window sends to the edit, and two of the
+            {                                                             // edit's pieces are said to be parts of its first and third takes
+                auto* w = app.project.findTakeWindow (take); auto* e = app.project.findEdit (edit);
+                if (w != nullptr && e != nullptr && w->groups.size() >= 3)
+                {
+                    w->targetEdit = edit;
+                    int i = 0;
+                    for (auto& rg : e->regions)
+                    {
+                        auto& g = w->groups[i == 0 ? 0 : 2];
+                        rg.takeId = g.id; rg.windowId = w->id; rg.sampleRate = g.sampleRate > 0.0 ? g.sampleRate : 48000.0;
+                        rg.srcIn = (juce::int64) ((i == 0 ? 0.0 : 2.5) * rg.sampleRate); rg.srcOut = (juce::int64) ((i == 0 ? 3.0 : 5.0) * rg.sampleRate);
+                        if (++i >= 2) break;
+                    }
+                }
+                if (app.showTakeWindow) app.showTakeWindow (take);
+            });
         if (! edit.isNull())
         {
             add ("editwindow", [this, edit] { if (app.showEdit) app.showEdit (edit); });

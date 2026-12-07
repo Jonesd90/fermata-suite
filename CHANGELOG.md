@@ -6,6 +6,45 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.2.9
+Built 7 December 2026 (the conversation for both programs), with Claude Fable. The take window's "already used" overlay.
+
+Asked for on 7 December 2026: "a light green overlay, that automatically covers every take ... that contains audio that I've already put into
+the edit window. So let's say take 1, 2, 3, 4, 5 and 6 all contain bars 1 to 50 of a piece of music, and I'm using take 6 for bars 1 to 30 ...
+I have sent the audio from take 6, bars 1 to 30, to the edit window ... the other takes that contain bars 1 to 30 ... because Fermata knows
+that that is the same musical content that I've already put into the edit window, it is going to cover that portion of their takes with this
+green overlay ... So I can just put my playhead down just where the green overlay finishes into the next bit ... It'll save a lot of time going
+back and forth finding the right place and working out which bit is the next bit."
+- **Light green over what is already in the edit.** In a take window, every part of a take whose music is in the edit that window sends to:
+  - the stretch that was taken, on its own take;
+  - the same music wherever it is played in the window's other takes - found with the search of "Highlight other takes with this section"
+    (4.2.7), by itself, for every piece in the edit.
+  A line runs down each end of the green, so where it stops is plain: put the playhead just after it for the next bit.
+- **A paler green with dashed ends** is a place found less surely (the stretch on its own matched, without the music either side): check by ear.
+- **It keeps up with the edit**: a piece placed, trimmed, moved in its take or deleted changes the green a moment later. Pieces that follow on
+  from each other in a take are looked for as one stretch. A stretch under half a second is green on its own take only.
+- **Bars narrow the search**, as in 4.2.7: where the takes have bars, only takes that hold the stretch's bars are compared, around those bars.
+  Takes with no bars are compared from end to end when "Include takes with no bars set" (the 4.2.7 setting) is ticked.
+- **The Used key** in the take window's head (after Markers) shows or hides it - one setting for every take window, on to begin with. Its
+  tooltip says how many stretches are in the edit and how many takes are still to compare or to be analysed.
+- **It needs take matching**, which makes the takes' fingerprints: the first time a window has something for the overlay to look for, its take
+  matching is switched on (a line in the log says so). Switched off again by hand, it stays off, and only the takes' own stretches are green.
+- **Nothing of it may disturb recording or playback.** The comparing is done by a thread of its own at low priority, one take at a time, a
+  fraction of a second each, reading no files. It does nothing while anything records or plays (it carries on a moment after), and nothing at
+  all while Rec is on. (Because it reads no files it does not wait 5 s after playback as the Smart Organiser does.)
+- "Highlight other takes" and "List other versions" (4.2.7) use the same search as before; it was moved into a file of its own so that the
+  overlay can run it in the background.
+- **Shared:** `src/ui/Uikit.h` (the Used key's picture). fermata:Live 0.10.39 is otherwise unchanged.
+
+### Checked here
+- New tests (27 checks): pieces joined into stretches, a take's parts made ready to draw, and the search on made-up music - the first 30 s of
+  one take found in the same tune played 3 % slower to within 0.05 s at both ends, not found in a take that does not have it, nor in another
+  tune; the same with bars. The take window drawn off the screen with pieces in its edit: the green on the takes, the Used key. The whole
+  program built for the off-screen check. Because a shared file changed: the shared-code check, fermata:Live's check and the Windows-code check.
+- **Not tried here:** real recordings (how close the green's end is to the true place on real music is for your ears: on made-up music it was
+  0.05 s); the overlay while playing or recording (nothing can be played here - that it stands aside is from the code); the Used key with a
+  mouse. The full six checks were not run (not wanted for this build; last run on 4.2.8) - only the three named above.
+
 ## 4.2.8
 Built 7 December 2026 (the conversation for both programs), with Claude Fable. The lag on marks, the freezes when waveforms are first shown, and a
 faster redraw - all found in the user's logs of 7 December 2026 (fermata 4.2.5, a 42-track 96 kHz project).

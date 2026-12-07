@@ -665,6 +665,7 @@ public:
         const bool lanesVisible = clip.getY() < top;                                      // the banner strip and the flags are above the rows
         const juce::Font stripFont { juce::FontOptions (11.5f, juce::Font::bold) };     // (the words along the bottom of each take)
         const auto versionSearch = takeversions::of (app, windowId);                      // (4.2.7: the other versions of a marked part, when looked for)
+        const auto* usedMap = app.usedParts.partsOf (windowId);                           // (4.2.9: the parts of the takes whose music is already in the edit - UsedParts.h)
         for (auto& grp : w->groups)
         {
             const bool live = recordingHere && grp.id == app.engine.currentTakeId();
@@ -797,6 +798,23 @@ public:
                     }
                 }
 
+            // 4.2.9 (asked for on 7 December 2026: "a light green overlay, that automatically covers every take ... that contains audio that I've
+            // already put into the edit window ... So I can just put my playhead down just where the green overlay finishes into the next bit"):
+            // light green over the parts of this take whose music is in the edit already - the stretches taken from this very take, and where
+            // the same music was found in it (UsedParts.h). A line down each end, so where the green stops is plain; a part found less surely
+            // ("possible") is paler, its ends dashed.
+            if (usedMap != nullptr && ! live && ! finishing && y1 > y0)
+                if (auto up = usedMap->find (grp.id); up != usedMap->end())
+                    for (auto& part : up->second)
+                    {
+                        const int xa = x0 + (int) (part.start * pixelsPerSecond), xb = juce::jmax (xa + 2, x0 + (int) (part.end * pixelsPerSecond));
+                        if (xb < clip.getX() || xa > clip.getRight()) continue;
+                        const juce::Colour green (0xff5fe08a);
+                        g.setColour (green.withAlpha (part.possible ? 0.11f : 0.27f)); g.fillRect (xa, y0, xb - xa, y1 - y0);
+                        g.setColour (green.withAlpha (part.possible ? 0.6f : 0.9f));
+                        if (! part.possible) { g.fillRect (xa, y0, 1, y1 - y0); g.fillRect (xb - 1, y0, 1, y1 - y0); }
+                        else for (int y = juce::jmax (y0, clip.getY() - 8); y < juce::jmin (y1, clip.getBottom() + 8); y += 8) { g.fillRect (xa, y, 1, 4); g.fillRect (xb - 1, y, 1, 4); }
+                    }
             // edit marks (keys 1 and 2)
             if (w->editTake == grp.id)
             {
@@ -2701,6 +2719,10 @@ TakeWindowComponent::TakeWindowComponent (AppContext& a, const juce::Uuid& wid) 
     if (auto* w1 = def()) markersToggle.setToggleState (w1->showMarkers, juce::dontSendNotification);
     markersToggle.onClick = [this] { if (auto* w2 = def()) { w2->showMarkers = markersToggle.getToggleState(); app.project.markDirty(); timeline->repaint(); } };
     markersToggle.setWantsKeyboardFocus (false); addAndMakeVisible (markersToggle);
+    // 4.2.9: the "already used" overlay (UsedParts.h) - green over the parts of the takes whose music is in the edit already
+    usedToggle.setToggleState (app.usedOverlayOn(), juce::dontSendNotification);
+    usedToggle.onClick = [this] { app.setUsedOverlay (usedToggle.getToggleState()); usedWordsFor = -1; timeline->repaint(); };
+    usedToggle.setWantsKeyboardFocus (false); addAndMakeVisible (usedToggle);
     editWindowButton.onClick = [this] { openEditWindow(); };
     bounceButton.onClick = [this] { openBounce(); };
     // 3.72.0 (asked for on 27 November 2026: the PDF key in the take window too): the score of the edit this window's takes go into - the same
@@ -2763,11 +2785,11 @@ TakeWindowComponent::TakeWindowComponent (AppContext& a, const juce::Uuid& wid) 
     pitchButton.setIcon (Icon::Pitch, "Pitch & Pitch curve"); repairButton.setIcon (Icon::Repair, "ReTouch, DeClick & Denoise"); undoFixButton.setIcon (Icon::Undo, "Undo fix");
     editInButton.setIcon (Icon::Mark1, "Mark 1 [1]"); editOutButton.setIcon (Icon::Mark2, "Mark 2 [2]");
     toEditButton.setIcon (Icon::ToEdit, "To edit [3]"); toEditAtButton.setIcon (Icon::ToPlayhead, "To playhead [4]"); editWindowButton.setIcon (Icon::EditWin, "Edit window");
-    overdubBox.setIcon (Icon::Overdub, "Overdub"); markersToggle.setIcon (Icon::Flag, "Markers");
+    overdubBox.setIcon (Icon::Overdub, "Overdub"); markersToggle.setIcon (Icon::Flag, "Markers"); usedToggle.setIcon (Icon::Used, "Used");
     armAllButton.setIcon (Icon::ArmAll, "Arm all"); armNoneButton.setIcon (Icon::ArmNone, "Arm none");
     importButton.setIcon (Icon::ImportTakes, "Import takes"); exportProcButton.setIcon (Icon::ImportMulti, "Export for Processing"); barSearchButton.setIcon (Icon::Search, "Search for bar");
     alignButton.setIcon (Icon::Align, "Align spot mics"); takeSheetButton.setIcon (Icon::TakeSheet, "Take sheet"); sessionButton.setIcon (Icon::Session, "Session export");
-    for (auto* t : { &overdubBox, &markersToggle }) { t->setClickingTogglesState (true); t->setColour (juce::TextButton::buttonOnColourId, theme::accent); }
+    for (auto* t : { &overdubBox, &markersToggle, &usedToggle }) { t->setClickingTogglesState (true); t->setColour (juce::TextButton::buttonOnColourId, theme::accent); }
     for (auto* c : std::initializer_list<juce::Component*> { &recordButton, &zoomInButton, &zoomOutButton, &playButton,
                                                               &editInButton, &editOutButton, &toEditButton, &toEditAtButton, &editWindowButton, &bounceButton, &importButton, &pitchButton, &repairButton, &exportProcButton, &undoFixButton, &barSearchButton, &alignButton, &takeSheetButton, &sessionButton, &lengthClock, &statusLabel, &markLabel })
         addAndMakeVisible (c);
@@ -2846,6 +2868,7 @@ TakeWindowComponent::TakeWindowComponent (AppContext& a, const juce::Uuid& wid) 
     sessionButton.setWords ("Session", "Session export: the music of every take here, through a mixer, as files for someone to audition.");
     overdubBox.setWords ("Overdub", "Overdub: pieces sent to the edit are laid over what is already there.");
     markersToggle.setWords ("Markers", "Markers: shows or hides your markers.");
+    usedToggle.setWords ("Used", "Used: green over the parts of the takes whose music is already in the edit."); usedWordsFor = -1;
     // 4.2.1 (asked for on 6 December 2026: "These 4 icons were not updated. They need the title, resizing to be the same size as the other icons and their
     // hover over descriptions shortening ... PDF, Video and LTC should also have some little icons and made into squares"): the small toggles and the
     // word keys get their names and one-sentence tooltips like the rest. What their tooltips said in full is in docs/BUTTONS.md.
@@ -2913,7 +2936,7 @@ void TakeWindowComponent::resized()
         return std::vector<FlowItem>
         {
             { &startButton, IW, IH, 2 }, { &backButton, IW, IH, 2 }, { &playButton, IW, IH, 2 }, { &fwdButton, IW, IH, 2 }, { &endTransportButton, IW, IH, 6 }, { &playheadMode, IW, IH, 2 }, { &waveColourBtn, IW, IH, 2 }, { &waveCompressBtn, IW, IH, 2 }, { &tuningBtn, IW, IH, 2 }, { &loopToggle, IW, IH, 14 },
-            { &editInButton, IW, IH, 2 }, { &editOutButton, IW, IH, 6 }, { &toEditButton, IW, IH, 2 }, { &toEditAtButton, IW, IH, 2 }, { &overdubBox, IW, IH, 6 }, { &markersToggle, IW, IH, 14 },
+            { &editInButton, IW, IH, 2 }, { &editOutButton, IW, IH, 6 }, { &toEditButton, IW, IH, 2 }, { &toEditAtButton, IW, IH, 2 }, { &overdubBox, IW, IH, 6 }, { &markersToggle, IW, IH, 2 }, { &usedToggle, IW, IH, 14 },
             { &editWindowButton, IW, IH, 2 }, { &bounceButton, IW, IH, 6 }, { &scoreButton, IW, IH, 14 },
             { &ltcButton, IW, IH, 14 }, { &armAllButton, IW, IH, 2 }, { &armNoneButton, IW, IH, 14 },
             { &importButton, IW, IH, 6 }, { &pitchButton, IW, IH, 2 }, { &repairButton, IW, IH, 6 }, { &exportProcButton, IW, IH, 2 }, { &undoFixButton, IW, IH, 14 }, { &barSearchButton, IW, IH, 14 }, { &alignButton, IW, IH, 2 }, { &takeSheetButton, IW, IH, 2 }, { &sessionButton, IW, IH, 14 }, { &tempoMapButton, IW, IH, 14 }
@@ -3339,6 +3362,29 @@ void TakeWindowComponent::timerCallback()
 { BusyLabel busyLabelHere ("a take window's head keeping up (its timer)");
     if (auto* fc = juce::Component::getCurrentlyFocusedComponent(); fc != nullptr && isParentOf (fc)) app.setTransportHandler (this, [this] { togglePlay(); });   // the Stream Deck's Play uses the window you last worked in
     if (shownNames != IconButton::showNames()) resized();        // (4.1.0: Project menu > Names on buttons was switched)
+    if (usedToggle.getToggleState() != app.usedOverlayOn()) usedToggle.setToggleState (app.usedOverlayOn(), juce::dontSendNotification);     // (switched in another take window)
+    {   // the key's tooltip: what the overlay is doing for this window
+        const auto st = app.usedParts.stateOf (windowId);
+        const int sig = ! app.usedOverlayOn() ? -2 : app.recMode() ? -3 : st.pieces * 1000003 + st.waiting * 1009 + st.searching;
+        if (sig != usedWordsFor)
+        {
+            usedWordsFor = sig;
+            juce::String tip ("Used: green over the parts of the takes whose music is already in the edit.");
+            if (sig == -2) tip << " Off.";
+            else if (sig == -3) tip << " Held while Rec is on.";
+            else if (st.pieces == 0) tip << " Nothing from this window is in its edit yet.";
+            else
+            {
+                tip << " " << st.pieces << (st.pieces == 1 ? " stretch" : " stretches") << " of these takes in the edit";
+                if (st.searching > 0) tip << "; " << st.searching << (st.searching == 1 ? " take" : " takes") << " still to compare";
+                if (st.waiting > 0) tip << "; " << st.waiting << " still to be analysed first";
+                if (st.searching == 0 && st.waiting == 0) tip << ": all compared";
+                tip << ".";
+            }
+            usedToggle.setWords ("Used", tip);
+        }
+    }
+    if (shownUsedGen != app.usedParts.gen()) { shownUsedGen = app.usedParts.gen(); if (timeline != nullptr) timeline->repaint(); }      // (4.2.9: the already-used overlay has more, or less, to show)
     if (shownMusicGen != app.musicGen) { shownMusicGen = app.musicGen; if (timeline != nullptr) timeline->repaint(); }      // (4.2.0: a take's music was found, or the finder switched)
     smartBox.update();                                           // (4.2.4: its tick and its bar)
     if (seenGoTo != app.takeGoToGen)                             // 4.2.7: "Go to this one" in the other versions' list - there, with marks 1 and 2 on it

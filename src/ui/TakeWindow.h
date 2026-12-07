@@ -118,7 +118,10 @@ private:
                alignButton { "Align spot mics" }, takeSheetButton { "Take sheet" },
                sessionButton { "Session export" };       // 4.2.0: the Complete Session Takes export
     int shownMusicGen = -1;
+    int shownUsedGen = -1;                     // (4.2.9)
     IconButton overdubBox { "Overdub" }, markersToggle { "Markers" };         // (toggles)
+    IconButton usedToggle { "Used" };                                          // (4.2.9: the "already used" overlay - one setting for every take window)
+    int usedWordsFor = -1;                                                     // (its tooltip follows what the overlay is doing)
     LoopButton loopToggle;
     PlayheadModeButton playheadMode;
     RainbowButton waveColourBtn;
