@@ -2860,7 +2860,7 @@ void TakeWindowComponent::resized()
     nameBlock.setBounds (x, getLocalBounds().getY() + 1, colW, nameBlock.idealHeight()); x += colW + 10;     // (the column starts right at the top of the window, a row above the boxes)
     takeBox.setBounds (x, y0, 84, 58);                            x += 84 + 6;
     recordButton.setBounds (x, y0, 84, 58);                       x += 84 + 6;
-    smartBox.setBounds (x, y0, tlW, kClockH - tlH - 2);           // (4.2.4: the Smart Organiser box, as wide as the take's length and just above it)
+    smartBox.setBounds (x, y0, tlW, kClockH - tlH - 1);           // (4.2.4: the Smart Organiser box, as wide as the take's length and just above it)
     lengthClock.setBounds (x, y0 + kClockH - tlH, tlW, tlH);      x += tlW + 6;
     clock.setBounds (x, y0, clockW, kClockH);                     x += clockW + 14;
     int headH = juce::jmax (nameBlock.getBottom(), y0 + kClockH + 4) - r.getY();

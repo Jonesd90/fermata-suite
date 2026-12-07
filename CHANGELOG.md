@@ -6,6 +6,15 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.2.5
+Built 7 December 2026 (the conversation for both programs). The Smart Organiser's words fit inside its bar.
+
+Asked for on 7 December 2026, from a picture of 4.2.4's box: "In an ideal world the text size will be smaller so that it fits inside the green
+bar. It looks like it hangs outside of it a little there."
+- The words are smaller (8 pixels high in a bar of 10; they were 9.5 in a bar of 9), and the box is a pixel higher (13), so the bar is too.
+- fermata:Live is unchanged (0.10.36).
+- Checked here: the take window drawn off the screen again, the box looked at enlarged. Not tried with a mouse.
+
 ## 4.2.4
 Built 7 December 2026 (the conversation for both programs), with Claude Fable. The Smart Organiser box; the music finder stands aside for playback
 and for work in the program, and is about twice as fast; a slow redraw says in the log what was slow.

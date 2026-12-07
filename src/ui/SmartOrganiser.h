@@ -71,7 +71,7 @@ public:
             g.setColour (juce::Colours::white); g.strokePath (tick, juce::PathStrokeType (1.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         }
         // the bar: how far this window's takes have been looked at
-        const auto bar = juce::Rectangle<float> (box.getRight() + 3.5f, b.getY() + 1.5f, b.getRight() - box.getRight() - 5.5f, b.getHeight() - 3.0f);
+        const auto bar = juce::Rectangle<float> (box.getRight() + 3.5f, b.getY() + 1.0f, b.getRight() - box.getRight() - 5.0f, b.getHeight() - 2.0f);
         g.setColour (theme::window.darker (0.25f)); g.fillRoundedRectangle (bar, 2.0f);
         const bool full = on && takes > 0 && takesDone >= takes;
         if (on && fraction > 0.0f)
@@ -84,7 +84,9 @@ public:
         }
         g.setColour (theme::border); g.drawRoundedRectangle (bar, 2.0f, 1.0f);
         g.setColour (on ? juce::Colours::white.withAlpha (0.95f) : theme::dimText);
-        g.setFont (juce::FontOptions (juce::jmin (9.5f, bar.getHeight() + 0.5f), juce::Font::bold));
+        // 4.2.5 ("In an ideal world the text size will be smaller so that it fits inside the green bar. It looks like it hangs outside of it a little"):
+        // the words are 2 pixels lower than the bar is high, so their tails stay inside it (they were as high as the bar and a little over)
+        g.setFont (juce::FontOptions (juce::jlimit (6.5f, 8.5f, bar.getHeight() - 2.0f), juce::Font::bold));
         g.drawFittedText ("Smart Organiser", bar.toNearestInt().reduced (2, 0), juce::Justification::centred, 1, 0.6f);
         g.setColour (theme::border); g.drawRoundedRectangle (b, 3.0f, 1.0f);
     }
