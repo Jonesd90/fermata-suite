@@ -6,6 +6,39 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.2.7
+Built 7 December 2026 (the conversation for both programs), with Claude Fable. Other versions of a marked part, in the take window.
+
+Asked for on 7 December 2026: "use the engine that already provides a 'find alternative take' in the edit window and use it in the take window
+... I might like to make a 1/2 mark selection and right click it and choose either 'highlight other takes with this section OR List other
+versions of this extract here. If the user chooses the first one it will use that blue highlighting tool ... but the box is just around the
+part of the take where the originally selected audio is also played. And in the second option, a box appears and the user can hear those parts
+in sequence or by clicking each one in the dialogue box and auditioning. When the best one is found the user's view is taken to that section".
+And: "Shall we include a 'include takes with no bars set' option, incase the user just simply doesn't have the data for all of them?"
+- **Mark part of a take with 1 and 2, then right-click the take.** Four new lines in its menu:
+  - **Highlight other takes with this section**: a blue-green box round every place in this take window where the same music is played. A
+    solid box is a sure match; a dashed box is a possible one, or one in a take with no bars set - check those by ear.
+  - **List other versions of this extract...**: the same search, the same boxes, and a window with one line for each version: the take, where
+    in it, its bars, how close the match is and the tempo against the marked part.
+  - **Include takes with no bars set** (ticked at first; remembered): such takes are searched from end to end and labelled "no bars". Unticked,
+    they are left out. The same tick is in the list window.
+  - **Clear the highlights** (or Esc). The boxes also go when a new search is made.
+- **In the list window:** click a line to hear that version, from half a second before it to half a second after, through the take window's
+  mixer. **Play all** plays them one after another. **Go to this one** (or a double-click) scrolls the take window to that version and puts
+  marks 1 and 2 round it; the boxes stay. **Stop** stops.
+- **Bars narrow the search**, as in the edit window: with bars set on the marked take, only takes whose bars hold those bars are searched,
+  and only around them. Takes with other bars are counted in the status line ("35 takes do not have those bars").
+- **Take matching is switched on for the window** if it was off. The search begins at once with the takes already analysed; the rest come in
+  as they are analysed (their lines say "analysing this take ..." until then). Nothing is analysed while Rec is on, as before.
+- The same music elsewhere in the marked take itself (a repeat) is found too; the marked part is not listed against itself.
+- Nothing shared has changed: fermata:Live stays at 0.10.37.
+
+### Checked here
+- The window files that use it compiled; the Windows-code check. The take window and the list window drawn off the screen with a search of
+  made-up takes: the boxes (solid and dashed), the lines, the status line.
+- **Not tried here:** real recordings - how good the matches are is the edit window's engine, unchanged, but this is its first use from a
+  take's own marks; anything heard (the audition, Play all); the menu, clicks and double-clicks with a mouse; Go to this one.
+
 ## 4.2.6
 Built 7 December 2026 (the conversation for both programs), with Claude Fable. The Smart Organiser's guards put right, and a window for it.
 

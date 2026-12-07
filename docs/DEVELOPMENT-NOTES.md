@@ -2620,6 +2620,24 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.2.7 - other versions of a marked part, in the take window (7 December 2026)
+
+- `src/ui/TakeVersions.h` (namespace `td::takeversions`). `Search` (window, source take, in / out seconds) is `VersionsComponent::search` again
+  with the passage cut from the source take's own fingerprint (`slice`, with `kContextSeconds` each side where there is room) instead of from an
+  edit's pieces. Per take: bars set -> left out unless they hold the marked bars, else searched in `searchSpan` round them; no bars -> end to
+  end when `includeNoBars` (user setting "versionsIncludeNoBars", default true), flagged `noBars`; `findVersions (passage, ..., kVersionCost)` +
+  `placePart`, then `findVersions (part, ..., kPossibleCost)` for the possibles not already inside a sure one. The marked part itself is left
+  out (`notOwn`: same take and overlapping by more than 0.5 s at either end). A cache per take (fingerprint pointer + hits) so a re-run only
+  does the takes whose fingerprint has arrived. `waiting` while any take is still to be analysed.
+- Kept in `AppContext::takeSearches[windowId]` (shared_ptr; one per take window; emptied when the project is replaced), `takeSearchGen` bumped
+  on every change. The take window's timeline re-runs a waiting search every 60 ticks and repaints when the generation changes; it draws a box
+  over `[start, end]` of each hit across the take's rows (dashed for `possible || noBars`). Esc and menu item 14 call `takeversions::clear`.
+- `Panel` (shown by `AppContext::showTakeVersions` -> Main's `showWindow ("takeversions:" + id, ...)`): ListBox, 20 Hz timer. Audition is
+  `app.playTakeWindow (windowId, takeStart + start - 0.5)` and a stop from the timer once `playheadSeconds()` passes the end + 0.5; Play all
+  starts the next 350 ms later. Go = `AppContext::takeGoTo { window, take, from, to }` + `takeGoToGen`; `TakeWindowComponent::timerCallback`
+  sees the new generation, sets `editTake / editIn / editOut` (tracks cleared) and `goTo()`.
+- In the off-screen check as the scene "takeversions" (marks at 1 - 3 s of the second take, the search begun, the list window opened).
+
 ## 4.2.6 - the finder's guards, the Smart Organiser window (7 December 2026)
 
 - `MusicFindService::aside()` = `engine.isRecording() || engine.isPlaying() || pause` (the first two are atomic loads, read on the finder's

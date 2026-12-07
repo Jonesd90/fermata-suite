@@ -3,6 +3,7 @@
 #include "WaveDraw.h"
 #include "TakeWindow.h"
 #include "PaintProfile.h"
+#include "TakeVersions.h"
 #include "HeldPicture.h"
 #include "FixTools.h"
 #include "ColourPicker.h"
@@ -660,6 +661,7 @@ public:
         const auto rowOfTrack = [&] (const juce::Uuid& id) { auto it = rowOf.find (id); return it != rowOf.end() ? it->second : -1; };
         const bool lanesVisible = clip.getY() < top;                                      // the banner strip and the flags are above the rows
         const juce::Font stripFont { juce::FontOptions (11.5f, juce::Font::bold) };     // (the words along the bottom of each take)
+        const auto versionSearch = takeversions::of (app, windowId);                      // (4.2.7: the other versions of a marked part, when looked for)
         for (auto& grp : w->groups)
         {
             const bool live = recordingHere && grp.id == app.engine.currentTakeId();
@@ -767,6 +769,30 @@ public:
                 g.setColour (juce::Colour (0xff19d3b5)); theme::drawBox (g, juce::Rectangle<int> (x0, y0, wpx, y1 - y0).expanded (3), 3.0f, 6.0f);
                 g.setColour (juce::Colour (0xff1e8fff)); theme::drawBox (g, juce::Rectangle<int> (x0, y0, wpx, y1 - y0).expanded (1));
             }
+
+            // 4.2.7: where the marked part is in this take (the other versions of it): the bar search's blue frame, round that part only - dashed
+            // when it is only possibly the same music (a false start, or a take with no bars searched from end to end)
+            if (versionSearch != nullptr)
+                for (auto& h : versionSearch->hits)
+                {
+                    if (h.pending || h.takeId != grp.id) continue;
+                    const int hx0 = x0 + (int) (h.start * pixelsPerSecond), hx1 = x0 + juce::jmax ((int) (h.start * pixelsPerSecond) + 6, (int) (h.end * pixelsPerSecond));
+                    const auto box = juce::Rectangle<int> (hx0, y0, hx1 - hx0, y1 - y0);
+                    if (! clip.intersects (box.expanded (6))) continue;
+                    g.setColour (juce::Colour (0xff1e8fff).withAlpha (0.13f)); g.fillRect (box);
+                    if (h.possible || h.noBars)
+                    {
+                        juce::Path edge, dashed; edge.addRoundedRectangle (box.toFloat().expanded (1.5f), 4.0f);
+                        const float dashes[] = { 7.0f, 5.0f };
+                        juce::PathStrokeType (2.5f).createDashedStroke (dashed, edge, dashes, 2);
+                        g.setColour (juce::Colour (0xff19d3b5)); g.fillPath (dashed);
+                    }
+                    else
+                    {
+                        g.setColour (juce::Colour (0xff19d3b5)); theme::drawBox (g, box.expanded (3), 3.0f, 6.0f);
+                        g.setColour (juce::Colour (0xff1e8fff)); theme::drawBox (g, box.expanded (1));
+                    }
+                }
 
             // edit marks (keys 1 and 2)
             if (w->editTake == grp.id)
@@ -1056,6 +1082,12 @@ public:
                 if (auto* t = app.project.findTrack (tid)) clipTrack = t->name;
                 pm.addSeparator();
                 pm.addItem (6, "Use as edit window visual guide track  (" + (hasClip ? clipTrack + (marksHere ? ", marks 1 - 2" : ", the whole take") : juce::String ("right-click a track's clip")) + ")", hasClip);
+                // 4.2.7: the other versions of the part between marks 1 and 2 (TakeVersions.h - the edit window's Find other versions, in the take window)
+                pm.addSeparator();
+                pm.addItem (11, "Highlight other takes with this section" + juce::String (marksHere ? "" : "  (set marks 1 / 2 in it first)"), marksHere);
+                pm.addItem (12, "List other versions of this extract...", marksHere);
+                pm.addItem (13, "Include takes with no bars set", true, takeversions::includeNoBars (app));
+                if (takeversions::of (app, windowId) != nullptr) pm.addItem (14, "Clear the highlights  [Esc]");
                 {   // 4.2.0: where the music is (the Complete Session Takes export): say so by hand when the finder has it wrong
                     juce::PopupMenu mm;
                     mm.addItem (7, "The whole take is music", true, bg->musicByHand && bg->musicState == 1 && bg->musicIn == 0 && bg->musicOut == bg->lengthSamples);
@@ -1078,6 +1110,17 @@ public:
                     else if (r >= 3 && r <= 5) markRoomTone (gid, r);
                     else if (r >= 7 && r <= 9) { app.setTakeMusic (windowId, gid, r == 7 ? 1 : r == 8 ? 2 : 0); repaint(); }                   // 4.2.0
                     else if (r == 10) { if (auto* tw = def()) app.setFindMusic (windowId, ! tw->findMusic); repaint(); }
+                    else if (r == 11 || r == 12)                                                  // 4.2.7
+                    {
+                        if (auto s = takeversions::begin (app, windowId))
+                        {
+                            if (r == 12) { if (app.showTakeVersions) app.showTakeVersions (windowId); }
+                            else app.setNotice (s->status + (s->hits.empty() ? "" : "  Blue boxes: where it is in the other takes (dashed: possible). Esc clears them."));
+                        }
+                        repaint();
+                    }
+                    else if (r == 13) { takeversions::setIncludeNoBars (app, ! takeversions::includeNoBars (app)); if (auto s = takeversions::of (app, windowId)) { s->again(); ++app.takeSearchGen; } repaint(); }
+                    else if (r == 14) { takeversions::clear (app, windowId); repaint(); }
                     else if (r == 6)
                     {
                         juce::Uuid eid;
@@ -2328,8 +2371,16 @@ private:
         if (moved || app.engine.isRecording()) repaint (viewport.getViewPositionX(), rulerH + laneH, kNameW, juce::jmax (1, (int) shown.size()) * rowH);
     }
 
+    int shownSearchGen = 0, searchTicks = 0;      // (4.2.7)
     void timerCallback() override
     {
+        // 4.2.7: the search for other versions is run again every 2 s while takes are still being analysed; its boxes are drawn again when it changes
+        if (++searchTicks >= 60)
+        {
+            searchTicks = 0;
+            if (auto s = takeversions::of (app, windowId); s != nullptr && s->waiting && ! app.engine.isRecording()) { s->run(); ++app.takeSearchGen; }
+        }
+        if (shownSearchGen != app.takeSearchGen) { shownSearchGen = app.takeSearchGen; repaint(); }
         // 3.52.0: held behind a process window that is playing (HeldPicture.h): nothing here asks for a redraw until the play is over. Never
         // while this window records - a recording is always drawn.
         held.notePlaying (app.isPlaying());
@@ -3157,6 +3208,11 @@ void TakeWindowComponent::nudgeCursor (double seconds)
 
 bool TakeWindowComponent::keyPressed (const juce::KeyPress& k)
 {
+    if (k == juce::KeyPress::escapeKey && takeversions::of (app, windowId) != nullptr)      // 4.2.7: Esc clears the other versions' blue boxes
+    {
+        takeversions::clear (app, windowId);
+        return true;
+    }
     {   // Ctrl + A: select every take (then Ctrl + Shift + drag moves all their clips on a track onto another track)
         const auto km = k.getModifiers();
         if ((km.isCtrlDown() || km.isCommandDown()) && ! km.isAltDown() && ! km.isShiftDown() && (k.getKeyCode() == 'A' || k.getKeyCode() == 'a')) { timeline->selectAllTakes(); return true; }
@@ -3243,6 +3299,18 @@ void TakeWindowComponent::timerCallback()
     if (shownNames != IconButton::showNames()) resized();        // (4.1.0: Project menu > Names on buttons was switched)
     if (shownMusicGen != app.musicGen) { shownMusicGen = app.musicGen; if (timeline != nullptr) timeline->repaint(); }      // (4.2.0: a take's music was found, or the finder switched)
     smartBox.update();                                           // (4.2.4: its tick and its bar)
+    if (seenGoTo != app.takeGoToGen)                             // 4.2.7: "Go to this one" in the other versions' list - there, with marks 1 and 2 on it
+    {
+        seenGoTo = app.takeGoToGen;
+        if (app.takeGoTo.windowId == windowId)
+            if (auto* w = def())
+                if (auto* g = w->findGroup (app.takeGoTo.takeId); g != nullptr && ! app.engine.isRecording())
+                {
+                    w->editTake = g->id; w->editTracks.clear();
+                    w->editIn = juce::jlimit (0.0, g->lengthSeconds(), app.takeGoTo.from); w->editOut = juce::jlimit (w->editIn, g->lengthSeconds(), app.takeGoTo.to);
+                    goTo (g->startSeconds + w->editIn);
+                }
+    }
     const bool rec = app.engine.isRecording();
     if (auto* tw = dynamic_cast<juce::TopLevelWindow*> (getTopLevelComponent())) if (tw->isActiveWindow() && ! app.engine.isRecording()) app.recordTarget = windowId;
     if (const bool lit = app.tempoClickRunning (windowId); lit != tempoMapLit) { tempoMapLit = lit; tempoMapButton.setToggleState (lit, juce::dontSendNotification); }      // (4.0.0: lit while its click plays)

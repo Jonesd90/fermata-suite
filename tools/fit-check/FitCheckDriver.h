@@ -18,6 +18,7 @@
 #include "../../src/ui/GridEditor.h"                                       // 3.86.0 (designer-tracks: several rows selected)
 #include "../../src/reharmoniser/ReHarmoniserEditor.h"                     // 3.87.0 (reharmoniser-voices: its check steps)
 #include <set>
+#include "../../src/ui/TakeVersions.h"
 
 namespace td::fitcheck
 {
@@ -68,6 +69,15 @@ public:
         add ("takedisplay", [this] { if (app.showTakeDisplay) app.showTakeDisplay(); });
         add ("pitchpipe", [this] { if (app.showPitchPipe) app.showPitchPipe(); });
         add ("click", [this] { if (app.showClick) app.showClick(); });
+        add ("takeversions", [this]                                   // (4.2.7: the other versions of a marked part: 2 s of the second take)
+        {
+            if (app.project.takeWindows.empty() || app.project.takeWindows.front()->groups.size() < 2) return;
+            auto& w = *app.project.takeWindows.front();
+            w.editTake = w.groups[1].id; w.editIn = 1.0; w.editOut = 3.0; w.editTracks.clear();
+            if (app.showTakeWindow) app.showTakeWindow (w.id);
+            td::takeversions::begin (app, w.id);
+            if (app.showTakeVersions) app.showTakeVersions (w.id);
+        });
         add ("smartorganiser", [this] { if (! app.project.takeWindows.empty()) app.setFindMusic (app.project.takeWindows.front()->id, true); if (app.showSmartOrganiser) app.showSmartOrganiser(); });      // (4.2.6)
         add ("surface", [this] { if (app.showSurfacePanel) app.showSurfacePanel(); });
         add ("hotkeys", [this] { if (app.showHotKeys) app.showHotKeys(); });

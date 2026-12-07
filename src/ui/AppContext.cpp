@@ -1457,6 +1457,7 @@ void AppContext::afterProjectReplaced()
     ++saveGeneration;                                  // (what a save handed over before this did is not this project's)
     takeMatch.projectReplaced();                       // (the takes' fingerprints were the old project's; the new one's are found by its sweep)
     musicFind.projectReplaced();                       // (4.2.0)
+    takeSearches.clear(); ++takeSearchGen;             // (4.2.7: the old project's searches for other versions)
     waveColors.clear();                                // (3.18.2: and so were the waveform colours - they were kept for the whole run)
     tuningStore.setFolder (project.projectFile == juce::File() ? juce::File() : project.projectFolder().getChildFile ("Analysis"));     // 3.63.0
     {

@@ -178,6 +178,12 @@ picture buttons with their names too; their entries are at the end of each windo
 - Right-click (4.2.6): the Smart Organiser window - every take window of the project with its tick, a bar of how much of it is done, and Processed / Processing / Waiting / Paused / Held / Off.
 - In full (new in 4.2.4): Click to switch the music finder on or off for this take window. On, fermata looks at each take in the background and greys the part of it before the music starts and after it ends (drag an edge to put it right). The bar shows how much of the window's takes has been looked at: it goes back a little when a take is recorded and fills again; green when every take is done; dimmer while the finder stands aside - it does nothing while Rec is on, and it stops at once while anything plays or records and carries on 5 s after. Off, the finder leaves this window's takes alone; what it has found stays.
 
+### Right-click a take with marks 1 and 2 in it (new in 4.2.7)
+- **Highlight other takes with this section**: a blue-green box round every place in this take window where the marked music is also played (dashed = possible, or a take with no bars: check by ear).
+- **List other versions of this extract...**: the same, with a window listing them - click a line to hear it, Play all, Go to this one (or double-click) to scroll there and put marks 1 and 2 round it.
+- **Include takes with no bars set**: ticked, takes without bars are searched from end to end; unticked, they are left out.
+- **Clear the highlights  [Esc]**
+
 ## Edit window
 
 ### Play / Stop [Space]

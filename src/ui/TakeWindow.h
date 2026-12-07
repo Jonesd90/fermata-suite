@@ -94,6 +94,7 @@ private:
     NextTakeBox takeBox;
     TimeReadout clock;                                        // the big time readout in the top bar
     TimeReadout lengthClock;                                  // the take's length (setLengthStyle: quieter, beside it)
+    int seenGoTo = app.takeGoToGen;                           // 4.2.7: the last "Go to this one" request seen (AppContext::takeGoTo)
     SmartOrganiserBox smartBox { app, windowId };             // 4.2.4: the music finder's tick and its bar, in the space above the take's length
     static constexpr int kClockH = 58;                        // as tall as the Next Take box
     juce::Label sendCaption;

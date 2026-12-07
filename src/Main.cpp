@@ -3,6 +3,7 @@
 #include "ui/MainWindow.h"
 #include "ui/DesignWindow.h"
 #include "ui/TakeWindow.h"
+#include "ui/TakeVersions.h"
 #include "ui/MixerWindow.h"
 #include "ui/ScopeWindow.h"
 #include "ui/OrganiserWindow.h"
@@ -338,6 +339,11 @@ public:
         ctx->showSurfacePanel = [this] { showWindow ("surface", "Mixer controller", [this] { return new SurfacePanel (*ctx); }); };
         ctx->showPitchPipe = [this] { showWindow ("pitchpipe", "Pitch pipe", [this] { return new PitchPipeComponent (*ctx); }); };
         ctx->showClick = [this] { showWindow ("click", "Click", [this] { return new ClickComponent (*ctx); }); };
+        ctx->showTakeVersions = [this] (const juce::Uuid& id)                                    // 4.2.7: the other versions of a marked part of a take
+        {
+            juce::String name; if (auto* w = ctx->project.findTakeWindow (id)) name = w->name.trim();
+            showWindow ("takeversions:" + id.toString(), "Other versions" + (name.isNotEmpty() ? " - " + name : juce::String()), [this, id] { return new takeversions::Panel (*ctx, id); });
+        };
         ctx->showSmartOrganiser = [this] { showWindow ("smartorganiser", "Smart Organiser", [this] { return new SmartOrganiserPanel (*ctx); }); };      // (4.2.6)
         ctx->showHotKeys = [this] { showWindow ("hotkeys", "HotKeys", [] { return new HotKeysComponent(); }); };
         ctx->showRecordMonitor = [this] { showRecordMonitor(); };

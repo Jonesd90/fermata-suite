@@ -18,6 +18,7 @@
 #include "OnceSavedBin.h"
 
 namespace td::keymap { struct Key; }          // (3.69.0: KeyMap.h)
+namespace td::takeversions { class Search; }  // (4.2.7: TakeVersions.h)
 
 namespace td
 {
@@ -131,6 +132,11 @@ struct AppContext : private juce::Timer, private juce::ChangeListener
     void setTakeMusic (const juce::Uuid& takeWindowId, const juce::Uuid& takeId, int what);
     /** Opens the Exports window on its Full Session Export page, for this take window. Set by the application. */
     std::function<void (const juce::Uuid& takeWindowId)> showSessionExport;
+    // 4.2.7: the other versions of a marked part, in a take window (TakeVersions.h): the search of each take window that has one, a request to a
+    // take window to go to a place in a take (with marks 1 and 2 put on it), and the list window
+    std::map<juce::Uuid, std::shared_ptr<takeversions::Search>> takeSearches; int takeSearchGen = 0;
+    struct TakeGoTo { juce::Uuid windowId, takeId; double from = 0.0, to = 0.0; } takeGoTo; int takeGoToGen = 0;
+    std::function<void (const juce::Uuid& takeWindowId)> showTakeVersions;
     std::function<void()> showSmartOrganiser;           // 4.2.6: the Smart Organiser window (right-click a take window's Smart Organiser box)
     juce::Uuid sessionExportWindow = juce::Uuid::null();   // the take window the Full Session Export page was last asked for (null: none asked)
     bool sessionExportWanted = false;                      // the Exports window is to show that page (it looks at this on its timer)
