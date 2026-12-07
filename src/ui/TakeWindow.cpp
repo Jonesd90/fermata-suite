@@ -469,11 +469,26 @@ public:
             if (paintprof::enabled()) paintprof::paintDone ("take window (held picture)", juce::Time::getMillisecondCounterHiRes() - tPaint0, g.getClipBounds().getWidth(), g.getClipBounds().getHeight());
             return;
         }
+        wavesDrawn = thumbsMade = thumbsRead = 0;
         paintNow (g);
-        if (paintprof::enabled()) paintprof::paintDone ("take window", juce::Time::getMillisecondCounterHiRes() - tPaint0, g.getClipBounds().getWidth(), g.getClipBounds().getHeight());
+        // 4.2.4: a slow redraw says in the log what it was drawing (PaintProfile.h)
+        paintprof::paintDone ("take window", juce::Time::getMillisecondCounterHiRes() - tPaint0, g.getClipBounds().getWidth(), g.getClipBounds().getHeight(), [this]
+        {
+            juce::String n;
+            const auto* w = def();
+            const int rows = (int) shownTracks().size(), takes = w != nullptr ? (int) w->groups.size() : 0;
+            n << wavesDrawn << " waveforms drawn (" << thumbsMade << " fetched for the first time, " << thumbsRead << " of them read from the audio); "
+              << rows << " tracks shown, rows " << rowH << " high, " << takes << " takes, " << juce::String (pixelsPerSecond, 2) << " pixels a second, window "
+              << viewport.getWidth() << " x " << viewport.getHeight()
+              << (app.waveColour ? ", WaveColour on" : "") << (app.waveCompress[AppContext::waveTake] > 0 ? ", compressed waveforms on" : "")
+              << (app.isPlaying() ? ", playing" : "") << (app.engine.isRecording() ? ", recording" : "");
+            if (auto* peer = getPeer()) { const auto e = peer->getAvailableRenderingEngines(); const int i = peer->getCurrentRenderingEngine(); if (juce::isPositiveAndBelow (i, e.size())) n << ", drawn by " << e[i]; }
+            return n;
+        });
         held.keep (g, visible, [this] (juce::Graphics& ig) { paintNow (ig); });       // (only while a process window is in use)
     }
     HeldPicture held;
+    int wavesDrawn = 0, thumbsMade = 0, thumbsRead = 0;      // (4.2.4: counted for one redraw, for the log's line about a slow one)
     void paintNow (juce::Graphics& g)
     {
         headerPass = false;
@@ -597,6 +612,7 @@ public:
         const int top = rulerH + laneH;
         const int rowsBottom = top + juce::jmax (1, (int) tracks.size()) * rowH;
 
+        paintprof::Scope profGrid ("take window", "row backgrounds");       // (4.2.4: every part of the drawing is timed - PaintProfile.h)
         for (size_t i = 0; i < tracks.size(); ++i)
         {
             g.setColour ((i & 1) ? theme::waveAlt : theme::wave);
@@ -609,7 +625,7 @@ public:
             g.fillRect (0, y, getWidth(), rowH);
         }
 
-        paintprof::Scope profGrid ("take window", "grid");
+        profGrid.next ("grid");
         g.setColour (theme::ruler); g.fillRect (0, 0, getWidth(), rulerH);
         if (markH > 0) { g.setColour (juce::Colours::black.withAlpha (0.22f)); g.fillRect (0, 0, getWidth(), markH); }   // the marker strip (3.72.0: unless folded away)
         // the labelled lines, and fainter unlabelled ones between them: 5 s -> every 1 s, 1 s -> every 0.5 s, then 0.25 s (two zoom steps), then 0.1 s however far in.
@@ -704,12 +720,13 @@ public:
                 else if (finishing) drawLiveWave (g, r.reduced (1), tf.trackId, grp.id);
                 else
                 {
-                    paintprof::Scope profWave ("take window", "waveforms");
+                    paintprof::Scope profWave ("take window", "waveform lookup");       // (the saved outline and colours: the disc, the first time a file is shown)
                     setWaveColour (g, chan::waveColour (tc));
                     juce::Graphics::ScopedSaveState ss (g); g.reduceClipRegion (r.reduced (1));
                     auto* th = thumbnailFor (tf.file);
                     const double total = th != nullptr ? th->getTotalLength() : 0.0;
                     const auto wcd = app.waveColourOf (tf.file);
+                    profWave.next ("waveforms"); ++wavesDrawn;
                     if (total > 0.0 && ! directWave.draw (g, r.reduced (1), tf.file, 0.0, total, app.waveZoom, wcd.get(), grp.sampleRate, app.waveShape (AppContext::waveTake)))
                         drawThumbnailEnvelope (g, r.reduced (1), *th, 0.0, total, app.waveZoom, wcd.get(), app.waveShape (AppContext::waveTake));
                 }
@@ -724,7 +741,8 @@ public:
                         }
                 g.setColour (live ? theme::text.withAlpha (0.7f) : tc.withAlpha (picked ? 1.0f : 0.85f));
                 theme::drawBox (g, r, picked ? 2.0f : 1.0f);
-                clipname::draw (g, r.reduced (1).withTrimmedBottom (hasStrip ? 16 : 0), tf.file, viewport.getViewPositionX() + kNameW);   // 3.62.0: the file this track of the take plays (clear of the words along the bottom)
+                { paintprof::Scope profName ("take window", "file names");
+                  clipname::draw (g, r.reduced (1).withTrimmedBottom (hasStrip ? 16 : 0), tf.file, viewport.getViewPositionX() + kNameW); }  // 3.62.0: the file this track of the take plays (clear of the words along the bottom)
                 // "DUD   LOST 0.3 s   Bar 17 - 39" along the bottom of the take (takeStripWords). 3.18.4: on a take of any width, as much of it as fits
                 // (layoutTakeStrip): it used to vanish on a take 50 px wide or less
                 if (hasStrip && r.getHeight() >= 22 && clip.intersects (r.withTop (r.getBottom() - 16)))
@@ -2224,8 +2242,9 @@ private:
         {
             auto t = std::make_unique<WaveThumb> (formatManager, thumbPool);
             t->addChangeListener (this);
+            ++thumbsMade;
             if (wavestore::loadThumbnail (*t, wavesFolder(), f)) saver.markDone (key);      // saved in the Waveforms folder: no need to read the audio again
-            else { t->load (f); saver.markPending (key); }
+            else { t->load (f); saver.markPending (key); ++thumbsRead; }
             it = thumbs.emplace (key, std::move (t)).first;
         }
         return it->second.get();
@@ -2674,6 +2693,7 @@ TakeWindowComponent::TakeWindowComponent (AppContext& a, const juce::Uuid& wid) 
         b->setWantsKeyboardFocus (false);       // keep the keyboard shortcuts working after a button click
     // the take's length: a quieter box of the same kind as the time readout (fixed digit cells, 30 times a second, so it counts as smoothly);
     // grey with softer digits, always h:m:s.ms, dashes when nothing is recording here
+    addAndMakeVisible (smartBox);
     lengthClock.setLengthStyle ("TAKE LENGTH");
     lengthClock.follow ([this] { return hereRecording() ? app.engine.recordedSeconds() : 0.0; },
                         [this] { return hereRecording() ? TimeReadout::State::recording : TimeReadout::State::stopped; });
@@ -2840,6 +2860,7 @@ void TakeWindowComponent::resized()
     nameBlock.setBounds (x, getLocalBounds().getY() + 1, colW, nameBlock.idealHeight()); x += colW + 10;     // (the column starts right at the top of the window, a row above the boxes)
     takeBox.setBounds (x, y0, 84, 58);                            x += 84 + 6;
     recordButton.setBounds (x, y0, 84, 58);                       x += 84 + 6;
+    smartBox.setBounds (x, y0, tlW, kClockH - tlH - 2);           // (4.2.4: the Smart Organiser box, as wide as the take's length and just above it)
     lengthClock.setBounds (x, y0 + kClockH - tlH, tlW, tlH);      x += tlW + 6;
     clock.setBounds (x, y0, clockW, kClockH);                     x += clockW + 14;
     int headH = juce::jmax (nameBlock.getBottom(), y0 + kClockH + 4) - r.getY();
@@ -3221,6 +3242,7 @@ void TakeWindowComponent::timerCallback()
     if (auto* fc = juce::Component::getCurrentlyFocusedComponent(); fc != nullptr && isParentOf (fc)) app.setTransportHandler (this, [this] { togglePlay(); });   // the Stream Deck's Play uses the window you last worked in
     if (shownNames != IconButton::showNames()) resized();        // (4.1.0: Project menu > Names on buttons was switched)
     if (shownMusicGen != app.musicGen) { shownMusicGen = app.musicGen; if (timeline != nullptr) timeline->repaint(); }      // (4.2.0: a take's music was found, or the finder switched)
+    smartBox.update();                                           // (4.2.4: its tick and its bar)
     const bool rec = app.engine.isRecording();
     if (auto* tw = dynamic_cast<juce::TopLevelWindow*> (getTopLevelComponent())) if (tw->isActiveWindow() && ! app.engine.isRecording()) app.recordTarget = windowId;
     if (const bool lit = app.tempoClickRunning (windowId); lit != tempoMapLit) { tempoMapLit = lit; tempoMapButton.setToggleState (lit, juce::dontSendNotification); }      // (4.0.0: lit while its click plays)

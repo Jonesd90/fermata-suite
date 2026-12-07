@@ -42,6 +42,64 @@ constexpr double kRate = 16000.0;
 constexpr int kN = 1024, kHop = 512, kBins = 384, kLoBin = 7, kHiBandFrom = 128;      // lines 7 .. 383: 109 Hz .. 6 kHz; the breath band from 2 kHz
 constexpr double kFps = kRate / (double) kHop;
 
+/** 4.2.4: a track brought down to 16 kHz when its rate is a whole multiple of that (32, 48, 96, 192 kHz: every rate fermata records at but the
+    44.1 kHz family, which keeps the general resampler). Asked about on 7 December 2026 ("I'm not sure if fermata is processing ..."): a take of
+    32 tracks at 96 kHz took the finder up to a minute and a half, and more than half of that was the general resampler bringing each track down.
+    One filter does it here - flat to 6 kHz (all the finder looks at), 60 dB down from 10 kHz (what lies above 10 kHz would fold under 6 kHz;
+    8 to 10 kHz folds onto 6 to 8 kHz, which nothing looks at) - as a plain sum over neighbouring samples, which a processor does many at a time.
+    The sound comes out in time with what went in (the filter's delay is taken off). */
+class Decimator
+{
+public:
+    /** The whole number of samples that become one (2 .. 16), or 0 when the rate is not a whole multiple of 16 kHz. */
+    static int ratioFor (double rate)
+    {
+        const double m = rate / kRate; const int M = (int) std::lround (m);
+        return M >= 2 && M <= 16 && std::abs (m - (double) M) < 1.0e-6 ? M : 0;
+    }
+    explicit Decimator (int ratio) : m ((size_t) juce::jlimit (2, 16, ratio))
+    {
+        const double pi = 3.14159265358979323846, fs = kRate * (double) m, atten = 60.0;
+        const double width = 4000.0 / fs;                                              // 6 kHz to 10 kHz, as a part of the rate
+        int n = (int) std::ceil ((atten - 7.95) / (2.285 * 2.0 * pi * width)) + 1;
+        n |= 1;                                                                        // (odd: a whole number of samples of delay)
+        const double beta = 0.1102 * (atten - 8.7), fc = 8000.0 / fs, centre = 0.5 * (double) (n - 1);
+        auto bessel0 = [] (double x) { double sum = 1.0, term = 1.0; for (int k = 1; k < 40; ++k) { term *= (x / (2.0 * k)) * (x / (2.0 * k)); sum += term; if (term < 1.0e-12 * sum) break; } return sum; };
+        h.resize ((size_t) n); double total = 0.0;
+        for (int i = 0; i < n; ++i)
+        {
+            const double t = (double) i - centre, r = t / centre;
+            const double sinc = std::abs (t) < 1.0e-9 ? 2.0 * fc : std::sin (2.0 * pi * fc * t) / (pi * t);
+            const double w = bessel0 (beta * std::sqrt (juce::jmax (0.0, 1.0 - r * r))) / bessel0 (beta);
+            h[(size_t) i] = (float) (sinc * w); total += sinc * w;
+        }
+        for (auto& v : h) v = (float) ((double) v / total);
+        buf.assign ((size_t) (n - 1) / 2, 0.0f);                                       // (the delay taken off: the first sample out is the first one in)
+    }
+    int taps() const noexcept { return (int) h.size(); }
+    void process (const float* x, size_t n, std::vector<float>& out)
+    {
+        buf.insert (buf.end(), x, x + n);
+        const size_t N = h.size(); size_t at = 0;
+        const float* c = h.data();
+        while (buf.size() - at >= N)
+        {
+            const float* p = buf.data() + at;
+            float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f; size_t k = 0;            // (four sums side by side: no sum waits for the one before it)
+            for (; k + 4 <= N; k += 4) { s0 += c[k] * p[k]; s1 += c[k + 1] * p[k + 1]; s2 += c[k + 2] * p[k + 2]; s3 += c[k + 3] * p[k + 3]; }
+            for (; k < N; ++k) s0 += c[k] * p[k];
+            out.push_back ((s0 + s1) + (s2 + s3));
+            at += m;
+        }
+        buf.erase (buf.begin(), buf.begin() + (std::ptrdiff_t) at);
+    }
+    /** The end of the sound: what is still inside comes out. */
+    void finish (std::vector<float>& out) { const std::vector<float> zeros ((h.size() - 1) / 2, 0.0f); process (zeros.data(), zeros.size(), out); }
+private:
+    size_t m;
+    std::vector<float> h, buf;
+};
+
 /** What one track shows in each look. */
 struct Looks
 {
@@ -267,9 +325,12 @@ struct TakeResult
 };
 
 /** Looks at a take's files (each a track: its channels are added together), one after another, and decides for the take. 'takeLength' and
-    'takeRate': the take's own (the result is in its samples, never outside it). Stops early, with ok = false, when 'cancel' is set. */
+    'takeRate': the take's own (the result is in its samples, never outside it). Stops early, with ok = false, when 'cancel' is set.
+    4.2.4: while 'pause' is set it reads nothing and works at nothing - it waits where it is (about 0.7 s of one track at the most is finished
+    first) and carries on from there when 'pause' is cleared, so what it has done is not thrown away. */
 inline TakeResult analyseFiles (juce::AudioFormatManager& fm, const std::vector<juce::File>& files, juce::int64 takeLength, double takeRate,
-                                const std::atomic<bool>* cancel = nullptr, const std::function<void (float)>& progress = nullptr, int maxFiles = 32)
+                                const std::atomic<bool>* cancel = nullptr, const std::function<void (float)>& progress = nullptr, int maxFiles = 32,
+                                const std::atomic<bool>* pause = nullptr)
 {
     TakeResult res;
     Looks all;
@@ -282,21 +343,28 @@ inline TakeResult analyseFiles (juce::AudioFormatManager& fm, const std::vector<
         std::unique_ptr<juce::AudioFormatReader> r (fm.createReaderFor (files[(size_t) i]));
         if (r == nullptr || r->lengthInSamples <= 0 || r->sampleRate <= 0.0 || r->numChannels == 0) continue;
         Analyser an;
-        SincResampler rs (r->sampleRate, kRate, 8);
+        const int whole = Decimator::ratioFor (r->sampleRate);                       // (4.2.4: 32 / 48 / 96 / 192 kHz - the quick way down)
+        std::unique_ptr<Decimator> dec; std::unique_ptr<SincResampler> rs;
+        if (whole > 0) dec = std::make_unique<Decimator> (whole); else rs = std::make_unique<SincResampler> (r->sampleRate, kRate, 8);
         const float gain = 1.0f / (float) r->numChannels;
         const juce::int64 length = r->lengthInSamples;
         for (juce::int64 pos = 0; pos < length; pos += block)
         {
+            while (pause != nullptr && pause->load() && ! (cancel != nullptr && cancel->load())) juce::Thread::sleep (40);
             if (cancel != nullptr && cancel->load()) return {};
             const int n = (int) juce::jmin ((juce::int64) block, length - pos);
             tmp.setSize ((int) r->numChannels, n, false, false, true);
             if (! r->read (&tmp, 0, n, pos, true, true)) tmp.clear();
             std::fill (mono.begin(), mono.begin() + n, 0.0f);
             for (int ch = 0; ch < (int) r->numChannels; ++ch) { const float* s = tmp.getReadPointer (ch); for (int k = 0; k < n; ++k) mono[(size_t) k] += s[k] * gain; }
-            down.clear(); rs.process (mono.data(), (size_t) n, down); an.push (down.data(), down.size());
+            down.clear();
+            if (dec != nullptr) dec->process (mono.data(), (size_t) n, down); else rs->process (mono.data(), (size_t) n, down);
+            an.push (down.data(), down.size());
             if (progress) progress (((float) i + (float) ((double) (pos + n) / (double) length)) / (float) count);
         }
-        down.clear(); rs.finish (down); an.push (down.data(), down.size());
+        down.clear();
+        if (dec != nullptr) dec->finish (down); else rs->finish (down);
+        an.push (down.data(), down.size());
         merge (all, an.finish());
         ++res.tracks;
     }

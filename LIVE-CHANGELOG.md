@@ -8,6 +8,12 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.36
+Built 7 December 2026 (the conversation for both programs), with fermata 4.2.4. Nothing of fermata:Live's own changed.
+- **Shared:** `src/core/MusicFind.h` - fermata's music finder brings 48 / 96 / 192 kHz tracks down to 16 kHz with a filter of its own (Decimator),
+  and `analyseFiles` can be made to wait (pause). fermata:Live does not use the finder.
+- To test: fermata:Live opens, records and plays as before.
+
 ## 0.10.35
 Built 7 December 2026 (the conversation for both programs), with fermata 4.2.3. Nothing of fermata:Live's own changed.
 - **Shared:** `src/core/Project.cpp` - a project whose files are found in its own folder but not where they were saved (it was moved or copied)

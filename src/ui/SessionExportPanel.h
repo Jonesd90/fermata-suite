@@ -180,7 +180,27 @@ private:
     }
     /** Choosing a window here, or coming to this page, is asking for its takes to be looked at. (Not done when the lists are only filled again:
         the tick box can switch the finder off, and it stays off.) */
-    void lookAtChosen() { if (auto* w = window(); w != nullptr && ! w->findMusic) app.setFindMusic (w->id, true); refresh(); }
+    void lookAtChosen()
+    {
+        auto* w = window();
+        if (w != nullptr) app.musicFind.setFirst (w->id);              // (4.2.4: this window's takes before any other's)
+        if (w != nullptr && ! w->findMusic) app.setFindMusic (w->id, true);
+        refresh();
+    }
+    /** 4.2.4 (asked on 7 December 2026: "it just says 'not looked at yet'. Why?"): what the finder is doing about this window's takes, said plainly. */
+    juce::String finderLine (const TakeWindowDef& w, const MusicFindService::Progress& pr, int waiting) const
+    {
+        const auto many = juce::String (waiting) + (waiting == 1 ? " take" : " takes");
+        const int why = app.musicFind.waitingFor();
+        if (why == 1) return "Waiting to look at " + many + ": not while recording, or while Rec is on.";
+        const auto here = pr.working ? " (the one in hand is " + juce::String (juce::roundToInt (pr.nowProgress * 100.0f)) + "% done)" : juce::String();
+        if (why == 2) return "Waiting to look at " + many + here + ": fermata is playing - it carries on 3 s after playback stops.";
+        if (why == 3) return "Waiting to look at " + many + here + ": you are working in fermata - it carries on after 3 s of quiet.";
+        if (pr.working) return "Looking for the music: " + many + " to go (this one " + juce::String (juce::roundToInt (pr.nowProgress * 100.0f)) + "%) ...";
+        const int ahead = app.musicFind.othersAhead (w.id);
+        if (ahead > 0) return "Looking for the music: " + many + " to go, after " + juce::String (ahead) + (ahead == 1 ? " take" : " takes") + " of other take windows ...";
+        return "Looking for the music: " + many + " to go ...";
+    }
     juce::String windowNames() const { juce::String s; for (auto& w : app.project.takeWindows) s << w->id.toString() << w->name << (int) w->groups.size() << "|"; for (auto& m : app.project.mixers) s << m->id.toString() << m->name; return s; }
     void windowChosen()
     {
@@ -247,8 +267,7 @@ private:
             s << ".";
             if (waiting > 0)
                 s << "\n" << (! w->findMusic ? juce::String ("The music finder is off for this window: tick the box above to look at the other ") + juce::String (waiting) + "."
-                              : app.engine.isRecording() || app.recMode() ? "Waiting to look at " + juce::String (waiting) + " more (not while recording, or while Rec is on)."
-                              : "Looking for the music: " + juce::String (waiting) + " to go" + (pr.working ? " (this one " + juce::String (juce::roundToInt (pr.nowProgress * 100.0f)) + "%)" : juce::String()) + " ...");
+                              : finderLine (*w, pr, waiting));
         }
         if (summary.getText() != s) summary.setText (s, juce::dontSendNotification);
         juce::String lines;

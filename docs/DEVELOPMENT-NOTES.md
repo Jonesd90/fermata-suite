@@ -2620,6 +2620,29 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.2.4 - the Smart Organiser box, the finder out of the way, slow redraws in the log (7 December 2026)
+
+- `SmartOrganiserBox` (src/ui/SmartOrganiser.h): a Component (never the keyboard) at `(x, y0, tlW, kClockH - tlH - 2)` in the take window's head,
+  12 pixels high. Click -> `AppContext::setFindMusic`. `update()` from the take window's timer reads `MusicFindService::progress (w).fraction()`
+  and `waitingFor()`, and repaints only when the bar moves a pixel or the state changes.
+- `MusicFindService`: a 250 ms timer sets `pause` (atomic) from `engine.isPlaying()` (and 3 s after) and from a global mouse listener's last
+  click / drag / wheel (3 s after); the sweep is every 8th tick. `analyseFiles` takes `pause` and sleeps 40 ms at a time between its 65536-sample
+  blocks while it is set (cancel still ends it), so the reader stays open and nothing is redone. `held()` (recording, Rec mode) still cancels.
+  `setFirst (windowId)`: `run()` takes the first queued job of that window before the front of the queue. `othersAhead`, `waitingFor`
+  (0 none, 1 rec, 2 playing, 3 the person) feed the export page's `finderLine` and the box's tooltip. The sweep drops the queued jobs of windows
+  whose `findMusic` is off and cancels the one in hand; `setFindMusic` sweeps at once either way.
+- `musicfind::Decimator` (MusicFind.h): a Kaiser-windowed sinc, cutoff 8 kHz, 60 dB, transition 6 - 10 kHz, so 14.5 taps for each sample that
+  becomes one (87 at 96 kHz); the delay is taken off by starting with (taps - 1) / 2 zeros. The sum is four sums side by side (no -ffast-math
+  needed for the processor to run them together). Used when `rate / 16000` is a whole number 2 .. 16; else SincResampler as before.
+  Measured (this box, -O2): 3 minutes of one 96 kHz track: read 60 ms, resampler 600 ms, analysis 430 ms before; 456 ms in all after.
+- `paintprof` (src/ui/PaintProfile.h): always on. Parts are found by their literal's pointer (then strcmp) in a small vector - no String, no map.
+  `paintDone (window, ms, w, h, note)` writes "Slow drawing: ..." (or "Slow update: ..." for the "... change" handlers) at 100 ms or more, at
+  most one a second a window; `note()` is called only then. FERMATA_PAINT_PROFILE=1 still gives the per-paint lines and the 30-paint averages.
+  The take window's parts: row backgrounds, grid, takes (which has the next three inside it), waveform lookup, waveforms, file names, flags and
+  names. Read from the user's log of 7 December (4.2.2): the stalls were all "drawing a take window", 150 - 580 ms, the main thread at work for
+  40 - 100 % of each; fermata's windows are drawn by Direct2D there, and what is asked of it in paint() may be worked off after paint() returns -
+  if the lines show short paints while the stall watch still shows long stalls, that is where the time is.
+
 ## 4.2.3 - a moved project's files written with their new places; the take chart's box (7 December 2026)
 
 - `getFilePath` (Project.cpp) counts a file found by its path inside the project folder when that is not the saved place (the same counter as

@@ -4,6 +4,7 @@
 #include "RecordMonitor.h"
 #include "BarCoverage.h"
 #include "TakeChart.h"
+#include "SmartOrganiser.h"
 #include "TakeMatchPanel.h"
 #include "Uikit.h"
 #include "TimeReadout.h"
@@ -93,6 +94,7 @@ private:
     NextTakeBox takeBox;
     TimeReadout clock;                                        // the big time readout in the top bar
     TimeReadout lengthClock;                                  // the take's length (setLengthStyle: quieter, beside it)
+    SmartOrganiserBox smartBox { app, windowId };             // 4.2.4: the music finder's tick and its bar, in the space above the take's length
     static constexpr int kClockH = 58;                        // as tall as the Next Take box
     juce::Label sendCaption;
     juce::ComboBox sendBox;

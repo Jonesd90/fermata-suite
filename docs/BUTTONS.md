@@ -172,6 +172,11 @@ picture buttons with their names too; their entries are at the end of each windo
 - Tooltip now: Tempo map: builds this window's click; the 0 key starts and stops it.
 - In full (the tooltip until 4.2.0): Tempo map: build a click that follows the piece's tempos and time signatures (with tempo changes and a count-in) for this take window. The 0 key starts and stops it, recording or not; it is never recorded. Lit while it plays. (A word button until 4.2.0.)
 
+### Smart Organiser (the box above TAKE LENGTH)
+- In the box: **Smart Organiser**, a tick at its left, a bar behind the words
+- Tooltip now: Smart Organiser: finds where the music starts and ends in each take here, when nothing is recording or playing. (Then how many takes are done, and what it is waiting for.)
+- In full (new in 4.2.4): Click to switch the music finder on or off for this take window. On, fermata looks at each take in the background and greys the part of it before the music starts and after it ends (drag an edge to put it right). The bar shows how much of the window's takes has been looked at: it goes back a little when a take is recorded and fills again; green when every take is done; dimmer while the finder stands aside - it does nothing while recording, while Rec is on, while anything plays (and for 3 s after), and for 3 s after any click in fermata. Off, the finder leaves this window's takes alone; what it has found stays.
+
 ## Edit window
 
 ### Play / Stop [Space]

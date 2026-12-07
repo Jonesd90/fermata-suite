@@ -2204,7 +2204,7 @@ void AppContext::setFindMusic (const juce::Uuid& takeWindowId, bool on)
     juce::Logger::writeToLog ("Music finder switched " + juce::String (on ? "on" : "off") + " for the take window \"" + w->name + "\" (" + juce::String ((int) w->groups.size()) + " takes)");
     project.markDirty();
     ++musicGen;
-    if (on) musicFind.sweepNow();
+    musicFind.sweepNow();                                  // (on: its takes are queued; off, 4.2.4: they are let go of)
 }
 
 void AppContext::setTakeMusic (const juce::Uuid& takeWindowId, const juce::Uuid& takeId, int what)

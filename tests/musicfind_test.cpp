@@ -8,6 +8,7 @@
 //   - the reverb after the last note is taken in; digital silence around a note
 //   - two tracks: the soft entry only the second one hears starts the music
 //   - the files: 48 kHz mono and stereo WAVs read, the result in the take's samples and never outside it
+#include <thread>
 #include "../src/core/MusicFind.h"
 #include "../src/core/AudioFormats.h"
 #include <cstdio>
@@ -220,6 +221,75 @@ int main()
         r = musicfind::analyseFiles (fm, { fa, fb }, len, 48000.0, &stop);
         CHECK (! r.ok);                                                                // (stopped: nothing is said)
         dir.deleteRecursively();
+    }
+    // ---- 4.2.4: the quick way down to 16 kHz (rates that are a whole multiple of it)
+    {
+        std::printf ("the decimator\n");
+        using musicfind::Decimator;
+        CHECK (Decimator::ratioFor (96000.0) == 6 && Decimator::ratioFor (48000.0) == 3 && Decimator::ratioFor (192000.0) == 12 && Decimator::ratioFor (32000.0) == 2);
+        CHECK (Decimator::ratioFor (44100.0) == 0 && Decimator::ratioFor (88200.0) == 0 && Decimator::ratioFor (16000.0) == 0 && Decimator::ratioFor (0.0) == 0);
+        const double pi = 3.14159265358979323846;
+        for (int M : { 2, 3, 6, 12 })
+        {
+            const double fs = 16000.0 * M; const int n = (int) (fs * 2.0);
+            auto level = [&] (double hz)                                                  // a tone through it, in pieces of odd sizes: how loud it comes out (dB)
+            {
+                std::vector<float> x ((size_t) n), y;
+                for (int i = 0; i < n; ++i) x[(size_t) i] = (float) std::sin (2.0 * pi * hz * (double) i / fs);
+                Decimator d (M);
+                for (int at = 0; at < n;) { const int k = std::min (n - at, 1000 + (at % 777)); d.process (x.data() + at, (size_t) k, y); at += k; }
+                d.finish (y);
+                CHECK (std::abs ((int) y.size() - n / M) <= 1);                           // (as long as what went in)
+                double sum = 0.0; int count = 0;
+                for (size_t i = 2000; i + 2000 < y.size(); ++i) { sum += (double) y[i] * (double) y[i]; ++count; }
+                return 10.0 * std::log10 (std::max (1.0e-20, 2.0 * sum / (double) std::max (1, count)));
+            };
+            CHECK (std::abs (level (440.0)) < 0.05 && std::abs (level (5900.0)) < 0.2);    // flat over everything the finder looks at
+            if (M > 2) { CHECK (level (10500.0) < -55.0 && level (14000.0) < -55.0); }     // what would fold under 6 kHz is gone
+            if (M > 2) CHECK (level (0.45 * fs) < -55.0);
+            // in time: a click at 1 s comes out at 1 s
+            std::vector<float> x ((size_t) n, 0.0f), y; x[(size_t) fs] = 1.0f;
+            Decimator d (M); d.process (x.data(), x.size(), y); d.finish (y);
+            size_t top = 0; for (size_t i = 0; i < y.size(); ++i) if (std::abs (y[i]) > std::abs (y[top])) top = i;
+            CHECK (top == 16000);
+        }
+        // and a take's file at 96 kHz gives what the same sound at 48 kHz gives (the files test above is at 48 kHz)
+        {
+            juce::AudioFormatManager fm2; fm2.registerBasicFormats();
+            auto dir2 = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("fermata_musicfind_test"); dir2.createDirectory();
+            auto write = [&] (const juce::File& f, double rate)
+            {
+                f.deleteFile();
+                const int n = (int) (rate * 20.0); juce::AudioBuffer<float> b (1, n); juce::Random rnd (7);
+                for (int i = 0; i < n; ++i)
+                {
+                    const double t = (double) i / rate; double v = 0.002 * (rnd.nextDouble() - 0.5);
+                    if (t >= 6.0 && t < 14.0) for (int hno = 1; hno <= 4; ++hno) v += 0.05 / hno * std::sin (2.0 * pi * 330.0 * hno * t);
+                    b.setSample (0, i, (float) v);
+                }
+                juce::WavAudioFormat wav; std::unique_ptr<juce::OutputStream> os (f.createOutputStream());
+                std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (os.get(), rate, 1, 24, {}, 0)); os.release();
+                w->writeFromAudioSampleBuffer (b, 0, n);
+            };
+            const auto f96 = dir2.getChildFile ("d96.wav"), f44 = dir2.getChildFile ("d44.wav");
+            write (f96, 96000.0); write (f44, 44100.0);
+            const auto a = musicfind::analyseFiles (fm2, { f96 }, 20 * 96000, 96000.0), b = musicfind::analyseFiles (fm2, { f44 }, 20 * 44100, 44100.0);
+            CHECK (a.ok && a.hasMusic && near ((double) a.in / 96000.0, 6.0, 0.35) && (double) a.out / 96000.0 >= 13.8 && (double) a.out / 96000.0 <= 19.0);
+            CHECK (b.ok && b.hasMusic && near ((double) a.in / 96000.0, (double) b.in / 44100.0, 0.1));       // (the general resampler's way, for 44.1 kHz, agrees)
+            // 4.2.4: made to wait (fermata is playing, or the person is at work) it does nothing; let go, it carries on and finds the same
+            std::atomic<bool> pause { true }, done { false }; musicfind::TakeResult waited;
+            std::thread worker ([&] { waited = musicfind::analyseFiles (fm2, { f96 }, 20 * 96000, 96000.0, nullptr, nullptr, 32, &pause); done = true; });
+            juce::Thread::sleep (300);
+            CHECK (! done.load());
+            pause = false; worker.join();
+            CHECK (done.load() && waited.ok && waited.hasMusic && waited.in == a.in && waited.out == a.out);
+            // and told to stop while it waits, it stops
+            std::atomic<bool> pause2 { true }, stop2 { false }; musicfind::TakeResult stopped; stopped.ok = true;
+            std::thread worker2 ([&] { stopped = musicfind::analyseFiles (fm2, { f96 }, 20 * 96000, 96000.0, &stop2, nullptr, 32, &pause2); });
+            juce::Thread::sleep (100); stop2 = true; worker2.join();
+            CHECK (! stopped.ok);
+            dir2.deleteRecursively();
+        }
     }
     if (fails == 0) std::printf ("MUSIC FINDER TESTS PASSED (%d checks)\n", checks); else std::printf ("%d FAILURE(S) of %d checks\n", fails, checks);
     return fails == 0 ? 0 : 1;

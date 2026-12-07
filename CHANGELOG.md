@@ -6,6 +6,54 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.2.4
+Built 7 December 2026 (the conversation for both programs), with Claude Fable. The Smart Organiser box; the music finder stands aside for playback
+and for work in the program, and is about twice as fast; a slow redraw says in the log what was slow.
+
+### The Smart Organiser box
+Asked for on 7 December 2026: "a little button called 'Smart Organiser' which is like a tick button that left click toggles on/off. It can be an
+oblong box that is the same width as the 'Take Length' box and sits just above it in the bit of space there. The left hand side will be the small
+tick box, then the rest of it will be a meter showing how far along processed the audio in that take window is".
+- **In the take window's head, above TAKE LENGTH and as wide.** Click it: the music finder (4.2.0) is switched on or off for this take window -
+  the same switch as right-click a take > Music, the Session button and the Full Session Export page.
+- **Its bar** is how much of the window's takes has been looked at, the take in hand counted as far as it has got. It goes back a little when a
+  take is recorded and fills again. Full, it is green. While the finder stands aside the bar is dimmer, and the tooltip says what it waits for.
+- **Unticked, the finder lets go of that window at once** - its takes waiting, and the one in hand. (What it has already found stays.)
+
+### The music finder keeps out of the way
+Asked for on 7 December 2026: "It is really important that this background process ... does NOT interfere with the program playback. It already
+had recording safeguards but it NEEDS to not slow down or lag the playback of fermata either. it is making editing almost impossible".
+- **It reads nothing and works at nothing while anything plays, and for 3 s after;** and for 3 s after any click, drag or turn of the mouse
+  wheel anywhere in fermata. It stops within a fraction of a second, waits where it is in the take, and carries on from there - a long take is
+  not begun again each time. (Recording and Rec mode drop the take in hand and close its files, as before.)
+- **About twice as fast** for takes at 48, 96 and 192 kHz: more than half its time went on bringing each track down to 16 kHz, and one plain
+  filter does that now (measured here: 0.31 s for a minute of one 96 kHz track before, 0.16 s after). What it finds is the same; 44.1 and
+  88.2 kHz takes are brought down as before.
+- **The Full Session Export page says what the finder is doing** (asked on 7 December 2026: "it just says 'not looked at yet'. Why?" - it was
+  busy with another take window's 26 takes, switched on first, and gave no sign): "waiting: fermata is playing", "waiting: you are working
+  in fermata", "after 12 takes of other take windows", or how far the take in hand has got. **And the take window chosen on that page is
+  looked at first.**
+- The log's line for each take says how long the finder stood aside during it.
+- **Shared:** `src/core/MusicFind.h` (Decimator; analyseFiles can pause).
+
+### A slow redraw says what was slow
+Asked about on 7 December 2026: "recurring freezes where the audio keeps playing but there is a lag between pressing 2 and the 2 marker setting".
+The log had 96 redraws of a take window of 150 to 580 ms in one session with a 48-track project at 96 kHz - from before the music finder was
+switched on - and none in a smaller project; it did not say which part of the drawing they were.
+- **Every redraw of the take window or the edit window (and every update after a change) of 100 ms or more now writes one line to the log** with
+  its parts, slowest first - "Slow drawing: take window, 2380 x 940 in 312 ms: takes 300 ms (26), waveforms 251 ms (182), file names 30 ms
+  (182) ..." - and, for a take window, what it was showing: waveforms drawn (and how many were fetched from the disc for the first time), tracks
+  shown and their height, the zoom, WaveColour / compressed waveforms, playing or not, and what Windows draws it with. At most a line a second
+  for each window; the ones left out are counted.
+- Nothing is faster for it yet: the next log from that project says what to make faster.
+
+### Checked here
+- The finder's tests, 63 checks (25): it waits when told to, carries on to the same answer, and stops when asked while waiting; the new filter (flat to 6 kHz, 55 dB or more down from 10.5 kHz, in time to the sample, the same length
+  out as in, at 32 / 48 / 96 / 192 kHz), a 96 kHz file against the same sound at 44.1 kHz, and all the earlier ones through it at 48 kHz.
+- Both programs' window files that use any of this compiled; the take window and the export page drawn off the screen (see the notes).
+- **Not tried here:** the box with a mouse; whether playback is now untroubled while the finder has work (nothing can be played here); the
+  finder on a real recording.
+
 ## 4.2.3
 Built 7 December 2026 (the conversation for both programs), with Claude Fable. A moved project opens quickly again after its next save; the take
 chart's box takes the keyboard only when it is clicked.
