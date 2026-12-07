@@ -18,6 +18,7 @@
 #include "../core/AudioFormats.h"
 #include "../core/TextBytes.h"
 #include "ClipName.h"
+#include "DirtyRuns.h"
 #include "TuningLine.h"
 #include "Video.h"
 #include "KeyMap.h"
@@ -1055,12 +1056,13 @@ public:
             if (paintprof::enabled()) paintprof::paintDone ("edit window (held picture)", juce::Time::getMillisecondCounterHiRes() - tPaint0, g.getClipBounds().getWidth(), g.getClipBounds().getHeight());
             return;
         }
-        paintNow (g);
+        paintDirtyRuns (g, [this] (juce::Graphics& gg) { paintNow (gg); });       // (4.2.8: each separate part of what is to be drawn by itself - DirtyRuns.h)
         const double paintMs = juce::Time::getMillisecondCounterHiRes() - tPaint0;
         if (paintprof::enabled()) paintprof::paintDone ("edit window", paintMs, g.getClipBounds().getWidth(), g.getClipBounds().getHeight());
         held.keep (g, visible, [this] (juce::Graphics& ig) { paintNow (ig); });       // (only while a process window is in use)
     }
     HeldPicture held;
+    clipname::Cache nameCache;               // (4.2.8: the files' names, laid out once)
     void paintNow (juce::Graphics& g)
     {
         headerPass = false;
@@ -1562,7 +1564,7 @@ public:
                     const auto rr = juce::Rectangle<int> (x0, top + (int) ti * rowH + 3, wpx, rowH - 6);
                     if (rr.getY() + 16 < clip.getY() || rr.getY() > clip.getBottom()) continue;
                     for (auto& f : r.files)
-                        if (f.trackId == tracks[ti].id) { clipname::draw (g, rr.reduced (1), f.file, visibleLeft); break; }
+                        if (f.trackId == tracks[ti].id) { clipname::draw (g, rr.reduced (1), f.file, visibleLeft, &nameCache); break; }
                 }
             }
         }
@@ -1650,7 +1652,7 @@ public:
                         if (auto* th = thumbnailFor (rf->file)) drawThumbnailEnvelope (g, rr.reduced (1), *th, (double) (r.srcIn - rf->fileStart) / rate, (double) (r.srcOut - rf->fileStart) / rate, app.waveZoom, wcd.get(), app.waveShape (AppContext::waveEdit));
                 }
                 g.setColour (selected ? juce::Colour (0xffc26500) : juce::Colour (0xff6a4cc2)); theme::drawBox (g, rr, selected ? 2.0f : 1.0f);
-                clipname::draw (g, rr.reduced (1), rf->file, viewport.getViewPositionX() + kNameW);          // (3.62.0)
+                clipname::draw (g, rr.reduced (1), rf->file, viewport.getViewPositionX() + kNameW, &nameCache);          // (3.62.0)
             }
         }
         // volume changes (3.45.0): a teal box round only the tracks the change moves - from where it starts to where it ends (a change between the 1/2
@@ -1963,7 +1965,7 @@ public:
     }
 
     void mouseDownImpl (const juce::MouseEvent& e)
-    {
+    { BusyLabel busyLabelHere ("the mouse in the edit window");
         grabKeyboardFocus();
         dragging = false; markDrag = false; markActive = false; markLineDrag = 0; lassoActive = lassoMoved = false;
         auto* ed = this->edit();
@@ -2266,7 +2268,7 @@ public:
     }
 
     void mouseDragImpl (const juce::MouseEvent& e)
-    {
+    { BusyLabel busyLabelHere ("the mouse in the edit window");
         auto* ed = edit();
         if (ed == nullptr) return;
         if (markLineDrag != 0)                                                          // 3.25.0: moving mark 1 or 2 (never past the other; the marked tracks stay)
@@ -2420,7 +2422,7 @@ public:
     }
 
     void mouseUpImpl (const juce::MouseEvent& e)
-    {
+    { BusyLabel busyLabelHere ("the mouse in the edit window");
         if (lassoActive)
         {
             if (auto* ed = edit(); ed != nullptr && ! lassoMoved) applyLasso (*ed);       // Alt + click (no drag): the piece under the mouse, or none
@@ -4025,8 +4027,9 @@ private:
         {
             auto t = std::make_unique<WaveThumb> (formatManager, thumbPool);
             t->addChangeListener (this);
-            if (wavestore::loadThumbnail (*t, wavesFolder(), f)) saver.markDone (key);      // saved in the Waveforms folder: no need to read the audio again
-            else { t->load (f); saver.markPending (key); }
+            // 4.2.8: fetched by the window's background readers - the saved outline from the Waveforms folder, or (none there) the audio itself
+            // (as the take window: neither is opened here, in the middle of drawing)
+            wavestore::loadThumbnailInBackground (*t, wavesFolder(), f, [this, key] (bool saved) { if (saved) saver.markDone (key); else saver.markPending (key); });
             it = thumbs.emplace (key, std::move (t)).first;
         }
         return it->second.get();
@@ -4051,6 +4054,7 @@ private:
     }
     void timerCallback() override
     {
+        BusyLabel busyLabelHere ("the edit window keeping up (its timer)");      // (4.2.8: named in the log's stall lines)
         // 3.52.0: held behind a process window that is playing (HeldPicture.h) - nothing here asks for a redraw, turns the page or moves the
         // meters until the play is over; then the window is drawn once, as it is by then
         held.notePlaying (app.isPlaying());
@@ -6043,7 +6047,7 @@ void EditWindowComponent::openBounce()
 }
 
 bool EditWindowComponent::keyPressed (const juce::KeyPress& k)
-{
+{ BusyLabel busyLabelHere ("a key pressed in the edit window");
     const auto c = juce::CharacterFunctions::toLowerCase (k.getTextCharacter());
     if (k == juce::KeyPress::homeKey) { goTo (0.0); return true; }
     if (k == juce::KeyPress::endKey)  { goToEnd();  return true; }
@@ -6110,7 +6114,7 @@ bool EditWindowComponent::keyPressed (const juce::KeyPress& k)
 void EditWindowComponent::changeListenerCallback (juce::ChangeBroadcaster*) { refreshGuideButton(); repaint(); }
 
 void EditWindowComponent::timerCallback()
-{
+{ BusyLabel busyLabelHere ("the edit window's head keeping up (its timer)");
     if (auto* fc = juce::Component::getCurrentlyFocusedComponent(); fc != nullptr && isParentOf (fc)) app.setTransportHandler (this, [this] { togglePlay(); });
     if (shownNames != IconButton::showNames()) resized();        // (4.1.0: Project menu > Names on buttons was switched)
     if (insertFlagToggle.getToggleState() != app.showInsertFlag) insertFlagToggle.setToggleState (app.showInsertFlag, juce::dontSendNotification);

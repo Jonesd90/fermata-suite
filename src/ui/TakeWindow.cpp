@@ -11,6 +11,7 @@
 #include "TakeSheetExport.h"
 #include "../core/AudioFormats.h"
 #include "ClipName.h"
+#include "DirtyRuns.h"
 #include "TuningLine.h"
 #include "../core/StereoJoin.h"
 #include "KeyMap.h"
@@ -470,15 +471,16 @@ public:
             if (paintprof::enabled()) paintprof::paintDone ("take window (held picture)", juce::Time::getMillisecondCounterHiRes() - tPaint0, g.getClipBounds().getWidth(), g.getClipBounds().getHeight());
             return;
         }
-        wavesDrawn = thumbsMade = thumbsRead = 0;
-        paintNow (g);
+        wavesDrawn = thumbsMade = 0;
+        const int parts = paintDirtyRuns (g, [this] (juce::Graphics& gg) { paintNow (gg); });       // (4.2.8: each separate part of what is to be drawn by itself - DirtyRuns.h)
         // 4.2.4: a slow redraw says in the log what it was drawing (PaintProfile.h)
-        paintprof::paintDone ("take window", juce::Time::getMillisecondCounterHiRes() - tPaint0, g.getClipBounds().getWidth(), g.getClipBounds().getHeight(), [this]
+        paintprof::paintDone ("take window", juce::Time::getMillisecondCounterHiRes() - tPaint0, g.getClipBounds().getWidth(), g.getClipBounds().getHeight(), [this, parts]
         {
             juce::String n;
             const auto* w = def();
             const int rows = (int) shownTracks().size(), takes = w != nullptr ? (int) w->groups.size() : 0;
-            n << wavesDrawn << " waveforms drawn (" << thumbsMade << " fetched for the first time, " << thumbsRead << " of them read from the audio); "
+            n << wavesDrawn << " waveforms drawn (" << thumbsMade << " asked for for the first time: they are read in the background); "
+              << (parts > 1 ? juce::String (parts) + " separate parts drawn; " : juce::String())
               << rows << " tracks shown, rows " << rowH << " high, " << takes << " takes, " << juce::String (pixelsPerSecond, 2) << " pixels a second, window "
               << viewport.getWidth() << " x " << viewport.getHeight()
               << (app.waveColour ? ", WaveColour on" : "") << (app.waveCompress[AppContext::waveTake] > 0 ? ", compressed waveforms on" : "")
@@ -489,7 +491,8 @@ public:
         held.keep (g, visible, [this] (juce::Graphics& ig) { paintNow (ig); });       // (only while a process window is in use)
     }
     HeldPicture held;
-    int wavesDrawn = 0, thumbsMade = 0, thumbsRead = 0;      // (4.2.4: counted for one redraw, for the log's line about a slow one)
+    clipname::Cache nameCache;               // (4.2.8: the files' names, laid out once)
+    int wavesDrawn = 0, thumbsMade = 0;      // (4.2.4: counted for one redraw, for the log's line about a slow one)
     void paintNow (juce::Graphics& g)
     {
         headerPass = false;
@@ -744,7 +747,7 @@ public:
                 g.setColour (live ? theme::text.withAlpha (0.7f) : tc.withAlpha (picked ? 1.0f : 0.85f));
                 theme::drawBox (g, r, picked ? 2.0f : 1.0f);
                 { paintprof::Scope profName ("take window", "file names");
-                  clipname::draw (g, r.reduced (1).withTrimmedBottom (hasStrip ? 16 : 0), tf.file, viewport.getViewPositionX() + kNameW); }  // 3.62.0: the file this track of the take plays (clear of the words along the bottom)
+                  clipname::draw (g, r.reduced (1).withTrimmedBottom (hasStrip ? 16 : 0), tf.file, viewport.getViewPositionX() + kNameW, &nameCache); }  // 3.62.0: the file this track of the take plays (clear of the words along the bottom)
                 // "DUD   LOST 0.3 s   Bar 17 - 39" along the bottom of the take (takeStripWords). 3.18.4: on a take of any width, as much of it as fits
                 // (layoutTakeStrip): it used to vanish on a take 50 px wide or less
                 if (hasStrip && r.getHeight() >= 22 && clip.intersects (r.withTop (r.getBottom() - 16)))
@@ -1016,7 +1019,7 @@ public:
     }
 
     void mouseDownImpl (const juce::MouseEvent& e)
-    {
+    { BusyLabel busyLabelHere ("the mouse in a take window");
         dragId = juce::Uuid::null(); dragging = false; markDragTake = juce::Uuid::null(); markActive = false; lassoActive = lassoMoved = false; moveActive = moveMoved = false;
         keepAndCloseBarsPopup();                                       // (a click elsewhere keeps what was typed; Esc is the way to throw it away)
         grabKeyboardFocus();
@@ -1265,7 +1268,7 @@ public:
     }
 
     void mouseDragImpl (const juce::MouseEvent& e)
-    {
+    { BusyLabel busyLabelHere ("the mouse in a take window");
         auto* w = def();
         if (w == nullptr) return;
         if (widthDrag) { kNameW = juce::jlimit (110, 700, e.x - viewport.getViewPositionX()); markers.setNameWidth (viewport.getViewPositionX() + kNameW); updateSize(); repaint(); return; }
@@ -1361,7 +1364,7 @@ public:
     }
 
     void mouseUpImpl (const juce::MouseEvent& e)
-    {
+    { BusyLabel busyLabelHere ("the mouse in a take window");
         if (widthDrag) { widthDrag = false; setMouseCursor (juce::MouseCursor::NormalCursor); repaint(); return; }
         if (moveActive)
         {
@@ -2286,8 +2289,9 @@ private:
             auto t = std::make_unique<WaveThumb> (formatManager, thumbPool);
             t->addChangeListener (this);
             ++thumbsMade;
-            if (wavestore::loadThumbnail (*t, wavesFolder(), f)) saver.markDone (key);      // saved in the Waveforms folder: no need to read the audio again
-            else { t->load (f); saver.markPending (key); ++thumbsRead; }
+            // 4.2.8: fetched by the window's background readers - the saved outline from the Waveforms folder, or (none there) the audio itself.
+            // Until 4.2.7 both were opened here, in the middle of drawing: 6 - 8 ms a file, 0.4 s when 50 takes' files were first shown.
+            wavestore::loadThumbnailInBackground (*t, wavesFolder(), f, [this, key] (bool saved) { if (saved) saver.markDone (key); else saver.markPending (key); });
             it = thumbs.emplace (key, std::move (t)).first;
         }
         return it->second.get();
@@ -2322,7 +2326,7 @@ private:
     bool thumbsChanged = false; juce::uint32 lastThumbRefresh = 0;
     size_t pruneLeft = 0; juce::String pruneAfter;
     void refreshThumbsAndPrune()
-    {
+    { BusyLabel busyLabelHere ("a take window looking after its waveforms");
         if (thumbsChanged && juce::Time::getMillisecondCounter() - lastThumbRefresh >= (ProcessWindows::get().inUse() ? 1000u : 150u))      // (3.52.0: as in the Edit window)
         {
             thumbsChanged = false; lastThumbRefresh = juce::Time::getMillisecondCounter();
@@ -2371,9 +2375,37 @@ private:
         if (moved || app.engine.isRecording()) repaint (viewport.getViewPositionX(), rulerH + laneH, kNameW, juce::jmax (1, (int) shown.size()) * rowH);
     }
 
+    /** 4.2.8: marks 1 / 2 were set, moved or taken away with the keys: only where they were and where they are now is drawn again - the two
+        flags with their lines, and the part of the shading between them that changed. (Until 4.2.7 a mark was a "project changed": every open
+        window drew itself again in full before the mark showed - a quarter of a second on a big project, with the take still playing.) */
+    void marksChanged (const juce::Uuid& oldTake, double oldIn, double oldOut)
+    {
+        auto* w = def();
+        if (w == nullptr) { repaint(); return; }
+        const int h = getHeight();
+        auto xAt = [&] (const juce::Uuid& take, double sec, int& x) { auto* g = w->findGroup (take); if (g == nullptr || sec < 0.0) return false; x = xOf (g->startSeconds + sec); return true; };
+        auto strip = [&] (int a, int b) { if (b > a) repaint (a, 0, b - a, h); };
+        auto flag = [&] (const juce::Uuid& take, double sec) { int x = 0; if (xAt (take, sec, x)) strip (x - 54, x + 54); };       // (the flag is 48 wide, to one side of its line)
+        flag (oldTake, oldIn); flag (oldTake, oldOut); flag (w->editTake, w->editIn); flag (w->editTake, w->editOut);
+        int oa = 0, ob = 0, na = 0, nb = 0;
+        const bool oldShade = oldIn >= 0.0 && oldOut > oldIn && xAt (oldTake, oldIn, oa) && xAt (oldTake, oldOut, ob);
+        const bool newShade = w->editIn >= 0.0 && w->editOut > w->editIn && xAt (w->editTake, w->editIn, na) && xAt (w->editTake, w->editOut, nb);
+        if (oldShade && newShade && oldTake == w->editTake)
+        {
+            strip (juce::jmin (oa, na) - 1, juce::jmax (oa, na) + 1);
+            strip (juce::jmin (ob, nb) - 1, juce::jmax (ob, nb) + 1);
+        }
+        else
+        {
+            if (oldShade) strip (oa - 1, ob + 1);
+            if (newShade) strip (na - 1, nb + 1);
+        }
+    }
+
     int shownSearchGen = 0, searchTicks = 0;      // (4.2.7)
     void timerCallback() override
     {
+        BusyLabel busyLabelHere ("a take window keeping up (its timer)");      // (4.2.8: named in the log's stall lines - this was "nothing labelled")
         // 4.2.7: the search for other versions is run again every 2 s while takes are still being analysed; its boxes are drawn again when it changes
         if (++searchTicks >= 60)
         {
@@ -2988,10 +3020,19 @@ void TakeWindowComponent::editMarkIn()
     double sec = 0.0;
     auto* g = timeline->markPoint (sec);
     if (g == nullptr) { showError ("Mark 1", "Put the playhead inside a take first (click the ruler at the top), or press 1 while a take plays."); return; }
+    const auto oldTake = w->editTake; const double oldIn = w->editIn, oldOut = w->editOut;
     if (w->editTake != g->id) { w->editTake = g->id; w->editOut = -1.0; }
     w->editIn = sec;
     if (w->editOut >= 0 && w->editOut <= w->editIn) w->editOut = -1.0;
-    app.project.changed();
+    marksSet (oldTake, oldIn, oldOut);
+}
+
+/** 4.2.8: a mark is saved and is an undo step as before, but it is this window's own business: no other window is told to draw itself again,
+    and this one draws only the mark (TakeTimeline::marksChanged). The words in the head follow at the next tick of the window's timer. */
+void TakeWindowComponent::marksSet (const juce::Uuid& oldTake, double oldIn, double oldOut)
+{
+    app.project.markDirtyForUndo();
+    timeline->marksChanged (oldTake, oldIn, oldOut);
 }
 
 void TakeWindowComponent::editMarkOut()
@@ -3001,10 +3042,11 @@ void TakeWindowComponent::editMarkOut()
     double sec = 0.0;
     auto* g = timeline->markPoint (sec);
     if (g == nullptr) { showError ("Mark 2", "Put the playhead inside a take first (click the ruler at the top), or press 2 while a take plays."); return; }
+    const auto oldTake = w->editTake; const double oldIn = w->editIn, oldOut = w->editOut;
     if (w->editTake != g->id) { w->editTake = g->id; w->editIn = -1.0; }
     w->editOut = sec;
     if (w->editIn >= 0 && w->editIn >= w->editOut) w->editIn = -1.0;
-    app.project.changed();
+    marksSet (oldTake, oldIn, oldOut);
 }
 
 void TakeWindowComponent::toEdit (bool atEditPlayhead, bool insert)
@@ -3207,7 +3249,7 @@ void TakeWindowComponent::nudgeCursor (double seconds)
 }
 
 bool TakeWindowComponent::keyPressed (const juce::KeyPress& k)
-{
+{ BusyLabel busyLabelHere ("a key pressed in a take window");
     if (k == juce::KeyPress::escapeKey && takeversions::of (app, windowId) != nullptr)      // 4.2.7: Esc clears the other versions' blue boxes
     {
         takeversions::clear (app, windowId);
@@ -3266,7 +3308,7 @@ bool TakeWindowComponent::keyPressed (const juce::KeyPress& k)
         }
         if (c == '1') { editMarkIn();  return true; }
         if (c == '2') { editMarkOut(); return true; }
-        if (c == '5') { if (auto* w5 = def()) { w5->editTake = juce::Uuid::null(); w5->editIn = w5->editOut = -1.0; w5->editTracks.clear(); app.project.changed(); } return true; }     // 5: take both Edit flags away
+        if (c == '5') { if (auto* w5 = def()) { const auto oldTake = w5->editTake; const double oldIn = w5->editIn, oldOut = w5->editOut; const bool rows = ! w5->editTracks.empty(); w5->editTake = juce::Uuid::null(); w5->editIn = w5->editOut = -1.0; w5->editTracks.clear(); marksSet (oldTake, oldIn, oldOut); if (rows) timeline->repaint(); } return true; }     // 5: take both Edit flags away
         if (c == '3') { toEdit (false); return true; }
         if (c == '4') { toEdit (true);  return true; }                  // 4: put it at the edit's playhead over the same length of what is there
     }
@@ -3294,7 +3336,7 @@ void TakeWindowComponent::changeListenerCallback (juce::ChangeBroadcaster*)
 }
 
 void TakeWindowComponent::timerCallback()
-{
+{ BusyLabel busyLabelHere ("a take window's head keeping up (its timer)");
     if (auto* fc = juce::Component::getCurrentlyFocusedComponent(); fc != nullptr && isParentOf (fc)) app.setTransportHandler (this, [this] { togglePlay(); });   // the Stream Deck's Play uses the window you last worked in
     if (shownNames != IconButton::showNames()) resized();        // (4.1.0: Project menu > Names on buttons was switched)
     if (shownMusicGen != app.musicGen) { shownMusicGen = app.musicGen; if (timeline != nullptr) timeline->repaint(); }      // (4.2.0: a take's music was found, or the finder switched)

@@ -3928,7 +3928,7 @@ void MixerComponent::resized()
 }
 
 void MixerComponent::timerCallback()
-{
+{ BusyLabel busyLabelHere ("a mixer window keeping up (its timer)");
     if (shownDark != mixTheme().dark || shownGen != theme::generation() || shownWidthGen != stripWidthGen())   // the look, the desk colour or the strip width changed (here or in another window)
     {
         const bool widthChanged = shownWidthGen != stripWidthGen();

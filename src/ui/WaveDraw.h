@@ -62,18 +62,23 @@ inline void fillEnvelope (juce::Graphics& g, float xFirst, const std::vector<flo
     g.fillPath (p);                          // a calm body ...
     // ... and the line round the outer limit of the waveform (as in SADiE and Pyramix) so the peaks stand out
     if (bandHeight > 0.0f && bandHeight < 10.0f) { g.setColour (base); return; }
-    juce::RectangleList<int> line;                                                   // whole pixels: the top and bottom pixel of every column, and the step up or down to the next
+    // 4.2.8: the list is made of float rectangles. Graphics::fillRectList (RectangleList<int>) turns an int list into a float one with add(), which
+    // looks at every rectangle already in the list for each new one: for a waveform 800 pixels wide (2400 little rectangles) that was 7 ms of
+    // nothing but comparing, 75 ms at 2400 pixels - nearly all of the time a waveform took to draw, in both programs and with any renderer.
+    juce::RectangleList<float> line;                                                 // whole pixels: the top and bottom pixel of every column, and the step up or down to the next
+    line.ensureStorageAllocated ((int) juce::jmin ((size_t) 1 << 20, n * 4));
     const int ix0 = (int) x0;
+    auto put = [&line] (int x, int y, int w, int h) { line.addWithoutMerging ({ (float) x, (float) y, (float) w, (float) h }); };
     for (size_t i = 0; i < n; ++i)
     {
         const int t = (int) T[i], b = (int) B[i] - 1;
-        line.addWithoutMerging ({ ix0 + (int) i, t, 1, 1 });
-        if (b > t) line.addWithoutMerging ({ ix0 + (int) i, b, 1, 1 });
+        put (ix0 + (int) i, t, 1, 1);
+        if (b > t) put (ix0 + (int) i, b, 1, 1);
         if (i + 1 < n)                                                               // the step to the next column, drawn in whichever of the two reaches further out (so a spike is one column)
         {
             const int nt = (int) T[i + 1], nb = (int) B[i + 1] - 1;
-            if (std::abs (nt - t) > 1) line.addWithoutMerging ({ ix0 + (int) (nt < t ? i + 1 : i), juce::jmin (t, nt), 1, std::abs (nt - t) });
-            if (std::abs (nb - b) > 1) line.addWithoutMerging ({ ix0 + (int) (nb > b ? i + 1 : i), juce::jmin (b, nb), 1, std::abs (nb - b) });
+            if (std::abs (nt - t) > 1) put (ix0 + (int) (nt < t ? i + 1 : i), juce::jmin (t, nt), 1, std::abs (nt - t));
+            if (std::abs (nb - b) > 1) put (ix0 + (int) (nb > b ? i + 1 : i), juce::jmin (b, nb), 1, std::abs (nb - b));
         }
     }
     if (coloured) g.setGradientFill (gradient (true)); else g.setColour (solid ? base.withBrightness (base.getBrightness() * 0.12f) : base.brighter (0.7f));
@@ -104,7 +109,7 @@ inline void drawWaitingBlock (juce::Graphics& g, juce::Rectangle<int> area, cons
 inline void drawThumbnailEnvelope (juce::Graphics& g, juce::Rectangle<int> area, const WaveThumb& th, double t0, double t1, float vzoom, const WaveColorData* wc = nullptr,
                                    float shape = 1.0f)
 {
-    if (area.isEmpty() || t1 <= t0) return;
+    if (area.isEmpty() || t1 <= t0 || th.isEmpty()) return;        // (4.2.8: empty - still being fetched in the background: nothing yet, not a flat line)
     const int nCh = juce::jmax (1, th.getNumChannels());
     const auto clip = g.getClipBounds().getIntersection (area);
     if (clip.isEmpty()) return;

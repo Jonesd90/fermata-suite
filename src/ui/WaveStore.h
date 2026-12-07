@@ -36,6 +36,20 @@ inline bool loadThumbnail (WaveThumb& t, const juce::File& folder, const juce::F
     if (! in.openedOk() || ! readHeader (in, kMagicThumb, audio)) return false;
     return t.loadFrom (in);
 }
+/** 4.2.8: the same without anything on the calling thread (WaveThumb::loadInBackground): one of the thumbnail's background readers looks in the
+    Waveforms folder and, when there is no (valid) saved outline, reads the audio. 'then (fromFolder)' on the message thread, as soon as it is
+    known which - the ThumbSaver is told there (markDone / markPending). */
+inline void loadThumbnailInBackground (WaveThumb& t, const juce::File& folder, const juce::File& audio, std::function<void (bool fromFolder)> then)
+{
+    t.loadInBackground (audio, [folder, audio] () -> std::unique_ptr<juce::InputStream>
+    {
+        const auto f = fileFor (folder, audio, ".fwave2");
+        if (! f.existsAsFile()) return nullptr;
+        auto in = std::make_unique<juce::FileInputStream> (f);
+        if (! in->openedOk() || ! readHeader (*in, kMagicThumb, audio)) return nullptr;
+        return in;
+    }, std::move (then));
+}
 inline void saveThumbnail (WaveThumb& t, const juce::File& folder, const juce::File& audio)
 {
     if (! t.isFullyLoaded() || t.getTotalLength() <= 0.0 || ! audio.existsAsFile()) return;
@@ -49,6 +63,29 @@ inline void saveThumbnail (WaveThumb& t, const juce::File& folder, const juce::F
         if (! t.saveTo (out)) return;                             // (nothing is written: the temporary file goes)
     }
     tmp.overwriteTargetFileWithTemporary();
+}
+
+/** 4.2.8: saveThumbnail by one of the thumbnail's background readers. Writing an outline took the message thread about 45 ms on a Windows disc
+    (the file made, written, closed - where the virus scan looks at it - and renamed); the outlines of a few hundred files, read after zooming
+    right out, were all written in one go and held it for 16 s. Nothing is done on the calling thread but taking hold of the outline. */
+inline void saveThumbnailInBackground (WaveThumb& t, const juce::File& folder, const juce::File& audio)
+{
+    auto write = t.writer();
+    if (write == nullptr || t.getTotalLength() <= 0.0) return;
+    t.readers().pool.addJob ([write, folder, audio]
+    {
+        td::crashreport::nameThisThreadW (L"Waveform reader");
+        if (! audio.existsAsFile() || ! folder.createDirectory().wasOk()) return;
+        const auto f = fileFor (folder, audio, ".fwave2");
+        juce::TemporaryFile tmp (f);
+        {
+            juce::FileOutputStream out (tmp.getFile());
+            if (! out.openedOk()) return;
+            writeHeader (out, kMagicThumb, audio);
+            if (! write (out)) return;
+        }
+        tmp.overwriteTargetFileWithTemporary();
+    });
 }
 
 /** The thumbnails of one window: asks the Waveforms folder first, and saves each one once it has been read from the audio. */
@@ -68,7 +105,7 @@ struct ThumbSaver
             if (th == thumbs.end()) { it = pending.erase (it); continue; }
             if (! th->second->isFullyLoaded()) { ++it; continue; }
             done.insert (*it);
-            saveThumbnail (*th->second, folder, juce::File (*it));
+            saveThumbnailInBackground (*th->second, folder, juce::File (*it));       // (4.2.8: not written here, on the message thread)
             it = pending.erase (it);
         }
     }

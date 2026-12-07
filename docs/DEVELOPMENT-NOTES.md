@@ -2620,6 +2620,41 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.2.8 - the lag on marks, outlines in the background, a faster redraw (7 December 2026)
+
+Found in two logs of the user's (4.2.5, 42 tracks, 96 kHz, a window 2478 pixels wide, drawn by Direct2D): the "Slow drawing" lines of 4.2.4, the
+stall watch's 5-second stacks and a freeze report.
+- **`Graphics::fillRectList (RectangleList<int>)` is quadratic**: JUCE turns the list into a float one with `add()`, which looks at every
+  rectangle already there. `fillEnvelope` (WaveDraw.h) builds a `RectangleList<float>` with `addWithoutMerging` now and calls the float
+  overload. Never hand JUCE a big int list. (The body is still one path: column rectangles would show seams at 125 / 150 % scaling wherever
+  the sprite batch is not used.)
+- **`g.getClipBounds()` is one box round every dirty rectangle** (Direct2D and the software renderer alike: the peer collects the repaints in a
+  RectangleList and paints once). `DirtyRuns.h`: `dirtyRuns (g)` asks `g.clipRegionIntersects` about 16-pixel slices and gives the runs (a gap
+  of 96 or more separates two); `paintDirtyRuns (g, fn)` calls `fn` once per run with the clip reduced to it. Used by `TakeTimeline::paint` and
+  the edit timeline's `paint` round `paintNow`. Any other window with meters and a playhead would want it too.
+- **Outlines**: `WaveThumb::loadInBackground (file, saved, then)` - a job on the pool's new `quick` ThreadPool (2 threads) reads the saved
+  outline (`fill (Data&, InputStream&)`, the old `loadFrom` body) or the audio's header, then posts `readFile` to the long pool; `d` is set and
+  `then (fromSaved)` called by `callAsync` (the thumbnail found through its WeakReference; `coming` lets `~WaveThumb` stop the readers).
+  `WaveThumb::writer()` gives a function that writes the finished outline from any thread (it holds the `Data`);
+  `wavestore::saveThumbnailInBackground` runs it on the long pool, and `ThumbSaver::saveFinished` uses that. The windows' `thumbnailFor` calls
+  `wavestore::loadThumbnailInBackground` and tells the saver in `then`. `drawThumbnailEnvelope` draws nothing for an empty thumbnail.
+  `Pool::~Pool` empties `quick` first (its jobs post to `pool`). tests/wavethumb_test.cpp, run by tools/sandbox-check.sh.
+- **Marks**: `TakeWindowComponent::marksSet` = `project.markDirtyForUndo()` + `TakeTimeline::marksChanged (oldTake, oldIn, oldOut)`, which
+  repaints the four flag columns (108 wide) and the changed part of the shading. Keys 1, 2 and 5. Dragging a flag already did not broadcast.
+- **Names**: `clipname::Cache` (a member of each timeline): the name measured and laid out once (`addCurtailedLineOfText` + `justifyGlyphs` in
+  a box 12 high, as `drawText` does), drawn with `GlyphArrangement::draw` and a translation; a name that does not fit goes the old way. Emptied
+  when `theme::generation()` or the UI style changes.
+- **Labels** (`BusyLabel`): the take / edit timelines' and heads' `timerCallback`, their `mouse...Impl` and `keyPressed`,
+  `refreshThumbsAndPrune`, `AppContext::timerCallback`, `MixerComponent::timerCallback`, Main's `openTakeWindow / openEdit / openMixer /
+  showWindow`, the MusicFindService's and TakeMatchService's timers. A paint inside a timer shows its own (inner) label.
+- **The mixer's file**: `Vst3Insert::stateLoaded (base64)` (PluginHost.cpp), called by the factory after `setStateInformation` in place of
+  `stateWasSet()`: `cachedState` is the saved string, so `getStateBase64Quick()` - used by `refreshWindowFileHashes` after a load - gives it
+  back word for word and the mixer's fingerprint matches the project file's `print`. Not reproduced here (it needs a plug-in whose
+  getStateInformation does not return what setStateInformation was given).
+- Not done, thought about: a sample of the main thread's stack for stalls with no label (crashreport::describeThreads with `onlyThread`). It
+  holds the main thread while it unwinds, which can deadlock if that thread is inside the loader; too much risk in a recording program for
+  what the labels now give.
+
 ## 4.2.7 - other versions of a marked part, in the take window (7 December 2026)
 
 - `src/ui/TakeVersions.h` (namespace `td::takeversions`). `Search` (window, source take, in / out seconds) is `VersionsComponent::search` again

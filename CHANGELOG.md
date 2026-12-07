@@ -6,6 +6,51 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.2.8
+Built 7 December 2026 (the conversation for both programs), with Claude Fable. The lag on marks, the freezes when waveforms are first shown, and a
+faster redraw - all found in the user's logs of 7 December 2026 (fermata 4.2.5, a 42-track 96 kHz project).
+
+Asked for on 7 December 2026: "Check the log before the checks, incase something needs to change", then "do it all including the checks please
+(including the redraw)", and with a second log "I had this stall too!" (a freeze of 16 s).
+- **The 16-second freeze: waveform outlines were written to the disc by the drawing thread.** Zooming right out put 468 files on the screen for
+  the first time; 354 had no saved outline and were read from the audio, and when they were done all 354 outlines were written to the Waveforms
+  folder in one go, about 45 ms each, with the window frozen meanwhile (the freeze report of 16:10 shows exactly that). They are written by the
+  background readers now.
+- **No more freeze when a take's waveform is first shown.** The saved outline (or, with none, the audio's header) was opened in the middle of
+  drawing: 6 - 8 ms a file, 0.2 - 0.46 s when 30 - 54 files appeared at once (a take window opened, or scrolled or zoomed to takes not yet
+  shown), 2.2 s for the 468. Now the readers fetch them and the window draws them as they arrive, a moment later. A saved outline is never
+  kept waiting behind audio files being read.
+- **Marks 1 and 2 (and 5) show at once.** A mark was a "project changed": every open window drew itself again in full before the mark showed -
+  the take window 100 - 130 ms and the edit window 150 ms on this project. Now only the mark is drawn (its two flags, and the shading where it
+  changed). It is saved and is an undo step as before.
+- **While a take plays, only what moves is drawn.** The meters at the left and the playhead's strip are redrawn many times a second; the window
+  went by one box round both, so every take, waveform and file name between the meters and the playhead was worked out again at every frame -
+  the further right the playhead, the more (the main thread was at 30 - 74 % of a core through playback in the logs). Each part is drawn by
+  itself now, in the take window and the edit window.
+- **A waveform is drawn 4 to 40 times faster.** Its outline was handed over in a way that compared every little rectangle with every other:
+  0.6 ms for a waveform 250 pixels wide, 7 ms at 800, 75 ms at 2400 - nearly all of the time a waveform took. Measured here before and after:
+  0.72 -> 0.19 ms, 7.8 -> 0.9 ms, 79 -> 2 ms. The picture is the same, pixel for pixel. In the edit window too (its "pieces 132 ms").
+- **The files' names are laid out once**, not at every redraw (40 - 70 ms of a redraw with 100 - 200 files on the screen; 4.9 -> 1.1 ms for 108
+  names measured here).
+- **The log names more of what the main thread does**: the windows' timers, keys and mouse work in the take and edit windows, a window being
+  opened, the Smart Organiser's and take matching's timers. (36 stalls in the logs were "nothing labelled".)
+- **A mixer's file is no longer written at every opening** ("Mixer files: 1 of the Edits' 5 mixers had no file of their own in step with the
+  project", every time in the logs). A plug-in just started was asked for its settings when the files were compared, and one that does not
+  hand back the very bytes it was given made its mixer look changed. The settings it was started with are used. This is the likely cause, from
+  the code; the next log shows whether the line has gone.
+- **Shared:** `src/ui/WaveDraw.h` (the outline's list), `src/ui/WaveThumb.h` and `src/ui/WaveStore.h` (fetching and writing in the background,
+  the quick readers). fermata:Live 0.10.38 draws its waveforms faster by the first; it does not use the others yet.
+
+### Checked here
+- New tests of the outlines in the background (32 checks: fetched, written, a damaged one, an unreadable file, a thumbnail gone early, not kept
+  waiting by audio) - also run with memory checking on. The drawing changes in a check of their own (55 checks: the same waveform and name
+  pictures pixel for pixel, the separate parts of a clip found and painted). The six checks, all passed (their first run since 4.2.0). The take, edit and mixer windows drawn
+  off the screen.
+- **Not tried here:** Windows' own drawing (Direct2D) - the speeds above are measured with the software drawing of this box, and what was removed
+  is work done before anything reaches the renderer, so it is saved there too, but how many milliseconds a redraw takes now is for the next log
+  to say ("Slow drawing" lines should be rare); playing; the marks with a real keyboard; the plug-in whose settings made the mixer's file look
+  changed.
+
 ## 4.2.7
 Built 7 December 2026 (the conversation for both programs), with Claude Fable. Other versions of a marked part, in the take window.
 

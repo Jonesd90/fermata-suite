@@ -867,7 +867,7 @@ private:
     /** 'stayInFront' (optional): a window the user is working in. An already open window is then left exactly where it is; a NEW window always opens on top. */
     template <typename Make>
     void showWindow (const juce::String& key, const juce::String& title, Make make, juce::Component* stayInFront = nullptr)
-    {
+    { td::BusyLabel busyLabelHere ("opening a window");
         auto it = windows.find (key);
         if (it != windows.end())
         {
@@ -1021,14 +1021,14 @@ private:
     }
 
     void openTakeWindow (const juce::Uuid& id)
-    {
+    { td::BusyLabel busyLabelHere ("opening a take window");
         auto* d = ctx->project.findTakeWindow (id);
         if (d == nullptr) return;
         recentTake = id;
         showWindow ("take:" + id.toString(), "Takes - " + d->name, [this, id] { return new TakeWindowComponent (*ctx, id); });
     }
     void openMixer (const juce::Uuid& id)
-    {
+    { td::BusyLabel busyLabelHere ("opening a mixer window");
         for (auto& m : ctx->project.mixers)
             if (m->id == id)
             {
@@ -1243,7 +1243,7 @@ private:
         showWindow (key, "Bounce Out - " + c.defaultName, [this, c] { return new BounceComponent (*ctx, c); });
     }
     void openEdit (const juce::Uuid& id, juce::Component* stayInFront = nullptr)
-    {
+    { td::BusyLabel busyLabelHere ("opening the edit window");
         if (ctx->project.findEdit (id) == nullptr) return;
         if (stayInFront == nullptr) recentEdit = id;
         showWindow ("edit:" + id.toString(), "Edit - " + ctx->project.findEdit (id)->versionTitle (ctx->project.findEdit (id)->versionNumber()), [this, id] { return new EditWindowComponent (*ctx, id); }, stayInFront);     // (3.16.0: its name, also on the taskbar when minimised; 3.42.0: with its version)

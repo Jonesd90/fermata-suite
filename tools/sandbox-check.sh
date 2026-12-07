@@ -73,6 +73,10 @@ $CXX "$OUT/tempo_map_test.o.x" "$OUT/juce_core.o" "$OUT/juce_audio_basics.o" "$O
 $CXX -c "$HERE/tests/musicfind_test.cpp" -o "$OUT/musicfind_test.o.x"
 $CXX "$OUT/musicfind_test.o.x" "$OUT"/juce_*.o "$OUT/ct.o" -o "$OUT/musicfind_test" -lpthread -ldl -lrt
 "$OUT/musicfind_test"
+# fermata 4.2.8 / fermata:Live 0.10.38: a waveform's outline fetched and written in the background (src/ui/WaveThumb.h, src/ui/WaveStore.h - shared)
+$CXX -c "$HERE/tests/wavethumb_test.cpp" -o "$OUT/wavethumb_test.o.x"
+$CXX "$OUT/wavethumb_test.o.x" "$OUT/CrashReport.o" "$OUT"/juce_*.o "$OUT/ct.o" -o "$OUT/wavethumb_test" -lpthread -ldl -lrt
+"$OUT/wavethumb_test"
 # fermata 3.74.0: the Spectrogram Editing window's figures (src/core/WaveStats.h: true peak, RMS, clipped samples, loudness, loudness range) - plain C++, no JUCE
 g++ -std=c++17 -O2 "$HERE/tests/wavestats_test.cpp" -o "$OUT/wavestats_test"
 "$OUT/wavestats_test"

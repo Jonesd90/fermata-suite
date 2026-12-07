@@ -8,6 +8,15 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.38
+Built 7 December 2026 (the conversation for both programs), with fermata 4.2.8.
+- **Waveforms are drawn faster** (4 to 40 times, the wider the more): the outline's little rectangles were handed to the drawing in a way that
+  compared each with every other. The picture is the same, pixel for pixel.
+- **Shared:** `src/ui/WaveDraw.h` (the above), `src/ui/WaveThumb.h` and `src/ui/WaveStore.h` (fermata fetches and writes its outlines in the
+  background: `loadInBackground`, `writer`, the pool's quick readers, `loadThumbnailInBackground`, `saveThumbnailInBackground`; the saver writes
+  in the background). fermata:Live's take view loads its outlines as before.
+- To test: fermata:Live opens, records and plays as before; its waveforms look the same.
+
 ## 0.10.37
 Built 7 December 2026 (the conversation for both programs), with fermata 4.2.6. Nothing of fermata:Live's own changed.
 - **Shared:** `src/core/MusicFind.h` - `analyseFiles` asks a function whether to wait (it took a flag). fermata:Live does not use the finder.

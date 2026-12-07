@@ -693,7 +693,7 @@ juce::String AppContext::switchDeviceRate (double rate)
 }
 
 void AppContext::timerCallback()
-{
+{ BusyLabel busyLabelHere ("the program keeping up (its main timer)");
     engine.checkLatency();
     {   // 4.0.0: a recording that has stopped - however it was stopped - stops the tempo map click with it
         static bool wasRecording = false;

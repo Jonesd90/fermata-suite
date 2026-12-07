@@ -4,6 +4,7 @@
 #include "../core/AudioEngine.h"
 #include "../core/TakeMatch.h"
 #include "../core/AudioFormats.h"
+#include "BusyLabel.h"
 #include <map>
 #include <set>
 #include <deque>
@@ -284,6 +285,7 @@ private:
     void timerCallback() override
     {
         if (engine.isRecording()) { cancel = true; return; }
+        BusyLabel busyLabelHere ("take matching keeping up (its timer)");
         std::vector<juce::Uuid> unknown;
         {
             const juce::ScopedLock sl (lock);

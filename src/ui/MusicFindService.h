@@ -4,6 +4,7 @@
 #include "../core/AudioEngine.h"
 #include "../core/MusicFind.h"
 #include "../core/AudioFormats.h"
+#include "BusyLabel.h"
 #include <deque>
 #include <algorithm>
 #include <set>
@@ -144,6 +145,7 @@ private:
     void timerCallback() override
     {
         const auto now = juce::Time::getMillisecondCounter();
+        BusyLabel busyLabelHere ("the Smart Organiser keeping up (its timer)");
         if (engine.isRecording()) { lastBusyMs = now; lastBusyWhy = 3; }
         else if (engine.isPlaying()) { lastBusyMs = now; lastBusyWhy = 2; }
         const bool busy = lastBusyMs != 0 && now - lastBusyMs < (juce::uint32) kQuietMs;

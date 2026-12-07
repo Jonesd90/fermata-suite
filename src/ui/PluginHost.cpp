@@ -207,6 +207,12 @@ public:
     juce::String trackName; juce::uint32 trackArgb = 0;
     /** The state was set from outside (a project load, a copy): what is cached is no longer it. */
     void stateWasSet() noexcept { stateChanged.store (true); }
+    /** 4.2.8: started from a saved state (a project being opened, an undo step): that state, word for word, is what this plug-in has - until it
+        reports a change, its window is opened or a minute has passed (getStateBase64Quick). Until 4.2.7 a plug-in just started was ASKED for its
+        state when the project's files were compared with what had been read; a plug-in that does not hand back the very bytes it was given made
+        its Edit's mixer look changed, and the mixer's file was written again at every opening ("Mixer files: 1 of the Edits' 5 mixers had no file
+        of their own in step with the project", in the user's logs of 28 November - 7 December 2026, each time the project was opened). */
+    void stateLoaded (const juce::String& base64) { cachedState = base64; cachedAt = juce::jmax ((juce::uint32) 1, juce::Time::getMillisecondCounter()); stateChanged.store (false); }
 
     /** 3.77.0. Message thread: hands the plug-in the settings made in its window (or set from outside) that it has not taken yet, when the
         engine is not running it. True when it did.
@@ -716,7 +722,7 @@ InsertFactory PluginHost::makeFactory (std::function<double()> sampleRate, std::
             const PluginStartLabel starting (d.name);                         // (3.45.1: its settings going in can take a while too)
             const auto t0 = juce::Time::getMillisecondCounterHiRes();
             static_cast<Vst3Insert*> (p.get())->getPlugin().setStateInformation (mb.getData(), (int) mb.getSize());
-            static_cast<Vst3Insert*> (p.get())->stateWasSet();
+            static_cast<Vst3Insert*> (p.get())->stateLoaded (state);          // (4.2.8: after the state has gone in - what it reports while taking it is not a change)
             logSlowStart (d.name, t0, "to take its settings");
         }
         return p;

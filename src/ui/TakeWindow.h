@@ -49,6 +49,7 @@ private:
     void markWholeSelected();
     void editMarkIn();
     void editMarkOut();
+    void marksSet (const juce::Uuid& oldTake, double oldIn, double oldOut);      // (4.2.8: a mark changed with the keys - saved, an undo step, and only the mark drawn again)
     void toEdit (bool atEditPlayhead = false, bool insert = false);       // insert (Shift + 4): cut the edit and push the rest later; else a piece at the playhead overwrites
     void sendToEdit (bool atEditPlayhead, bool insert = false);
     void togglePlay();

@@ -2,6 +2,7 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_events/juce_events.h>
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <vector>
 #include "../core/AudioFormats.h"
@@ -23,13 +24,14 @@ public:
     class Pool
     {
     public:
-        Pool() : pool (2) {}
-        ~Pool() { pool.removeAllJobs (true, 20000); }
-        juce::ThreadPool pool;
+        Pool() : pool (2), quick (2) {}
+        ~Pool() { quick.removeAllJobs (true, 20000); pool.removeAllJobs (true, 20000); }
+        juce::ThreadPool pool;                 // the long work: audio files read through, outlines written to the Waveforms folder
+        juce::ThreadPool quick;                // 4.2.8: the short work - a saved outline fetched (a few ms): never behind a queue of audio files to read
     };
 
     WaveThumb (juce::AudioFormatManager& fm, Pool& p) : formats (fm), pool (p) {}
-    ~WaveThumb() override { if (d != nullptr) d->alive = false; }
+    ~WaveThumb() override { if (d != nullptr) d->alive = false; if (coming != nullptr) coming->alive = false; }
 
     /** Starts reading the file: the header now (the length and the rate are known from here on), the samples in the background. */
     void load (const juce::File& f)
@@ -47,6 +49,69 @@ public:
         juce::WeakReference<WaveThumb> weak (this);
         pool.pool.addJob ([weak, data, f] { td::crashreport::nameThisThreadW (L"Waveform reader"); readFile (weak, data, f); });
     }
+
+    /** 4.2.8: the same with nothing done on the calling thread - which is the drawing thread, the first time a file's waveform is wanted. (Opening
+        a take window, or scrolling or zooming to takes not yet shown, froze it for as long as the outlines took to come off the disc: 6 - 8 ms
+        each on a big project, 0.4 s for the 48 - 54 of one redraw.)
+        'saved', run by one of the background readers, opens the outline kept for this file - a stream standing just past any header of the
+        keeper's own (wavestore::loadThumbnailInBackground) - or gives null when there is none; then the audio itself is read, as load() does.
+        'then (fromSaved)' is called on the message thread as soon as it is known which, if the thumbnail is still there. Until then the
+        thumbnail is empty (isEmpty(): no length, nothing to draw); its change message says when there is something to draw. */
+    void loadInBackground (const juce::File& f, std::function<std::unique_ptr<juce::InputStream>()> saved, std::function<void (bool fromSaved)> then)
+    {
+        auto data = std::make_shared<Data>();
+        coming = data;                                                     // (so that this thumbnail's end stops the readers - see ~WaveThumb)
+        juce::WeakReference<WaveThumb> weak (this);
+        Pool* pl = &pool;                                                  // (the pool outlives its thumbnails' jobs: its end waits for them or drops them)
+        pool.quick.addJob ([weak, data, f, pl, saved = std::move (saved), then = std::move (then)]
+        {
+            td::crashreport::nameThisThreadW (L"Waveform fetcher");
+            if (! data->alive) return;                                      // (gone before its turn came)
+            bool fromSaved = false;
+            if (saved != nullptr)
+                if (auto in = saved())
+                {
+                    fromSaved = fill (*data, *in);
+                    if (! fromSaved) { data->ch.clear(); data->rate = 0.0; data->samples = data->points = data->coarsePoints = 0; data->channels = 0; data->done = 0; }
+                }
+            bool readable = fromSaved;
+            if (! fromSaved)                                                // no saved outline: the audio's header now, its samples by the long pool
+            {
+                juce::AudioFormatManager own; td::registerAudioFormats (own);      // (this thread's own: the window's belongs to the message thread)
+                std::unique_ptr<juce::AudioFormatReader> r (own.createReaderFor (f));
+                if (r != nullptr && r->numChannels >= 1 && r->sampleRate > 0.0)
+                {
+                    data->rate = r->sampleRate; data->samples = r->lengthInSamples; data->channels = (int) r->numChannels;
+                    data->points = (data->samples + kSamplesPerPoint - 1) / kSamplesPerPoint;
+                    data->coarsePoints = (data->points + kCoarse - 1) / kCoarse;
+                    data->ch.resize ((size_t) data->channels);
+                    for (auto& c : data->ch) { c.mn.assign ((size_t) data->points, 0); c.mx.assign ((size_t) data->points, 0); c.cmn.assign ((size_t) data->coarsePoints, 0); c.cmx.assign ((size_t) data->coarsePoints, 0); }
+                    readable = true;
+                }
+            }
+            if (readable && ! fromSaved && data->alive)
+                pl->pool.addJob ([weak, data, f] { td::crashreport::nameThisThreadW (L"Waveform reader"); if (data->alive) readFile (weak, data, f); });
+            juce::MessageManager::callAsync ([weak, data, readable, fromSaved, then]
+            {
+                auto* t = weak.get();
+                if (t == nullptr) { data->alive = false; return; }
+                if (t->coming == data) t->coming = nullptr;
+                if (readable) t->d = data;
+                if (then != nullptr) then (fromSaved);
+                t->sendChangeMessage();
+            });
+        });
+    }
+
+    /** 4.2.8: writes this (wholly read) outline as saveTo() does, from any thread - it holds the outline itself, not the thumbnail. Null when there
+        is nothing to save yet. (Outlines were written by the message thread: 354 of them, read after one zoom right out, held it for 16 s.) */
+    std::function<bool (juce::OutputStream&)> writer() const
+    {
+        if (! isFullyLoaded() || d->failed.load()) return nullptr;
+        auto data = d;
+        return [data] (juce::OutputStream& o) { return write (*data, o); };
+    }
+    Pool& readers() noexcept { return pool; }
 
     double getTotalLength() const noexcept { return d != nullptr && d->rate > 0.0 ? (double) d->samples / d->rate : 0.0; }
     double getSampleRate() const noexcept { return d != nullptr ? d->rate : 0.0; }
@@ -83,14 +148,38 @@ public:
     bool saveTo (juce::OutputStream& o) const
     {
         if (! isFullyLoaded() || d->failed.load()) return false;
-        o.writeInt (kFormat); o.writeInt (kSamplesPerPoint); o.writeInt (d->channels); o.writeDouble (d->rate); o.writeInt64 (d->samples); o.writeInt64 (d->points);
-        for (auto& c : d->ch) { o.write (c.mn.data(), c.mn.size() * 2); o.write (c.mx.data(), c.mx.size() * 2); }
-        return true;
+        return write (*d, o);
     }
     bool loadFrom (juce::InputStream& in)
     {
-        if (in.readInt() != kFormat || in.readInt() != kSamplesPerPoint) return false;
         auto data = std::make_shared<Data>();
+        if (! fill (*data, in)) return false;
+        d = data;
+        return true;
+    }
+
+private:
+    struct Channel { std::vector<juce::int16> mn, mx, cmn, cmx; };
+    struct Data
+    {
+        double rate = 0.0; juce::int64 samples = 0, points = 0, coarsePoints = 0; int channels = 0;
+        std::vector<Channel> ch;
+        std::atomic<juce::int64> done { 0 };               // fine points filled so far (the reader fills them in order)
+        std::atomic<bool> alive { true };                  // false once the thumbnail is gone: the reader stops
+        std::atomic<bool> failed { false };                // the file could not be (wholly) read: drawn as far as it went, never saved
+    };
+
+    static bool write (const Data& d, juce::OutputStream& o)
+    {
+        o.writeInt (kFormat); o.writeInt (kSamplesPerPoint); o.writeInt (d.channels); o.writeDouble (d.rate); o.writeInt64 (d.samples); o.writeInt64 (d.points);
+        for (auto& c : d.ch) { o.write (c.mn.data(), c.mn.size() * 2); o.write (c.mx.data(), c.mx.size() * 2); }
+        return true;
+    }
+    /** A saved outline read into 'out' (any thread: nothing of the thumbnail itself is touched). False: not one, or cut short - 'out' may be half filled. */
+    static bool fill (Data& out, juce::InputStream& in)
+    {
+        if (in.readInt() != kFormat || in.readInt() != kSamplesPerPoint) return false;
+        Data* data = &out;
         data->channels = in.readInt(); data->rate = in.readDouble(); data->samples = in.readInt64(); data->points = in.readInt64();
         if (data->channels < 1 || data->channels > 64 || data->rate <= 0.0 || data->points < 0 || data->points > (juce::int64) 1 << 32) return false;
         if (data->samples < 0 || data->samples > data->points * kSamplesPerPoint || (data->samples + kSamplesPerPoint - 1) / kSamplesPerPoint != data->points) return false;       // (3.18.3: the length and the points must agree - a negative length drew nothing and divided by it)
@@ -107,20 +196,8 @@ public:
             coarsen (c, 0, data->points);
         }
         data->done = data->points;
-        d = data;
         return true;
     }
-
-private:
-    struct Channel { std::vector<juce::int16> mn, mx, cmn, cmx; };
-    struct Data
-    {
-        double rate = 0.0; juce::int64 samples = 0, points = 0, coarsePoints = 0; int channels = 0;
-        std::vector<Channel> ch;
-        std::atomic<juce::int64> done { 0 };               // fine points filled so far (the reader fills them in order)
-        std::atomic<bool> alive { true };                  // false once the thumbnail is gone: the reader stops
-        std::atomic<bool> failed { false };                // the file could not be (wholly) read: drawn as far as it went, never saved
-    };
 
     static void coarsen (Channel& c, juce::int64 from, juce::int64 to)
     {
@@ -178,6 +255,7 @@ private:
     juce::AudioFormatManager& formats;
     Pool& pool;
     std::shared_ptr<Data> d;
+    std::shared_ptr<Data> coming;                           // (4.2.8: being fetched by loadInBackground, not yet this thumbnail's)
     JUCE_DECLARE_WEAK_REFERENCEABLE (WaveThumb)
 };
 } // namespace td
