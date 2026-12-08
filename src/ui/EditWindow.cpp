@@ -19,6 +19,7 @@
 #include "../core/TextBytes.h"
 #include "ClipName.h"
 #include "DirtyRuns.h"
+#include "BarStrip.h"
 #include "TuningLine.h"
 #include "Video.h"
 #include "KeyMap.h"
@@ -201,6 +202,16 @@ public:
     //      far down the tracks are scrolled. Drag anywhere along it to slide it; its S plays it on its own instead of the edit.
     // 3.72.0: the top band's heights - fixed until the markers' and the comments' strips could be folded away (LaneFold.h); refreshBand() works them out
     int markH = markerui::kStripH, fbH = 14, insY = 0, rulerTop = 0, rulerH = 0, guideTop = 0;
+    /** The bars lane's height now: folded away, for the bar numbers alone, or with the line above them that the repeat marks ("2nd") stand on. */
+    int wantBarsH() const
+    {
+        if (isFolded ("bars")) return 0;
+        bool anyRepeat = false;
+        if (auto* e = edit()) for (auto& m : e->barMarks) anyRepeat = anyRepeat || m.repeat > 0;
+        return barui::stripHeight (anyRepeat);
+    }
+    int barsH = barui::stripHeight (false);     // 4.2.11: the bars lane (BarStrip.h), under the comments' strip and above the insert flag's line: y markH + fbH .. (0: folded away)
+    int barsTop() const { return markH + fbH; }
     lanefold::Folds* folds = nullptr;           // the window's folded lanes (EditWindowComponent's; set when it makes the timeline)
     bool isFolded (const char* lane) const { return folds != nullptr && folds->isFolded (lane); }
     std::function<int()> lanesFolded;                               // how many of the window's lanes are folded (lights the LANES key)
@@ -293,6 +304,7 @@ public:
         auto fold = [&] (const char* lane, bool f) { if (e.mods.isPopupMenu()) { if (onLanesKey) onLanesKey (localAreaToGlobal (juce::Rectangle<int> (p.x, p.y + shift, 1, 1))); } else folds->set (lane, f); return true; };
         if (in (0, markH) && tri (0, markH)) return fold ("markers", true);
         if (viewing <= 0 && in (markH, fbH) && tri (markH, fbH)) return fold ("feedback", true);
+        if (in (barsTop(), barsH) && tri (barsTop(), barsH)) return fold ("bars", true);      // (4.2.11)
         struct L { const char* id; int top, h; };
         for (const L l : { L { "guide", guideTop, guideH() }, L { "tuning", tuneTop(), tuneH() }, L { "video", videoTop(), videoH() } })
         {
@@ -306,7 +318,8 @@ public:
     {
         markH = isFolded ("markers") ? 0 : markerui::kStripH;
         fbH = isFolded ("feedback") && viewing <= 0 ? 0 : 14;      // (a frozen version's notice is on that line: it stays while one is shown)
-        insY = markH + fbH; rulerTop = insY + kInsH; rulerH = 32 + rulerTop; guideTop = rulerH + kLaneH;
+        barsH = wantBarsH();
+        insY = markH + fbH + barsH; rulerTop = insY + kInsH; rulerH = 32 + rulerTop; guideTop = rulerH + kLaneH;
     }
     bool guideSolo = false;                     // its S (starts off in every window, so an edit never opens playing the guide)
     bool guideDrag = false, guideMoved = false;
@@ -502,6 +515,7 @@ public:
                     if (over (top, h) && isFolded (id)) return "Folded: click to open this lane again (the LANES key, beside the ruler, opens them all).";
                 const bool onTri = (over (0, markH) && lanefold::triangleBox (sx, kNameW, 0).expanded (3, 0).contains (p))
                                 || (over (markH, fbH) && viewing <= 0 && lanefold::triangleBox (sx, kNameW, markH).expanded (3, 0).contains (p))
+                                || (over (barsTop(), barsH) && lanefold::triangleBox (sx, kNameW, barsTop()).expanded (3, 0).contains (p))
                                 || (over (guideTop, guideH()) && lanefold::triangleBox (sx, kNameW, guideTop).expanded (3, 0).contains (p))
                                 || (over (tuneTop(), tuneH()) && lanefold::triangleBox (sx, kNameW, tuneTop()).expanded (3, 0).contains (p))
                                 || (over (videoTop(), videoH()) && lanefold::triangleBox (sx, kNameW, videoTop()).expanded (3, 0).contains (p));
@@ -1332,6 +1346,7 @@ public:
         g.setColour (theme::ruler); g.fillRect (0, 0, getWidth(), rulerH);
         g.setColour (juce::Colours::black.withAlpha (0.22f)); g.fillRect (0, 0, getWidth(), markH);          // the marker strip
         g.setColour (theme::manuscript() ? theme::accent.withAlpha (0.10f) : juce::Colour (0x2635b7c9)); g.fillRect (0, markH, getWidth(), fbH);   // the feedback strip (its own line, tinted)
+        if (barsH > 0) { g.setColour (juce::Colours::black.withAlpha (0.12f)); g.fillRect (0, barsTop(), getWidth(), barsH); g.setColour (theme::border.withAlpha (0.6f)); g.fillRect (0, barsTop(), getWidth(), 1); }   // the bars lane (4.2.11)
         // the labelled lines, and fainter unlabelled ones between them: 5 s -> every 1 s, 1 s -> every 0.5 s, then 0.25 s (two zoom steps), then 0.1 s however far in.
         // 3.23.0: far out the labels step on past 5 minutes (10, 15, 30 min, 1 h ...) so the times never run into each other (timefmt::rulerSteps)
         const auto ruler = timefmt::rulerSteps (pixelsPerSecond);
@@ -1856,6 +1871,12 @@ public:
             }
             if (lanesOn (*e)) paintStripBits (g, tracks[i].id, sx, rowTop, false);
         }
+        // 4.2.11: the bar marks - their flags in the bars lane, a faint line down from each (the lines stay when the lane is folded away, as the markers' do)
+        if (! e->barMarks.empty())
+        {
+            if (barsH > 0) barui::paintFlags (g, barsShown(), [this] (double s) { return xOf (s); }, sx + kNameW, barsTop(), barsH, getHeight(), bars.draggedId(), barDigits());
+            else for (auto& m : e->barMarks) if (const int x = xOf (m.seconds); x >= sx + kNameW) { g.setColour (barui::flagColour().withAlpha (0.32f)); g.fillRect (x, bandH(), 1, juce::jmax (0, getHeight() - bandH())); }
+        }
         if (e->showMarkers && markH > 0) markerui::paintFlags (g, e->markers, [this] (double s) { return xOf (s); }, sx + kNameW, getHeight(), markers.draggedId());
         else if (e->showMarkers)                                                       // (3.72.0: its strip folded away - the markers' faint lines stay)
             for (auto& m : e->markers)
@@ -1901,6 +1922,12 @@ public:
             g.setColour (c);
             g.drawText (e->showFeedback ? "Feedback" : "Feedback (hidden)", sx + 6, markH, kNameW - 30, fbH, juce::Justification::centredLeft, true);
             lanefold::paintTriangle (g, lanefold::triangleBox (sx, kNameW, markH).withHeight (fbH), true, c);
+        }
+        if (barsH > 0)                                                                                                 // 4.2.11: the bars lane's name and triangle
+        {
+            g.setColour (barui::flagColour()); g.setFont (juce::FontOptions (10.5f, juce::Font::bold));
+            g.drawText ("Bars  (key 9)", sx + 6, barsTop(), kNameW - 30, barsH, juce::Justification::centredLeft, true);
+            lanefold::paintTriangle (g, lanefold::triangleBox (sx, kNameW, barsTop()).withHeight (barsH), true, barui::flagColour());
         }
         if (folds != nullptr) lanefold::paintKey (g, lanesKeyBox (sx), lanesFolded ? lanesFolded() : 0);          // 3.72.0: the LANES key
         if (folds != nullptr) paintFxTick (g, fxTickBox (sx), e->showFxJoins);                                    // 3.84.0: the "fx joins" tick box
@@ -1990,6 +2017,8 @@ public:
             }
         }
         markers.yOffset = hdrShift;
+        bars.nameW = viewport.getViewPositionX() + kNameW; bars.top = barsTop(); bars.stripH = barsH; bars.yOffset = hdrShift;
+        if (barsH > 0 && viewing == 0 && bars.mouseDown (e)) return;         // 4.2.11: the bars lane: right-click, double-click or drag a bar mark (not on a frozen version)
         if (ed->showMarkers && markH > 0 && markers.mouseDown (e)) return;   // (3.72.0: not while its strip is folded away)              // the marker strip along the top: right-click for Add Marker / Clear All; drag a marker
         // 4.1.0 (asked for on 6 December 2026: "it can ONLY be moved around by clicking on the flag and dragging it. REMOVE the ability to click on a
         // place and it move to that place"): the insert flag is taken hold of by the flag itself - a click anywhere else in its strip does nothing.
@@ -2297,6 +2326,7 @@ public:
         if (guideDrag) { guideMouseDrag (e, *ed); return; }
         if (! videoDragId.isNull()) { videoMouseDrag (e, *ed); return; }       // 3.68.0
         if (markers.mouseDrag (e)) return;
+        if (bars.mouseDrag (e)) return;
         if (insertDrag) { insertDragMove (e.x - insertGrab); return; }
         if (! shuffleId.isNull())
         {
@@ -2438,6 +2468,7 @@ public:
             setMouseCursor (juce::MouseCursor::NormalCursor); repaint(); return;
         }
         if (markers.mouseUp (e)) return;
+        if (bars.mouseUp (e)) return;
         if (insertDrag)
         {
             insertDrag = false;
@@ -3485,6 +3516,66 @@ private:
         [this] (double s) { return xOf (s); },
         [this] { app.project.markDirty(); } };
 
+    // ---- 4.2.11: the bars lane (BarStrip.h). An edit's bar marks lie on its timeline (EditDef::barMarks) and stay over their music (rippleAfter).
+    std::vector<barui::Shown> barsShown() const
+    {
+        std::vector<barui::Shown> out;
+        if (auto* e = edit()) for (auto& m : e->barMarks) out.push_back ({ m.id, m.seconds, m.bar, m.repeat });
+        return out;
+    }
+    /** How many digits this edit's bar numbers are written with: those of the highest bar it knows of - its bar marks, the bars its pieces'
+        takes are said to cover, and the bars in the piece of the take windows they came from. With hundreds of bars, bar 1 is "001". */
+    int barDigits() const
+    {
+        int top = 0;
+        if (auto* e = edit())
+        {
+            for (auto& m : e->barMarks) top = juce::jmax (top, m.bar);
+            juce::Uuid seen = juce::Uuid::null();
+            for (auto& r : e->regions)
+            {
+                top = juce::jmax (top, r.barIn, r.barOut);
+                if (! r.windowId.isNull() && r.windowId != seen) { seen = r.windowId; if (auto* w = app.project.findTakeWindow (r.windowId)) top = juce::jmax (top, w->pieceBars); }
+            }
+        }
+        return barui::digitsFor (top);
+    }
+    barui::Host barsHost()
+    {
+        barui::Host h;
+        h.shown = [this] { return barsShown(); };
+        h.digits = [this] { return barDigits(); };
+        h.whyNot = [this] (double) { return viewing > 0 ? juce::String ("A frozen version is shown: its bar marks cannot be changed.") : juce::String(); };
+        h.add = [this] (double s, int bar) { auto* e = liveEdit(); if (e == nullptr || viewing > 0) return false; addBarMark (e->barMarks, s, bar); return true; };
+        h.moveTo = [this] (const juce::Uuid& id, double s) { if (auto* e = liveEdit()) if (auto* m = findBarMark (e->barMarks, id)) { m->seconds = juce::jmax (0.0, s); return true; } return false; };
+        h.set = [this] (const juce::Uuid& id, int bar, int repeat)
+        {
+            if (auto* e = liveEdit()) if (auto* m = findBarMark (e->barMarks, id)) { m->bar = juce::jlimit (0, kBarMarkMaxBar, bar); m->repeat = juce::jlimit (0, kBarMarkMaxRepeat, repeat); }
+        };
+        h.remove = [this] (const juce::Uuid& id) { if (auto* e = liveEdit()) removeBarMark (e->barMarks, id); };
+        h.changed = [this]                                                                       // (saved, and an undo step; the lane as high as its marks need)
+        {
+            if (auto* e = liveEdit()) sortBarMarks (e->barMarks);
+            if (barsH != wantBarsH()) { refreshBand(); updateSize(); }
+            app.project.changed();
+        };
+        h.say = [this] (const juce::String& t) { app.setNotice (t); };
+        return h;
+    }
+    barui::Controller bars { *this, barsHost(),
+        [this] (int x) { return juce::jmax (0.0, (double) (x - kNameW) / pixelsPerSecond); },
+        [this] (double s) { return xOf (s); } };
+public:
+    /** Key 9: the bar number is asked for at 'seconds' of the timeline, and the mark made there. */
+    void askBarMark (double seconds)
+    {
+        if (isFolded ("bars") && folds != nullptr) folds->set ("bars", false);                   // (the lane comes back: the mark is wanted in sight)
+        const int sy = viewport.getViewPositionY();
+        bars.nameW = viewport.getViewPositionX() + kNameW; bars.top = barsTop(); bars.stripH = barsH; bars.yOffset = sy > 0 ? sy : 0;
+        bars.askNew (juce::jmax (0.0, seconds));
+    }
+private:
+
     /** Every piece starts and ends with a short fade (25 ms unless changed). Its two outer corners are handles; the fade is drawn as a white slope. */
     void drawFadeHandles (juce::Graphics& g, juce::Rectangle<int> lane, const EditRegion& r, double rate, bool showIn, bool showOut)
     {
@@ -4050,6 +4141,7 @@ private:
         if (source != &app.project) { thumbsChanged = true; return; }      // a waveform was read a bit further: shown at the next tick (see timerCallback)
         tuneTakeOfFileKnown = false;                                       // (3.67.0: the takes' files may have changed - see tuningSegs)
         BusyLabel busyLabel ("updating the edit window after a change");
+        if (barsH != wantBarsH()) refreshBand();                           // (4.2.11: the bars lane is as high as its marks need - an undo, or marks brought along from a take)
         saver.saveFinished (thumbs, wavesFolder()); updateSize(); repaint();
     }
     void timerCallback() override
@@ -4857,6 +4949,7 @@ std::vector<lanefold::Lane> EditWindowComponent::foldableLanes() const
     if (timeline == nullptr) return out;
     out.push_back ({ "markers", "Markers" });
     if (timeline->viewing <= 0) out.push_back ({ "feedback", "Feedback (the listeners' comments)" });
+    out.push_back ({ "bars", "Bars" });                                        // (4.2.11)
     if (timeline->guideH() > 0) out.push_back ({ "guide", "Guide" });
     if (timeline->tuneH() > 0) out.push_back ({ "tuning", "Tuning" });
     if (timeline->videoH() > 0) out.push_back ({ "video", "Video" });
@@ -6072,6 +6165,15 @@ bool EditWindowComponent::keyPressed (const juce::KeyPress& k)
     }
     if (c == 'p') { markWholeSelected(); return true; }
     if ((c == '1' || c == '2') && ! k.getModifiers().isAnyModifierKeyDown()) { setFixMark (c == '1'); return true; }
+    if (c == '9' && ! k.getModifiers().isAnyModifierKeyDown())                 // 4.2.11: a bar mark at the playhead (the moving one while this edit plays, else the white one) - BarStrip.h
+    {
+        if (timeline->viewing > 0) { app.setNotice ("A frozen version is shown: its bar marks cannot be changed."); return true; }
+        double t = app.playheadSeconds();
+        if (! (t >= 0 && app.playInfo.kind == AppContext::PlayInfo::Kind::Edit && app.playInfo.id == editId)) t = timeline->cursorSeconds;
+        if (t < 0) { app.setNotice ("Bar mark: click on the timeline (or play the edit) to say where, then press 9."); return true; }
+        timeline->askBarMark (t);
+        return true;
+    }
     if (k == juce::KeyPress::F1Key && ! k.getModifiers().isAnyModifierKeyDown()) { snipAtPlayhead(); return true; }
     if (k == juce::KeyPress::F3Key && ! k.getModifiers().isAnyModifierKeyDown()) { setGlueMode (! timeline->glueMode); return true; }      // 3.35.0
     if (k == juce::KeyPress::escapeKey && timeline->glueMode) { setGlueMode (false); return true; }

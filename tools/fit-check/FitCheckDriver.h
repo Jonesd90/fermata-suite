@@ -96,6 +96,19 @@ public:
             add ("takewindow-tall", [this, take] { tallLanes (take); if (app.showTakeWindow) app.showTakeWindow (take); tallLanes (take, false); });   // 3.79.0: the tuning lane dragged taller, scale 100 c
             add ("align-take", [this, take] { app.tuningSet.scale = 25; if (app.showAlign) app.showAlign (false, take); });     // (the scale back: the scene before left it at 100)
         }
+        if (! take.isNull())
+            add ("takewindow-bars", [this, take, edit]                    // 4.2.11: the bars lane - bar marks on the first three takes, and two on the edit
+            {
+                if (auto* w = app.project.findTakeWindow (take); w != nullptr && w->groups.size() >= 3)
+                {
+                    for (auto& g : w->groups) g.barMarks.clear();
+                    td::addBarMark (w->groups[0].barMarks, 0.4, 1); td::addBarMark (w->groups[0].barMarks, 2.6, 12); td::addBarMark (w->groups[0].barMarks, 4.9, 12, 2);
+                    td::addBarMark (w->groups[1].barMarks, 1.2, 40, 4); td::addBarMark (w->groups[2].barMarks, 3.0, 165, 10);
+                }
+                if (auto* e = app.project.findEdit (edit)) { e->barMarks.clear(); td::addBarMark (e->barMarks, 1.0, 7); td::addBarMark (e->barMarks, 6.5, 40, 2); }
+                if (app.showTakeWindow) app.showTakeWindow (take);
+                if (! edit.isNull() && app.showEdit) app.showEdit (edit);
+            });
         if (! take.isNull() && ! edit.isNull())
             add ("takewindow-used", [this, take, edit]                    // 4.2.9: the "already used" overlay - the take window sends to the edit, and two of the
             {                                                             // edit's pieces are said to be parts of its first and third takes

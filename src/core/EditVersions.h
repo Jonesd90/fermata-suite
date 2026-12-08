@@ -91,6 +91,7 @@ public:
         was.sampleRate = e.sampleRate; was.regions = e.regions;
         for (auto& o : e.overdubs) overdubs.push_back ({ o.id.toString(), (double) o.startSample });
         for (auto& m : e.markers)  markers.push_back ({ m.id.toString(), m.seconds });
+        for (auto& m : e.barMarks) barMarks.push_back ({ m.id.toString(), m.seconds });                  // 4.2.11: the bar marks
         for (auto& f : e.feedback) feedback.push_back ({ f.key, f.seconds });
         for (auto& l : e.lanes) for (auto& p : l.pts) if (p.region.isNull()) points[p.id] = p.time;
         for (auto& a : e.areas) areas[a.id] = { a.from, a.to };                           // 3.50.0: the volume areas
@@ -110,6 +111,8 @@ public:
         };
         for (size_t i = 0; i < e.overdubs.size(); ++i) if (auto* t = then (overdubs, i, e.overdubs[i].id.toString())) e.overdubs[i].startSample = smp ((juce::int64) *t);
         for (size_t i = 0; i < e.markers.size(); ++i)  if (auto* t = then (markers, i, e.markers[i].id.toString()))   e.markers[i].seconds = sec (*t);
+        for (size_t i = 0; i < e.barMarks.size(); ++i) if (auto* t = then (barMarks, i, e.barMarks[i].id.toString())) e.barMarks[i].seconds = sec (*t);
+        sortBarMarks (e.barMarks);
         for (size_t i = 0; i < e.feedback.size(); ++i) if (auto* t = then (feedback, i, e.feedback[i].key))           e.feedback[i].seconds = sec (*t);
         e.fixIn = sec (fixIn); e.fixOut = sec (fixOut);
         if (e.fixIn >= 0.0 && e.fixOut >= 0.0 && e.fixOut <= e.fixIn) e.fixIn = e.fixOut = -1.0;      // (the marked music is in two places now, the wrong way round: nothing is marked)
@@ -133,6 +136,7 @@ public:
 private:
     EditDef was;                                                           // (its pieces and its sample rate: all mapSeconds reads)
     std::vector<std::pair<juce::String, double>> overdubs, markers, feedback;  // id (a comment flag's key) -> where it was
+    std::vector<std::pair<juce::String, double>> barMarks;                     // (4.2.11)
     std::map<juce::Uuid, juce::int64> points;
     std::map<juce::Uuid, std::pair<juce::int64, juce::int64>> areas;
     double fixIn = -1.0, fixOut = -1.0, playhead = 0.0;

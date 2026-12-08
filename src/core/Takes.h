@@ -39,6 +39,7 @@ struct TakeGroup
     bool         roomTone = false;          // marked (right-click) as the take that holds the room tone: nothing but the room, on every track (one take per take window)
     double       roomToneIn = -1.0, roomToneOut = -1.0;   // seconds of the take that are the room tone (-1 = the whole take)
     juce::String notes;                     // free text about this take (right-click the take); empty = none. Shown on hover and in the take sheet
+    std::vector<BarMark> barMarks;          // 4.2.11: the bar marks on this take (BarMarks.h; seconds from its start) - the take window's bars lane
     // 4.2.0: where the music is in this take (found by MusicFind.h between takes, or set by the person): the take window greys the rest, and the
     // Complete Session Takes export writes this part (with a few seconds either side). Saved with the take; not an undo step (like the recorder's fields).
     int          musicState = 0;            // 0 not looked at yet; 1 the music is [musicIn, musicOut); 2 looked at - no music in it

@@ -80,7 +80,7 @@ public:
         rate = e->sampleRate;
         from = (juce::int64) std::llround (e->fixIn * rate); to = (juce::int64) std::llround (e->fixOut * rate);
         base.regions = e->regions; base.overdubs = e->overdubs; base.lanes = e->lanes; base.fixIn = e->fixIn; base.fixOut = e->fixOut; base.insertIndex = e->insertIndex;
-        base.markers = e->markers; base.feedback = e->feedback; base.guide = e->guide; base.playheadSeconds = e->playheadSeconds;
+        base.markers = e->markers; base.barMarks = e->barMarks; base.feedback = e->feedback; base.guide = e->guide; base.playheadSeconds = e->playheadSeconds;
         // the piece the marked part lies in, and where that part is in its take
         for (auto& r : e->regions)
             if (from >= r.startSample && to <= r.endSample()) { piece = r; break; }
@@ -432,7 +432,7 @@ private:
     void restore (EditDef& e) const
     {
         e.regions = base.regions; e.overdubs = base.overdubs; e.lanes = base.lanes; e.fixIn = base.fixIn; e.fixOut = base.fixOut; e.insertIndex = base.insertIndex; e.insertSample = -1;
-        e.markers = base.markers; e.feedback = base.feedback; e.guide = base.guide; e.playheadSeconds = base.playheadSeconds;
+        e.markers = base.markers; e.barMarks = base.barMarks; e.feedback = base.feedback; e.guide = base.guide; e.playheadSeconds = base.playheadSeconds;
     }
     void audition (int rowIndex)
     {
@@ -460,7 +460,7 @@ private:
             if (auto* e = a->project.findEdit (id))
             {
                 e->regions = old.regions; e->overdubs = old.overdubs; e->lanes = old.lanes; e->fixIn = old.fixIn; e->fixOut = old.fixOut; e->insertIndex = old.insertIndex; e->insertSample = -1;
-                e->markers = old.markers; e->feedback = old.feedback; e->guide = old.guide; e->playheadSeconds = old.playheadSeconds;
+                e->markers = old.markers; e->barMarks = old.barMarks; e->feedback = old.feedback; e->guide = old.guide; e->playheadSeconds = old.playheadSeconds;
                 a->project.changed();
             }
         }, true, editId);
@@ -482,7 +482,7 @@ private:
     struct Base
     {
         std::vector<EditRegion> regions, overdubs; std::vector<AutoLane> lanes; double fixIn = -1.0, fixOut = -1.0; int insertIndex = -1;
-        std::vector<Marker> markers; std::vector<FeedbackNote> feedback; EditGuide guide; double playheadSeconds = 0.0;
+        std::vector<Marker> markers; std::vector<BarMark> barMarks; std::vector<FeedbackNote> feedback; EditGuide guide; double playheadSeconds = 0.0;
     };
 
     AppContext& app;

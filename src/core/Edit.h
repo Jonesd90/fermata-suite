@@ -3,6 +3,7 @@
 #include <map>
 #include "Automation.h"
 #include "Markers.h"
+#include "BarMarks.h"
 #include "Feedback.h"
 
 namespace td
@@ -508,6 +509,7 @@ struct EditDef
     // ---- automation (drawn in the edit window; only plays from the edit) ----
     bool                 showLtc = false;       // the LTC track's row is shown in this edit window (the triangle button)
     std::vector<Marker>  markers;               // quick markers along the top of this edit window (not part of undo)
+    std::vector<BarMark> barMarks;              // 4.2.11: the bar marks on this edit's timeline (BarMarks.h; seconds on it) - its bars lane. Part of undo.
     std::vector<FeedbackNote> feedback;         // listeners' comments (Include Feedback Form / imported marker lists), drawn as flags on this edit window (not part of undo)
     bool                 showFeedback = true;
     /** 3.51.0 (asked for on 10 November 2026: "attach scores to each Edit window. It just needs to be one"): the score that goes with this edit -
@@ -1260,6 +1262,7 @@ struct EditDef
         const double dsec = (double) delta / sampleRate, fsec = (double) from / sampleRate;
         for (auto& o : overdubs) if (o.startSample >= from) o.startSample = juce::jmax ((juce::int64) 0, o.startSample + delta);
         for (auto& m : markers) if (m.seconds >= fsec) m.seconds = juce::jmax (0.0, m.seconds + dsec);
+        for (auto& m : barMarks) if (m.seconds >= fsec) m.seconds = juce::jmax (0.0, m.seconds + dsec);      // (4.2.11: the bar marks stay over their music too)
         for (auto& f : feedback) if (f.seconds >= fsec) f.seconds = juce::jmax (0.0, f.seconds + dsec);
         if (fixIn >= fsec) fixIn = juce::jmax (0.0, fixIn + dsec);
         if (fixOut >= fsec) fixOut = juce::jmax (0.0, fixOut + dsec);

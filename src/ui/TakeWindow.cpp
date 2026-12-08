@@ -12,6 +12,7 @@
 #include "../core/AudioFormats.h"
 #include "ClipName.h"
 #include "DirtyRuns.h"
+#include "BarStrip.h"
 #include "TuningLine.h"
 #include "../core/StereoJoin.h"
 #include "KeyMap.h"
@@ -264,7 +265,16 @@ public:
         thin line). The window owns the folds; refreshBand() works the heights out again. */
     lanefold::Folds* folds = nullptr;
     bool isFolded (const char* lane) const { return folds != nullptr && folds->isFolded (lane); }
-    int markH = markerui::kStripH, rulerH = 34 + markerui::kStripH;
+    int markH = markerui::kStripH, rulerH = 34 + markerui::kStripH + barui::stripHeight (false);
+    int barsH = barui::stripHeight (false);  // 4.2.11: the bars lane (BarStrip.h), between the marker strip and the times: y markH .. markH + barsH (0: folded away)
+    /** The bars lane's height now: folded away, for the bar numbers alone, or with the line above them that the repeat marks ("2nd") stand on. */
+    int wantBarsH() const
+    {
+        if (isFolded ("bars")) return 0;
+        bool anyRepeat = false;
+        if (auto* w = const_cast<TakeTimeline*> (this)->def()) for (auto& g : w->groups) for (auto& m : g.barMarks) anyRepeat = anyRepeat || m.repeat > 0;
+        return barui::stripHeight (anyRepeat);
+    }
     int wantLaneH() const { return kBannerH + (app.tuningShow ? (isFolded ("tuning") ? lanefold::kFoldedH : (folds != nullptr ? folds->height ("tuning", tuning::kLaneH) : tuning::kLaneH)) : 0); }
     // ---- 3.79.0: the tuning lane's height, by dragging the line under it (LaneFold.h: onJoin)
     bool onTuneJoin (const juce::MouseEvent& e) const       // (e: in the band's own coordinates)
@@ -281,13 +291,14 @@ public:
     }
     void refreshBand (bool relayout = true)
     {
-        markH = isFolded ("markers") ? 0 : markerui::kStripH; rulerH = 34 + markH;
+        markH = isFolded ("markers") ? 0 : markerui::kStripH;
+        barsH = wantBarsH(); rulerH = 34 + markH + barsH;
         laneH = wantLaneH();
         if (relayout) { applyHeightLevel(); repaint(); }
     }
     std::function<int()> lanesFolded;                               // how many of the window's lanes are folded (lights the LANES key)
     std::function<void (juce::Rectangle<int>)> onLanesKey;         // the LANES key clicked: the window shows its menu (by this area, on the screen)
-    juce::Rectangle<int> lanesKeyBox (int sx) const { return lanefold::keyBox (sx, markH + 8); }      // (in the names column, beside the ruler)
+    juce::Rectangle<int> lanesKeyBox (int sx) const { return lanefold::keyBox (sx, markH + barsH + 8); }      // (in the names column, beside the ruler)
     bool foldGesture = false;
     /** A click on a lane's triangle, on the folded tuning lane or on the LANES key does that (true: it was one of them). e: in the band's own
         coordinates (shifted down by 'shift' when the band is held at the top of a scrolled window). */
@@ -306,6 +317,7 @@ public:
         auto tri = [&] (int top) { return inNames && lanefold::triangleBox (sx, kNameW, top).expanded (3, 0).contains (p); };
         auto fold = [&] (const char* lane, bool f) { if (e.mods.isPopupMenu()) { if (onLanesKey) onLanesKey (localAreaToGlobal (juce::Rectangle<int> (p.x, p.y + shift, 1, 1))); } else folds->set (lane, f); return true; };
         if (markH > 0 && e.y < markH && tri (0)) return fold ("markers", true);
+        if (barsH > 0 && e.y >= markH && e.y < markH + barsH && tri (markH)) return fold ("bars", true);      // (4.2.11)
         const int tt = rulerH + kBannerH;
         if (tuneH() > 0 && e.y >= tt && e.y < tt + tuneH())
         {
@@ -329,6 +341,10 @@ public:
         }
         if (markH > 0 && p.y < markH && lanefold::triangleBox (sx, kNameW, 0).expanded (3, 0).contains (p))
             return "Fold the marker strip away, to give the tracks more room (the LANES key, beside the ruler, brings it back).";
+        if (barsH > 0 && p.y >= markH && p.y < markH + barsH)
+            return lanefold::triangleBox (sx, kNameW, markH).expanded (3, 0).contains (p)
+                     ? juce::String ("Fold the bars lane away, to give the tracks more room (the LANES key, beside the ruler, brings it back).")
+                     : juce::String ("The bars lane: press 9 to mark the bar at the playhead. Right-click a bar mark for its number, a repeat mark, or to delete it; drag it to move it.");
         return {};
     }
     int shownTuningGen = -1, shownLiveGen = -1;
@@ -632,6 +648,7 @@ public:
         profGrid.next ("grid");
         g.setColour (theme::ruler); g.fillRect (0, 0, getWidth(), rulerH);
         if (markH > 0) { g.setColour (juce::Colours::black.withAlpha (0.22f)); g.fillRect (0, 0, getWidth(), markH); }   // the marker strip (3.72.0: unless folded away)
+        if (barsH > 0) { g.setColour (juce::Colours::black.withAlpha (0.12f)); g.fillRect (0, markH, getWidth(), barsH); g.setColour (theme::border.withAlpha (0.6f)); g.fillRect (0, markH, getWidth(), 1); }   // the bars lane (4.2.11)
         // the labelled lines, and fainter unlabelled ones between them: 5 s -> every 1 s, 1 s -> every 0.5 s, then 0.25 s (two zoom steps), then 0.1 s however far in.
         // 3.23.0: far out the labels step on past 5 minutes (10, 15, 30 min, 1 h ...) so the times never run into each other (timefmt::rulerSteps)
         const auto ruler = timefmt::rulerSteps (pixelsPerSecond);
@@ -647,7 +664,7 @@ public:
         {
             const int x = kNameW + (int) (s * pixelsPerSecond);
             g.setColour (theme::grid); g.drawVerticalLine (x, (float) rulerH - 12, (float) getHeight());
-            g.setColour (theme::dimText); g.setFont (12.0f); g.drawText (formatTimeShort (s, 0), x + 3, 3 + markH, 64, 16, juce::Justification::left);
+            g.setColour (theme::dimText); g.setFont (12.0f); g.drawText (formatTimeShort (s, 0), x + 3, 3 + markH + barsH, 64, 16, juce::Justification::left);
         }
         g.setColour (theme::border); g.fillRect (0, rulerH - 1, getWidth(), 1);
         profGrid.next ("takes");
@@ -960,6 +977,13 @@ public:
             g.fillPath (tri);
         }
 
+        // 4.2.11: the bar marks - their flags in the bars lane, a faint line down from each (the lines stay when the lane is folded away, as the markers' do)
+        if (const auto shown = barsShown(); ! shown.empty())
+        {
+            const int left = viewport.getViewPositionX() + kNameW;
+            if (barsH > 0) barui::paintFlags (g, shown, [this] (double s) { return xOf (s); }, left, markH, barsH, getHeight(), bars.draggedId(), barDigits());
+            else for (auto& m : shown) if (const int x = xOf (m.seconds); x >= left) { g.setColour (barui::flagColour().withAlpha (0.32f)); g.fillRect (x, rulerH, 1, juce::jmax (0, getHeight() - rulerH)); }
+        }
         if (w->showMarkers && markH > 0) markerui::paintFlags (g, w->markers, [this] (double s) { return xOf (s); }, viewport.getViewPositionX() + kNameW, getHeight(), markers.draggedId());
         else if (w->showMarkers)                                                       // (3.72.0: its strip folded away - the markers' faint lines stay)
             for (auto& m : w->markers)
@@ -1031,6 +1055,12 @@ public:
                 g.drawText (w->showMarkers ? "Markers" : "Markers (hidden)", sx + 6, 0, kNameW - 30, markH, juce::Justification::centredLeft, true);
                 lanefold::paintTriangle (g, lanefold::triangleBox (sx, kNameW, 0).withHeight (markH), true, c);
             }
+            if (barsH > 0)                                                                                   // 4.2.11: the bars lane's name and triangle
+            {
+                g.setColour (barui::flagColour()); g.setFont (juce::FontOptions (10.5f, juce::Font::bold));
+                g.drawText ("Bars  (key 9)", sx + 6, markH, kNameW - 30, barsH, juce::Justification::centredLeft, true);
+                lanefold::paintTriangle (g, lanefold::triangleBox (sx, kNameW, markH).withHeight (barsH), true, barui::flagColour());
+            }
             lanefold::paintKey (g, lanesKeyBox (sx), lanesFolded ? lanesFolded() : 0);
         }
         if (shownMods != 0 && (headerPass || viewport.getViewPositionY() == 0)) modhint::paint (g, { sx, 0, kNameW, top }, shownMods, modifierHints (shownMods));
@@ -1047,6 +1077,8 @@ public:
         markers.setNameWidth (viewport.getViewPositionX() + kNameW);
         markers.yOffset = hdrShift;
         if (w->showMarkers && markH > 0 && markers.mouseDown (e)) return;                    // the marker strip along the top: right-click for Add Marker / Clear All; drag a marker
+        bars.nameW = viewport.getViewPositionX() + kNameW; bars.top = markH; bars.stripH = barsH; bars.yOffset = hdrShift;
+        if (barsH > 0 && bars.mouseDown (e)) return;                                         // 4.2.11: the bars lane under it: right-click, double-click or drag a bar mark
         flagDrag = 0;
         if (! e.mods.isPopupMenu() && (flagDrag = editFlagAt (*w, e.getPosition(), ! e.mods.isAnyModifierKeyDown())) != 0) return;       // grab mark 1 / 2 (its flag, or 3.25.0 its line) to move it
         if (! e.mods.isPopupMenu() && ! e.mods.isAnyModifierKeyDown() && (musicDrag = musicEdgeAt (*w, e.getPosition(), musicDragTake)) != 0) return;      // 4.2.0: an edge of a take's music
@@ -1303,6 +1335,7 @@ public:
             return;
         }
         if (markers.mouseDrag (e)) return;
+        if (bars.mouseDrag (e)) return;
         if (fadeDrag != 0)
         {
             if (auto* fg = w->findGroup (fadeTake))
@@ -1407,6 +1440,7 @@ public:
             repaint(); return;
         }
         if (markers.mouseUp (e)) return;
+        if (bars.mouseUp (e)) return;
         if (! markDragTake.isNull() && ! markActive && markAlt)            // 3.25.0: Ctrl + Alt + click (no drag) on a track inside the marks: that track in or out
             if (auto* w = def(); w != nullptr && w->editTake == markDragTake && w->editIn >= 0.0 && w->editOut > w->editIn && markAnchor >= w->editIn && markAnchor <= w->editOut)
                 if (auto* grp = w->findGroup (markDragTake))
@@ -1516,6 +1550,95 @@ private:
         [this] (int x) { return juce::jmax (0.0, (double) (x - kNameW) / pixelsPerSecond); },
         [this] (double s) { return xOf (s); },
         [this] { app.project.markDirty(); } };
+
+    // ---- 4.2.11: the bars lane (BarStrip.h). A take window's bar marks belong to their takes (TakeGroup::barMarks, seconds in the take).
+    /** Every bar mark of the window, where it is on the window's timeline. */
+    std::vector<barui::Shown> barsShown() const
+    {
+        std::vector<barui::Shown> out;
+        if (auto* w = const_cast<TakeTimeline*> (this)->def())
+            for (auto& g : w->groups)
+                for (auto& m : g.barMarks) out.push_back ({ m.id, g.startSeconds + m.seconds, m.bar, m.repeat });
+        return out;
+    }
+    /** The take a bar mark at that place of the timeline would be on: the one that lies there, or - past the end of what is saved of it - the
+        one being recorded. Null: between takes. */
+    TakeGroup* barTakeAt (double seconds)
+    {
+        auto* w = def();
+        if (w == nullptr) return nullptr;
+        if (auto* at = w->takeAt (seconds)) return w->findGroup (at->id);
+        if (app.engine.isRecording())
+            if (auto* g = w->findGroup (app.engine.currentTakeId()); g != nullptr && seconds >= g->startSeconds) return g;
+        return nullptr;
+    }
+    /** How many digits this window's bar numbers are written with: those of the highest bar it knows of - the bars in the piece (the Bars
+        window), the bars its takes are said to cover, and the bar marks themselves. With hundreds of bars, bar 1 is "001" and 52 "052". */
+    int barDigits() const
+    {
+        int top = 0;
+        if (auto* w = const_cast<TakeTimeline*> (this)->def())
+        {
+            top = juce::jmax (top, w->pieceBars);
+            for (auto& g : w->groups) { top = juce::jmax (top, g.barIn, g.barOut); for (auto& m : g.barMarks) top = juce::jmax (top, m.bar); }
+        }
+        return barui::digitsFor (top);
+    }
+    barui::Host barsHost()
+    {
+        barui::Host h;
+        h.shown = [this] { return barsShown(); };
+        h.digits = [this] { return barDigits(); };
+        h.whyNot = [this] (double s) { return barTakeAt (s) != nullptr ? juce::String() : juce::String ("A bar mark goes on a take: put the playhead on one first (or right-click the bars lane above a take)."); };
+        h.add = [this] (double s, int bar)
+        {
+            auto* g = barTakeAt (s);
+            if (g == nullptr) return false;
+            const double len = g->lengthSeconds();
+            addBarMark (g->barMarks, len > 0.0 ? juce::jlimit (0.0, len, s - g->startSeconds) : juce::jmax (0.0, s - g->startSeconds), bar);      // (no length yet: it is being recorded)
+            return true;
+        };
+        h.moveTo = [this] (const juce::Uuid& id, double s)
+        {
+            if (auto* w = def())
+                for (auto& g : w->groups)
+                    if (auto* m = findBarMark (g.barMarks, id))
+                    {
+                        const double len = g.lengthSeconds();
+                        m->seconds = len > 0.0 ? juce::jlimit (0.0, len, s - g.startSeconds) : juce::jmax (0.0, s - g.startSeconds);      // (it stays on its take)
+                        return true;
+                    }
+            return false;
+        };
+        h.set = [this] (const juce::Uuid& id, int bar, int repeat)
+        {
+            if (auto* w = def()) for (auto& g : w->groups) if (auto* m = findBarMark (g.barMarks, id)) { m->bar = juce::jlimit (0, kBarMarkMaxBar, bar); m->repeat = juce::jlimit (0, kBarMarkMaxRepeat, repeat); }
+        };
+        h.remove = [this] (const juce::Uuid& id) { if (auto* w = def()) for (auto& g : w->groups) removeBarMark (g.barMarks, id); };
+        h.changed = [this]                                                                       // (saved, and an undo step; the lane as high as its marks need)
+        {
+            if (auto* w = def()) for (auto& g : w->groups) sortBarMarks (g.barMarks);
+            if (barsH != wantBarsH()) refreshBand();
+            app.project.changed();
+        };
+        h.say = [this] (const juce::String& t) { app.setNotice (t); };
+        return h;
+    }
+    barui::Controller bars { *this, barsHost(),
+        [this] (int x) { return juce::jmax (0.0, (double) (x - kNameW) / pixelsPerSecond); },
+        [this] (double s) { return xOf (s); } };
+    /** Key 9: the bar number is asked for at the playhead (where the music is, when it plays or records), and the mark made there. */
+    void addBarMarkAtPlayhead()
+    {
+        auto* w = def();
+        if (w == nullptr) return;
+        if (isFolded ("bars") && folds != nullptr) folds->set ("bars", false);                  // (the lane comes back: the mark is wanted in sight)
+        double sec = 0.0;
+        const auto* g = markPoint (sec);
+        const int sy = viewport.getViewPositionY();
+        bars.nameW = viewport.getViewPositionX() + kNameW; bars.top = markH; bars.stripH = barsH; bars.yOffset = sy > 0 ? sy : 0;
+        bars.askNew (g != nullptr ? g->startSeconds + sec : juce::jmax (0.0, w->playheadSeconds));
+    }
 
     bool scrubMoved = false;
     /** While a take of this window is playing, moving the playhead makes the music carry on from the new spot (no need to stop first). */
@@ -2333,6 +2456,7 @@ private:
         paintprof::Scope prof ("take timeline change", "save thumbnails");
         saver.saveFinished (thumbs, wavesFolder());
         pruneLeft = thumbs.size();                                         // look again, a few at a time, for waveforms whose audio file has gone
+        if (barsH != wantBarsH()) refreshBand (false);                     // (4.2.11: the bars lane is as high as its marks need - an undo may have changed that)
         prof.next ("update size"); updateSize();
         repaint();
         prof.finish();
@@ -2605,7 +2729,7 @@ struct ScrollRepaintViewport : public juce::Viewport
 /** 3.72.0: the lanes above the tracks just now (the LANES key's menu). */
 std::vector<lanefold::Lane> TakeWindowComponent::foldableLanes() const
 {
-    std::vector<lanefold::Lane> out { { "markers", "Markers" } };
+    std::vector<lanefold::Lane> out { { "markers", "Markers" }, { "bars", "Bars" } };      // (bars: 4.2.11)
     if (app.tuningShow) out.push_back ({ "tuning", "Tuning" });
     return out;
 }
@@ -3331,6 +3455,7 @@ bool TakeWindowComponent::keyPressed (const juce::KeyPress& k)
         }
         if (c == '1') { editMarkIn();  return true; }
         if (c == '2') { editMarkOut(); return true; }
+        if (c == '9' && ! k.getModifiers().isAnyModifierKeyDown()) { timeline->addBarMarkAtPlayhead(); return true; }      // 4.2.11: a bar mark at the playhead (BarStrip.h)
         if (c == '5') { if (auto* w5 = def()) { const auto oldTake = w5->editTake; const double oldIn = w5->editIn, oldOut = w5->editOut; const bool rows = ! w5->editTracks.empty(); w5->editTake = juce::Uuid::null(); w5->editIn = w5->editOut = -1.0; w5->editTracks.clear(); marksSet (oldTake, oldIn, oldOut); if (rows) timeline->repaint(); } return true; }     // 5: take both Edit flags away
         if (c == '3') { toEdit (false); return true; }
         if (c == '4') { toEdit (true);  return true; }                  // 4: put it at the edit's playhead over the same length of what is there

@@ -3071,6 +3071,15 @@ juce::String AppContext::copyMarkedToEdit (const juce::Uuid& windowId, bool atEd
     if (! e->trackIds.empty())
         for (auto& f : g->files)
             if (std::find (e->trackIds.begin(), e->trackIds.end(), f.trackId) == e->trackIds.end()) e->trackIds.push_back (f.trackId);
+    // 4.2.11 (asked for on 8 December 2026): the take's bar marks inside the part sent come along into the edit's bars lane, each where its
+    // music now is (BarMarks.h: bringBarMarks). Not with an overdub: that is laid over music that has its own.
+    if (! w->overdub && ! g->barMarks.empty())
+        for (auto& placed : e->regions)
+            if (placed.id == r.id)
+            {
+                bringBarMarks (e->barMarks, g->barMarks, (double) placed.srcIn / rate, (double) placed.srcOut / rate, (double) placed.startSample / rate);
+                break;
+            }
     // (the 1 / 2 marks stay where they are after the take is sent: they are only replaced by new ones, or taken away with 5)
     project.changed();
     if (editIdOut) *editIdOut = e->id;

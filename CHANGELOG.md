@@ -6,6 +6,60 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.2.11
+Built 8 December 2026 (the conversation for both programs), with Claude Fable. The bars lane.
+
+Asked for on 8 December 2026: "ANOTHER lane ... a bars lane. It will simply let the user mark into the horizontal area of the take or edit
+window what the bar number is at that point. For very reperative music it's great to have anchor points to show where we are at any point. The
+user simply presses, say, 9, and it drops a marker in (like the standard markers but in it's own lane) and the user just writes in what bar it
+is ... there should also be an option for repeats so it could be '40 - 2nd time' or '65 - 4th time' (the user will be able to right click an
+inserted bar number and click 'Add repeat mark' and then they write which number of repeat it is ...). Some music may repeat things up to 10
+times ... I think the bar numbers display would go above the time. It should be in both the edit and take window ... They are not necessary
+linked to anything and a user, obviously, will be able to mark (in the take window) the same bar in many different places". And, asked whether
+the bar marks inside a part sent to the edit should come along into the edit's bars lane: "Yes".
+- **A bars lane in the take window and the edit window**, above the times (under the marker strip; in the edit window under the comments'
+  strip): violet flags with the bar number, each with a faint line down the window.
+- **How a mark looks** (asked for the same day, before this build went out: "just the numbers ... if there are hundreds of bars ... the
+  numbering will automatically make itself write 001 or 052, even if the user just types 1 or 52. Then for the repeated bit ... a sort of
+  smaller font 1st, 2nd, 3rd 4th ... above the bar number ... like in Microsoft Word when you write 2nd"; and, shown a first picture: "the 1st,
+  2nd, 3rd etc bits could actually go directly above the bar number ... the purple TAB they sit in should be MUCH tighter to the text ... They
+  will also need to dissappear and just show a few of them if the user zooms out and they begin crossing over the top of one another"):
+  - a small violet tab, two pixels of violet round the text, with the bar number alone - written with as many digits as the highest bar
+    number the window knows of (the bars in the piece from the Bars window, the bars the takes are said to cover, the bar marks themselves):
+    with hundreds of bars 1 is "001" and 52 is "052";
+  - a repeat mark directly above the number, smaller, its "st / nd / rd / th" smaller again and higher, as Word writes "2nd". The lane is
+    one line higher while any mark of the window has a repeat mark, and no higher than the numbers need otherwise;
+  - zoomed out, a tab that would run into the one before it is not shown (nor its line), so a few stay readable and none lie on top of each
+    other; zoom in and they are all there. The mouse finds the ones that are shown.
+- **Key 9** puts a bar mark at the playhead: a small box opens there, type the bar number, press Enter. While the music plays or records the
+  mark goes where the music was when 9 was pressed. Esc, or a click elsewhere: no mark.
+- **Right-click a bar mark**: change its number; **Add repeat mark** (type which time through it is - 2 for "2nd", 4 for "4th", up to 99th); change or take the repeat mark away; delete the bar mark. **Double-click**: its number. **Drag**: move it. **Right-click the bare
+  lane**: a bar mark there.
+- **In the take window a bar mark belongs to its take**: it goes where the take goes, and can only be put on a take (between takes a line on
+  screen says so). The same bar can be marked in as many takes, and as many times, as you like.
+- **In the edit window bar marks lie on the timeline and stay over their music** when pieces are put in, taken out or slid, as the markers do.
+- **A part of a take sent to the edit brings its bar marks along** (keys 3 and 4, and Shift + 4), each where its music now is. A mark of the
+  edit with the same bar and repeat inside that stretch is replaced, so the same mark is never there twice. Not with an overdub.
+- **Part of undo and redo** in both windows: a bar mark made, moved, renumbered, given a repeat mark or deleted.
+- **They are linked to nothing else**: not to the bars a take is said to cover, the bar finder or take matching.
+- **The lane folds away** like the others: its triangle beside "Bars (key 9)" in the names column, or the LANES key's menu. Folded, the marks'
+  faint lines stay; pressing 9 opens the lane again.
+- Saved with the project (on the take, and on the edit with each of its frozen versions; a frozen version's marks cannot be changed). A take
+  being recorded keeps its bar marks in its take-notes file as well, with its markers.
+- The hot keys page lists key 9 and the lane's mouse actions.
+- **Shared:** `src/core/BarMarks.h` (new), `src/core/Takes.h`, `src/core/Edit.h`, `src/core/EditVersions.h`, `src/core/Project.cpp` (the marks,
+  saved and in undo), `src/ui/HotKeysLines.h` (the new lines). fermata:Live 0.10.41 reads and keeps bar marks; it has no bars lane.
+  COMPATIBILITY.md has the new keys (still contract 3).
+
+### Checked here
+- A new core test (40 checks): what a mark shows (1st, 2nd, 3rd ... 11th ... 21st); written and read; an edit's marks follow a piece put in,
+  taken out and slid; marks coming along from a take (also one already there, and marks at the very ends of the part); saved and reopened in a
+  project on a take and on an edit; undo and redo of all of it. All the core tests, the key map check, the shared-code check, fermata:Live's
+  check, the Windows-code check. Both windows drawn off the screen with bar marks: the lane, the tabs with their numbers (001, 052), the
+  repeat marks above them, the lines; a crowded row thinned out.
+- **Not tried here:** key 9 and the number box with a real keyboard; the right-click menu, double-click and drag with a mouse; 9 while playing
+  or recording. The full six checks were not run (last run three builds ago, on 4.2.8) - only those named above.
+
 ## 4.2.10
 Built 7 December 2026 (the conversation for both programs), with Claude Fable. The take window's marks 1 and 2 in undo and redo.
 

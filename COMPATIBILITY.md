@@ -150,6 +150,12 @@ copies it like everything else, which is fine.
   `insertIndex`, as before): fermata:Live keeps it. An older fermata ignores `insertSample` and looks for bounces in `Bounced Media` (it makes
   that folder again, empty, beside the renamed one: harmless).
 
+- **Bar marks** (fermata 4.2.11, fermata:Live 0.10.41, still contract 3; `src/core/BarMarks.h`): a take in a take window's file and an edit
+  (in its `.fmedit` file, and each of its frozen versions) may have `barMarks`, a list of `{ "id", "t": seconds, "bar": number, "repeat":
+  which time through (only when set) }` - on a take, seconds from its start; on an edit, seconds on its timeline. Optional; fermata:Live
+  reads and keeps them (it has no bars lane); an older fermata or fermata:Live ignores them and drops them when it saves that window. A take
+  being recorded keeps them in its take-notes file too.
+
 - **Where the music is** (fermata 4.2.0, fermata:Live 0.10.32, still contract 3): a take in a take window's file may have `music`
   (`{ "state": 1 or 2, "in": samples, "out": samples, "hand": true }` - 1: the music is [in, out) of the take, 2: none in it; absent: not looked
   at yet) and the window `findMusic`. Both optional; fermata:Live keeps them; an older fermata ignores them (and drops them when it saves that

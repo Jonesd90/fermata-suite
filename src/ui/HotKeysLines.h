@@ -57,6 +57,7 @@ inline const std::vector<Line>& fermataLines()
         { "Take window", "1 / 2", "Mark 1 / mark 2 at the playhead, in the take under it." },
         { "Take window", "P", "Marks 1 and 2 round the whole of the selected take, on every track (then Ctrl + Alt + click tracks inside them to mark only those)." },
         { "Take window", "5", "Take marks 1 and 2 away." },
+        { "Take window", "9", "A bar mark at the playhead, on the take under it: type the bar number and press Enter (the bars lane, above the times). While it plays or records: where the music was when 9 was pressed." },
         { "Take window", "0", "Start or stop this take window's tempo map click (its count-in, then from its start bar; built with the window's Tempo map button). Recording or not: stopping the click never stops the recording, and stopping the recording stops the click." },
         { "Take window", "Enter", "Open ReTouch, DeClick & Denoise for the part between marks 1 and 2 (or the take selected whole)." },
         { "Take window", "3", "Send the marked part to the edit, after its last piece." },
@@ -118,6 +119,7 @@ inline const std::vector<Line>& fermataLines()
         // ---------------------------------------------------------------------------------------------------- take and edit windows: markers and the clock
         { "Take and edit windows: markers and the clock", "right-click", "The marker line (with Markers shown): add a marker, or clear them all." },
         { "Take and edit windows: markers and the clock", "right-click / double-click", "A marker: rename or delete it / rename it." },
+        { "Take and edit windows: markers and the clock", "right-click / double-click / drag", "A bar mark (the bars lane): its number, a repeat mark (2nd, 3rd ... time) or delete it / its number / move it. Right-click the bare lane: a bar mark there." },
         { "Take and edit windows: markers and the clock", "right-click", "The big clock: show the position as time, minutes:seconds, timecode or samples; the timecode frame rate and start; copy; go to a time." },
         { "Take and edit windows: markers and the clock", "double-click", "The big clock: type a time and go there." },
 
@@ -126,6 +128,7 @@ inline const std::vector<Line>& fermataLines()
         { "Edit window", "1 / 2", "Mark 1 / mark 2 at the playhead (where you clicked, when nothing plays): the part the pitch, repair and ReHarmoniSer tools work on, and Loop plays." },
         { "Edit window", "P", "Marks 1 and 2 round the selected pieces, exactly at their start and end, on every track (then Ctrl + Alt + click tracks inside them to mark only those)." },
         { "Edit window", "5", "Take marks 1 and 2 away." },
+        { "Edit window", "9", "A bar mark at the playhead (where you clicked, when nothing plays): type the bar number and press Enter (the bars lane, above the times)." },
         { "Edit window", "Enter", "Open ReTouch, DeClick & Denoise for the part between marks 1 and 2." },
         { "Edit window", "H", "Open the ReHarmoniSer for the part between marks 1 and 2." },
         { "Edit window", "T", "Open the selected join (a numbered flag) in the Trim window; with a piece selected, the join before it." },

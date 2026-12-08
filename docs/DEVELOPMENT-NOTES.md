@@ -2620,6 +2620,34 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.2.11 - the bars lane (8 December 2026)
+
+- `src/core/BarMarks.h`: `BarMark { id, seconds, bar, repeat }`, `barMarkText` / `ordinal`, `addBarMark` (kept in order of time),
+  `bringBarMarks`, `barMarksToVar / FromVar`. `TakeGroup::barMarks` (seconds in the take) and `EditDef::barMarks` (seconds on the timeline).
+- Where an edit's markers go, its bar marks go: `EditDef::rippleAfter`, `editversions::Riders` (pieces slid), the Find other versions
+  audition's `base` (VersionsWindow.h). A frozen version has them because it is a whole `EditDef`.
+- Project.cpp: `"barMarks"` on a take and on an edit (written only when there are some); `hashBarMarks` in both undo hashes - nothing is
+  added for an empty list, so every hash of a window without bar marks is what it was; `restorePiece` copies a take's (`lg->barMarks`),
+  an edit's come back with its snapshot. Unlike the markers they are NOT kept as they are through an undo: they are part of it. The
+  take-notes file of a recording take has them too.
+- The look: `barui::partsOf (bar, repeat, digits)` - the number padded to `digits` (`digitsFor` of the highest bar the window knows:
+  `barDigits()` in each timeline); the repeat on a line of its own above it (`kRepeatH`), its count in `repeatFont` and its suffix in
+  `suffixFont`, higher. The tab is the text and `kPad` round it, standing on the lane's bottom edge. `stripHeight (anyRepeat)` is the lane's
+  height: the windows' `wantBarsH()`, looked at again in `Host::changed` and in their project-change callbacks (an undo, marks brought
+  along). `barui::visible` thins the marks out left to right (a tab needs `gap` pixels after the one before it); `paintFlags` and the
+  controller's hit test both go by it. `barMarkText` in the core ("40 - 2nd time") is only for text elsewhere.
+- `src/ui/BarStrip.h` (`barui`): `paintFlags`, `NumberBox` (digits only, in a CallOutBox), `Controller` with a `Host` the window fills in
+  (`shown / add / moveTo / set / remove / changed / whyNot / say`). The mark is made when the number is entered, at the time captured when
+  9 was pressed (`askNew`). Every change ends in `Host::changed` -> `project.changed()` (an undo step).
+- Take window: `barsH` between `markH` and the times (`rulerH = 34 + markH + barsH`, so everything measured from `rulerH` moved with it);
+  `barTakeAt` gives the take at a place (the one being recorded past its saved length); a mark dragged stays on its take.
+- Edit window: `barsTop() = markH + fbH`, `insY` after it. Not while a frozen version is shown (`viewing > 0`).
+- `AppContext::copyMarkedToEdit` finds the piece it placed by its id and calls `bringBarMarks` with that piece's `srcIn / srcOut /
+  startSample`.
+- Lane id "bars" in both windows' `foldableLanes`. In the off-screen check: the scene "takewindow-bars".
+- A test that the undo hash of a reloaded window equals the original's fails for reasons that have nothing to do with bar marks (what
+  loading sets up); the test compares what the marks themselves add to the hash.
+
 ## 4.2.10 - the take window's marks 1 / 2 in undo and redo (7 December 2026)
 
 - The marks (`TakeWindowDef::editTake / editIn / editOut / editTracks`) are still NOT in `undoHash (TakeWindowDef)` - `windowsChangedSinceKept`

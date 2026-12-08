@@ -8,6 +8,13 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.41
+Built 8 December 2026 (the conversation for both programs), with fermata 4.2.11. Nothing of fermata:Live's own changed.
+- **Shared:** bar marks (fermata's new bars lane; `src/core/BarMarks.h`, and in `Takes.h`, `Edit.h`, `EditVersions.h`, `Project.cpp`): a take
+  and an edit may have a list `barMarks` in the project's files. fermata:Live reads them and writes them back as they were; it shows none.
+  `src/ui/HotKeysLines.h` has fermata's new lines (key 9 in its take and edit windows).
+- To test: fermata:Live opens, records and plays as before; a project with bar marks made in fermata still has them after fermata:Live saved it.
+
 ## 0.10.40
 Built 7 December 2026 (the conversation for both programs), with fermata 4.2.10. Nothing of fermata:Live's own changed.
 - **Shared:** `src/core/Project.h`, `src/core/Project.cpp` - the undo history: a take window's marks 1 / 2 (fermata's keys 1 and 2) are part

@@ -4266,6 +4266,107 @@ int main()
         Project::putMarks (w0, {}); p.undoReset();
     }
 
+    SECTION ("4.2.11 bar marks: what they show; saved and read; they move with the music in an edit; they come along from a take; part of undo");
+    {
+        CHECK (ordinal (1) == "1st" && ordinal (2) == "2nd" && ordinal (3) == "3rd" && ordinal (4) == "4th" && ordinal (10) == "10th" && ordinal (11) == "11th"
+               && ordinal (12) == "12th" && ordinal (13) == "13th" && ordinal (21) == "21st" && ordinal (22) == "22nd" && ordinal (23) == "23rd" && ordinal (101) == "101st" && ordinal (111) == "111th");
+        CHECK (barMarkText (40, 0) == "40" && barMarkText (40, 2) == "40 - 2nd time" && barMarkText (65, 4) == "65 - 4th time" && barMarkText (7, 10) == "7 - 10th time");
+        std::vector<BarMark> list;
+        const auto a = addBarMark (list, 10.0, 40), b = addBarMark (list, 2.0, 12), c = addBarMark (list, 5.0, 40, 2);
+        CHECK (list.size() == 3 && list[0].id == b && list[1].id == c && list[2].id == a);              // kept in order of time
+        CHECK (findBarMark (list, c) != nullptr && findBarMark (list, c)->repeat == 2 && barMarkText (*findBarMark (list, c)) == "40 - 2nd time");
+        std::vector<BarMark> back;
+        barMarksFromVar (juce::JSON::parse (juce::JSON::toString (barMarksToVar (list))), back);
+        CHECK (back == list);                                                                           // written and read: ids, times, bars, repeats
+        CHECK (! juce::JSON::toString (barMarksToVar (list)).contains ("\"repeat\": 0"));               // (no repeat: no key)
+        barMarksFromVar (juce::var(), back); CHECK (back.empty());
+        CHECK (removeBarMark (list, c) && list.size() == 2 && ! removeBarMark (list, c));
+        { std::vector<BarMark> lim; addBarMark (lim, -3.0, 1234567, 500); CHECK (lim[0].seconds == 0.0 && lim[0].bar == kBarMarkMaxBar && lim[0].repeat == kBarMarkMaxRepeat); }
+
+        // an edit: the marks stay over their music when a piece is put in or taken out
+        const juce::int64 S = 48000;
+        EditDef e; e.sampleRate = 48000.0;
+        auto piece = [&] (juce::int64 in, juce::int64 out) { EditRegion r; r.sampleRate = 48000.0; r.srcIn = in; r.srcOut = out; r.sourceLength = 100 * S; return r; };
+        e.insertRegion (piece (0, 4 * S)); e.insertRegion (piece (10 * S, 14 * S));                     // 0 - 4 s and 4 - 8 s
+        CHECK (e.regions.size() == 2 && e.lengthSamples() == 8 * S);
+        addBarMark (e.barMarks, 1.0, 1); addBarMark (e.barMarks, 6.0, 20);
+        e.insertRegionAt (piece (20 * S, 22 * S), 2 * S);                                               // 2 s of music put in at 2 s
+        CHECK (e.barMarks.size() == 2 && e.barMarks[0].seconds == 1.0 && e.barMarks[1].seconds == 8.0);
+        int put = -1; for (int i = 0; i < (int) e.regions.size(); ++i) if (e.regions[(size_t) i].srcIn == 20 * S) put = i;
+        CHECK (put >= 0);
+        if (put >= 0) e.removeRegion (put);                                                             // and taken out again
+        CHECK (e.barMarks[0].seconds == 1.0 && std::abs (e.barMarks[1].seconds - 6.0) < 1.0e-9);
+        {   // pieces slid (the windows carry what lies over them): a bar mark rides with its music
+            EditDef s2; s2.sampleRate = 48000.0;
+            s2.insertRegion (piece (0, 4 * S)); s2.insertRegion (piece (10 * S, 14 * S));
+            addBarMark (s2.barMarks, 5.0, 77);                                                          // 1 s into the second piece
+            const editversions::Riders riders (s2);
+            s2.regions[1].startSample += 3 * S;                                                         // the second piece 3 s later
+            riders.carry (s2);
+            CHECK (std::abs (s2.barMarks[0].seconds - 8.0) < 1.0e-6);
+        }
+
+        // a part of a take put on the edit's timeline: the take's marks inside it come along
+        std::vector<BarMark> takeMarks, editMarks;
+        addBarMark (takeMarks, 3.0, 5); addBarMark (takeMarks, 7.0, 9); addBarMark (takeMarks, 12.0, 14, 2);
+        CHECK (bringBarMarks (editMarks, takeMarks, 5.0, 10.0, 100.0) == 1);
+        CHECK (editMarks.size() == 1 && editMarks[0].bar == 9 && editMarks[0].seconds == 102.0 && editMarks[0].repeat == 0 && editMarks[0].id != takeMarks[1].id);
+        CHECK (bringBarMarks (editMarks, takeMarks, 5.0, 10.0, 100.0) == 1 && editMarks.size() == 1);   // brought again: not twice
+        editMarks.clear();
+        addBarMark (editMarks, 101.0, 9); addBarMark (editMarks, 50.0, 9); addBarMark (editMarks, 103.0, 3); addBarMark (editMarks, 104.0, 9, 2);
+        CHECK (bringBarMarks (editMarks, takeMarks, 5.0, 10.0, 100.0) == 1);
+        // the bar 9 that lay in the part's stretch is replaced; the bar 9 elsewhere, the other bar and the other repeat stay
+        CHECK (editMarks.size() == 4 && editMarks[0].seconds == 50.0 && editMarks[1].seconds == 102.0 && editMarks[1].bar == 9 && editMarks[2].seconds == 103.0 && editMarks[3].seconds == 104.0 && editMarks[3].repeat == 2);
+        editMarks.clear();
+        CHECK (bringBarMarks (editMarks, takeMarks, 3.0, 12.0, 0.0) == 3 && editMarks[0].seconds == 0.0 && editMarks[2].seconds == 9.0 && editMarks[2].repeat == 2);     // marks at the very ends too
+        CHECK (bringBarMarks (editMarks, takeMarks, 20.0, 30.0, 0.0) == 0);
+
+        // in the project: saved and read, on a take and on an edit; and part of undo in both
+        auto& w0 = *p.takeWindows.front();
+        auto* ed = p.editForWindow (w0.id);
+        CHECK (ed != nullptr && w0.groups.size() >= 2);
+        const auto g0 = w0.groups[0].id;
+        const auto hTake = Project::undoHash (w0); const auto hEdit = Project::undoHash (*ed);
+        p.undoReset();
+        addBarMark (w0.findGroup (g0)->barMarks, 0.25, 40); p.changed(); p.undoTick (false, true);
+        CHECK (p.undoDepth() == 1 && Project::undoHash (w0) != hTake && p.undoStack.back().pieces.size() == 1 && p.undoStack.back().pieces[0].kind == Project::UndoKind::takeWindow);
+        w0.findGroup (g0)->barMarks[0].repeat = 3; p.changed(); p.undoTick (false, true);
+        addBarMark (ed->barMarks, 1.5, 12); addBarMark (ed->barMarks, 0.5, 11, 2); p.changed(); p.undoTick (false, true);
+        CHECK (p.undoDepth() == 3 && Project::undoHash (*ed) != hEdit && p.undoStack.back().pieces[0].kind == Project::UndoKind::edit);
+        {
+            juce::String err; CHECK (p.save (err));
+            Project q; CHECK (q.load (p.projectFile, err));
+            auto* qw = q.findTakeWindow (w0.id); auto* qe = q.findEdit (ed->id);
+            CHECK (qw != nullptr && qe != nullptr);
+            if (qw != nullptr && qe != nullptr)
+            {
+                auto* qg = qw->findGroup (g0);
+                CHECK (qg != nullptr && qg->barMarks == w0.findGroup (g0)->barMarks && qg->barMarks.size() == 1 && qg->barMarks[0].bar == 40 && qg->barMarks[0].repeat == 3);
+                CHECK (qe->barMarks == ed->barMarks && qe->barMarks.size() == 2 && qe->barMarks[0].bar == 11 && qe->barMarks[0].repeat == 2 && qe->barMarks[1].bar == 12);
+                // the marks as read back count the same in the undo hashes as the ones that were written
+                { TakeWindowDef c = w0; c.findGroup (g0)->barMarks = qg->barMarks; CHECK (Project::undoHash (c) == Project::undoHash (w0)); }
+                { EditDef c = *ed; c.barMarks = qe->barMarks; CHECK (Project::undoHash (c) == Project::undoHash (*ed)); }
+            }
+        }
+        CHECK (p.undo() && ed->barMarks.empty() && w0.findGroup (g0)->barMarks.size() == 1);            // the edit's two marks
+        CHECK (p.undo() && w0.findGroup (g0)->barMarks[0].repeat == 0);                                  // the repeat mark
+        CHECK (p.undo() && w0.findGroup (g0)->barMarks.empty());                                         // the take's mark
+        CHECK (Project::undoHash (w0) == hTake && Project::undoHash (*ed) == hEdit);                    // (with no bar marks the hashes are what they were)
+        CHECK (p.redo() && p.redo() && p.redo() && w0.findGroup (g0)->barMarks.size() == 1 && w0.findGroup (g0)->barMarks[0].repeat == 3 && ed->barMarks.size() == 2);
+        // an edit operation that moves the music, undone: the marks are back where they were
+        if (! ed->regions.empty())
+        {
+            const auto before = ed->barMarks;
+            EditRegion extra = ed->regions.front(); extra.id = juce::Uuid();
+            ed->insertRegionAt (extra, 0); p.changed(); p.undoTick (false, true);
+            CHECK (ed->barMarks.size() == 2 && ed->barMarks[0].seconds > before[0].seconds);
+            CHECK (p.undo() && ed->barMarks == before);
+        }
+        CHECK (p.undo() && p.undo() && p.undo() && ed->barMarks.empty() && w0.findGroup (g0)->barMarks.empty());
+        { juce::String err; CHECK (p.save (err)); }
+        p.undoReset();
+    }
+
     SECTION ("2.69 undo hash: every field the history looks at moves the hash and the text; view state moves neither");
     {
         // a take window and an edit with everything in them

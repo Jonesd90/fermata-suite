@@ -1637,13 +1637,14 @@ bool Project::saveTakeNotes (const TakeWindowDef& w, const TakeGroup& g)
     if (file == juce::File()) return true;
     std::vector<Marker> mine;                                  // the markers on this take: everything from its start on (it is the last on the timeline while it records)
     for (auto& m : w.markers) if (m.seconds >= g.startSeconds - 1.0e-3) mine.push_back (m);
-    const bool nothing = mine.empty() && g.barIn == 0 && g.barOut == 0 && g.label.isEmpty() && g.notes.isEmpty() && ! g.dud;
+    const bool nothing = mine.empty() && g.barIn == 0 && g.barOut == 0 && g.label.isEmpty() && g.notes.isEmpty() && ! g.dud && g.barMarks.empty();
     auto* o = new juce::DynamicObject();
     o->setProperty ("fermata", "take notes");
     o->setProperty ("take", g.id.toString()); o->setProperty ("window", w.id.toString());
     o->setProperty ("markers", markersToVar (mine));
     o->setProperty ("barIn", g.barIn); o->setProperty ("barOut", g.barOut);
     o->setProperty ("label", g.label); o->setProperty ("notes", g.notes); o->setProperty ("dud", g.dud);
+    if (! g.barMarks.empty()) o->setProperty ("barMarks", barMarksToVar (g.barMarks));      // (4.2.11: bar marks set while it records)
     const auto text = g.id.toString() + "\n" + juce::JSON::toString (var (o), false);
     if (text == lastTakeNotes) return true;                    // as it was last written
     if (nothing && ! lastTakeNotes.startsWith (g.id.toString())) { lastTakeNotes = text; return true; }      // (nothing to keep yet, and no file of this take to bring up to date)
@@ -1720,6 +1721,7 @@ int Project::recoverTakeNotes()
         if (g->barIn == 0 && (int) v["barIn"] > 0) { g->barIn = (int) v["barIn"]; g->barOut = (int) v["barOut"]; other = true; }
         if (g->label.isEmpty() && v["label"].toString().isNotEmpty()) { g->label = v["label"].toString(); other = true; }
         if (g->notes.isEmpty() && v["notes"].toString().isNotEmpty()) { g->notes = v["notes"].toString(); other = true; }
+        if (g->barMarks.empty() && v["barMarks"].isArray()) { barMarksFromVar (v["barMarks"], g->barMarks); other = other || ! g->barMarks.empty(); }      // (4.2.11)
         if (! g->dud && (bool) v["dud"]) { g->dud = true; other = true; }
         if (added == 0 && ! other) continue;                   // (already given back at an earlier opening that was never saved: the file stays until the take is whole)
         ++takes;
@@ -2063,6 +2065,7 @@ var Project::editToVarIn (const EditDef& eref, const juce::File& base, bool with
     { juce::Array<var> ti; for (auto& id : e->trackIds) ti.add (id.toString()); put (o, "trackIds", ti); }
     put (o, "automationOn", e->automationOn); if (e->showLtc) put (o, "showLtc", true);
     if (! e->markers.empty()) put (o, "markers", markersToVar (e->markers));
+    if (! e->barMarks.empty()) put (o, "barMarks", barMarksToVar (e->barMarks));          // 4.2.11: the edit's bar marks (a new key: written only when there are some)
     if (! e->areas.empty())                                                            // 3.50.0: the volume areas (VolumeArea, Edit.h). A new key: written only when there is one
     {
         juce::Array<var> as;
@@ -2238,6 +2241,7 @@ var Project::takeWindowToVarIn (const TakeWindowDef& w, const juce::File& base)
         put (go, key::k_fadeIn, g.fadeInSeconds); put (go, key::k_fadeOut, g.fadeOutSeconds); put (go, key::k_dud, g.dud); put (go, key::k_barIn, g.barIn); put (go, key::k_barOut, g.barOut);
         if (g.verified) put (go, key::k_verified, true);
         if (g.notes.isNotEmpty()) put (go, key::k_takeNotes, g.notes);
+        if (! g.barMarks.empty()) put (go, "barMarks", barMarksToVar (g.barMarks));      // 4.2.11: the take's bar marks (a new key: written only when there are some)
         if (g.musicState != 0)                                             // 4.2.0: where the music is (only once it has been looked for)
         {
             var mo = obj(); put (mo, "state", g.musicState); put (mo, "in", (juce::int64) g.musicIn); put (mo, "out", (juce::int64) g.musicOut);
@@ -2569,7 +2573,7 @@ static std::unique_ptr<EditDef> editFromVarIn (const var& v, const juce::File& b
     if (auto* os = v["overdubs"].getArray()) for (auto& rv : *os) e->overdubs.push_back (regionFromVar (rv));
     if (auto* ta = v["trackIds"].getArray()) for (auto& tv : *ta) { juce::Uuid u (tv.toString()); if (! u.isNull()) e->trackIds.push_back (u); }
     if (v.hasProperty ("playhead")) e->playheadSeconds = juce::jmax (0.0, (double) v["playhead"]);
-    e->automationOn = (bool) v["automationOn"]; e->showLtc = v.hasProperty ("showLtc") && (bool) v["showLtc"]; markersFromVar (v["markers"], e->markers); feedbackFromVar (v["feedback"], e->feedback); e->showFeedback = v["showFeedback"].isVoid() ? true : (bool) v["showFeedback"]; e->showMarkers = v["showMarkers"].isVoid() ? true : (bool) v["showMarkers"]; e->showFxJoins = v["showFxJoins"].isVoid() ? true : (bool) v["showFxJoins"];
+    e->automationOn = (bool) v["automationOn"]; e->showLtc = v.hasProperty ("showLtc") && (bool) v["showLtc"]; markersFromVar (v["markers"], e->markers); barMarksFromVar (v["barMarks"], e->barMarks); feedbackFromVar (v["feedback"], e->feedback); e->showFeedback = v["showFeedback"].isVoid() ? true : (bool) v["showFeedback"]; e->showMarkers = v["showMarkers"].isVoid() ? true : (bool) v["showMarkers"]; e->showFxJoins = v["showFxJoins"].isVoid() ? true : (bool) v["showFxJoins"];
     if (auto* sgs = v["specGains"].getArray())                                 // 3.76.0
         for (auto& gv : *sgs)
         {
@@ -2931,6 +2935,7 @@ bool Project::fromVar (const var& root)
                             g.files.push_back (f);
                         }
                     if (auto* ws = gv[key::k_waiting].getArray()) for (auto& wv : *ws) g.waiting.push_back (waitingFromVar (wv, base));
+                    barMarksFromVar (gv["barMarks"], g.barMarks);                    // (4.2.11)
                     if (const auto mo = gv["music"]; mo.isObject())                 // 4.2.0: where the music is (kept inside the take, whatever the file says)
                     {
                         g.musicState = juce::jlimit (0, 2, (int) mo["state"]);
@@ -3052,6 +3057,13 @@ struct UndoHasher
         if (w.rx) { add (true); add (w.fileFrom); add (w.fileLen); add (w.program); }     // (3.22.0: only for pieces sent to a program, so other hashes stay as they were)
     }
 };
+/** 4.2.11: a take's or an edit's bar marks (BarMarks.h). Nothing for a list with none, so the hashes of everything without bar marks stay as they were. */
+template <typename Hasher> static void hashBarMarks (Hasher& h, const std::vector<BarMark>& list)
+{
+    if (list.empty()) return;
+    h.add (juce::String ("barMarks")); h.count (list.size());
+    for (auto& m : list) { h.add (m.id); h.add (m.seconds); h.add (m.bar); h.add (m.repeat); }
+}
 /** fermata:Live's flag fields of a marker (contract 3): nothing for an ordinary marker, so the hashes of other markers stay as they were. */
 void hashFlag (UndoHasher& h, const Marker& m) noexcept
 {
@@ -3071,6 +3083,7 @@ juce::uint64 Project::undoHash (const TakeWindowDef& w)
     {
         h.add (g.id); h.add (g.number); h.add (g.label); h.add (g.startSeconds); h.add (g.sampleRate); h.add (g.recordedAt);
         h.add (g.fadeInSeconds); h.add (g.fadeOutSeconds); h.add (g.dud); h.add (g.barIn); h.add (g.barOut); h.add (g.notes);
+        hashBarMarks (h, g.barMarks);                                              // (4.2.11: the take's bar marks are part of undo)
         h.add (g.roomTone); h.add (g.roomToneIn); h.add (g.roomToneOut);
         // (not here: lengthSamples, overruns, lostSamples, writeFailed, verified - what the recorder and the recovery write, never the person; they are
         //  saved (saveHash) but a take ending is not an undo step: 3.1.4)
@@ -3086,6 +3099,7 @@ juce::uint64 Project::undoHash (const EditDef& e)
 {
     UndoHasher h;
     h.add (e.id); h.add (e.name); h.add (e.windowId); h.add (e.sampleRate); h.add (e.automationOn); h.add (e.showLtc); h.add (e.leadIn); h.add (e.leadInSeconds);
+    hashBarMarks (h, e.barMarks);                                                  // (4.2.11: the edit's bar marks are part of undo, unlike its markers)
     h.count (e.trackIds.size()); for (auto& t : e.trackIds) h.add (t);
     auto region = [&h] (const EditRegion& r)
     {
@@ -3468,6 +3482,7 @@ bool restorePiece (Project& p, const Project::UndoPiece& piece, const juce::Uuid
         {
             lg->label = tg.label; lg->startSeconds = tg.startSeconds; lg->fadeInSeconds = tg.fadeInSeconds; lg->fadeOutSeconds = tg.fadeOutSeconds;
             lg->dud = tg.dud; lg->barIn = tg.barIn; lg->barOut = tg.barOut; lg->number = tg.number; lg->notes = tg.notes;
+            lg->barMarks = tg.barMarks;                                      // (4.2.11: the take's bar marks as they were)
             lg->roomTone = tg.roomTone; lg->roomToneIn = tg.roomToneIn; lg->roomToneOut = tg.roomToneOut;
             lg->waiting = tg.waiting;                                        // (Export for Processing's marks on the take: 3.1.4)
             // The take's files as the snapshot has them (3.1.4): a track's clips taken out of the window, a fix's files, a pitch curve - put back when
