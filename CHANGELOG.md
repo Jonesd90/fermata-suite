@@ -6,6 +6,40 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.2.12
+Built 8 December 2026 (the conversation for both programs), with Claude Fable. The "already used" overlay misses fewer takes.
+
+Reported on 8 December 2026, with a picture of three takes of the same bars - the green overlay on two of them and nothing on the third:
+"Whilst the green overlay feature is generally working really well. Sometimes it seems to make really obvious errors ... The engine should
+see that the take numbers are the same (ish) and perhaps have a little more open tolerance to timing etc to match up those bars?"
+- **Why a take was left bare.** A stretch of the edit had to sound alike in the other take within one fixed limit, over its whole length and
+  at a tempo of 0.8 to 1.25 times its own - the limits made for searching whole takes with nothing else to go on. The takes' bar numbers only
+  decided where in a take to look. And a stretch of 8 seconds or more had a single try.
+- **A take that has all the stretch's bars now has leeway.** What the usual limits find is green as before. When they find nothing there:
+  1. the likeliest place round those bars counts if it is within a wider limit (0.20 instead of 0.15) and a wider tempo (0.7 to 1.45);
+  2. else the whole take is searched with the usual limits, as a take with no bars is - for a take whose bars are not where the numbers
+     put them (talk as loud as the music before it, a tempo far from even);
+  3. else the likeliest place round its bars is shown in the paler green ("possible") if it is at all alike (up to 0.32). It may be a
+     second or two out: check by ear. Beyond that nothing is shown - a take that does not have the music its bars say is left bare.
+- Takes with no bar numbers, takes that have only some of the stretch's bars, the stretch's own take, and the take window's "other
+  versions" are searched exactly as before.
+- **A line in the log** ("Used overlay: bars ... of take ... in take ...") for every search round a take's bars that the usual limits did
+  not settle: found with the leeway, found elsewhere in the take, shown as possible or not found - each with how unlike the likeliest
+  place was (0 = the same), where, and its tempo. At most 400 a run. The limits above are a first setting; these lines say how to move them.
+- Still not covered, and not changed here: a take that has only PART of a stretch (it starts later or stops sooner) shows nothing for the
+  part it has - a stretch is looked for whole.
+- **Shared:** `src/core/TakeMatch.h`, `src/core/TakeMatch.cpp` - `findVersions` takes an optional tempo range (0.8 to 1.25 as before when
+  none is given). fermata:Live 0.10.42 does not use it.
+
+### Checked here
+- The overlay's test, 19 new checks on made-up music: a take 30 % slower, a take with a note in five different, one with a note in three
+  different (possible), every other note different and another tune (nothing), forty seconds of other music before it (found elsewhere), the
+  stretch's own take, and a take the usual limits find (the same answer with and without leeway). All the core tests, the Windows-code check,
+  the shared-code check, fermata:Live's check. (The first of three runs of the core tests failed one check that has nothing to do with this
+  build - the level of a 96 kHz take played on a 48 kHz device, 3.8.0, which depends on timing; the two runs after it passed everything.)
+- **Not tried here:** real recordings - the new limits are set from the figures of 3.7.0, not from the takes in the picture, so whether that
+  third take is now green is for the next session (and its log) to say. The full six checks were not run (last run four builds ago, on 4.2.8).
+
 ## 4.2.11
 Built 8 December 2026 (the conversation for both programs), with Claude Fable. The bars lane.
 

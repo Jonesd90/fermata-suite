@@ -8,6 +8,12 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.42
+Built 8 December 2026 (the conversation for both programs), with fermata 4.2.12. Nothing of fermata:Live's own changed.
+- **Shared:** `src/core/TakeMatch.h`, `src/core/TakeMatch.cpp` - the search for a passage in a take (`findVersions`) takes an optional tempo
+  range, for fermata's "already used" overlay; with none given it is 0.8 to 1.25 as before. fermata:Live does not use the search.
+- To test: fermata:Live opens, records and plays as before.
+
 ## 0.10.41
 Built 8 December 2026 (the conversation for both programs), with fermata 4.2.11. Nothing of fermata:Live's own changed.
 - **Shared:** bar marks (fermata's new bars lane; `src/core/BarMarks.h`, and in `Takes.h`, `Edit.h`, `EditVersions.h`, `Project.cpp`): a take

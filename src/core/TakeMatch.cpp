@@ -580,7 +580,7 @@ bool mostlySilent (const Fingerprint& fp, int from, int to, double share)
     return (double) quiet > share * (double) (to - from);
 }
 
-std::vector<Version> findVersions (const Fingerprint& passage, const Fingerprint& take, double maxCost, int innerFrom, int innerTo)
+std::vector<Version> findVersions (const Fingerprint& passage, const Fingerprint& take, double maxCost, int innerFrom, int innerTo, double minStretch, double maxStretch)
 {
     std::vector<Version> out;
     const int n = passage.frames(), m = take.frames(), K = passage.bins;
@@ -655,7 +655,7 @@ std::vector<Version> findVersions (const Fingerprint& passage, const Fingerprint
         const auto sp = trace (c.j);
         const int j0 = sp.start;
         const double stretch = (double) (c.j + 1 - j0) / (double) n;
-        if (stretch < 0.8 || stretch > 1.25) continue;                                // (a match that far from the passage's tempo is not the same music)
+        if (stretch < minStretch || stretch > maxStretch) continue;                   // (a match that far from the passage's tempo is not the same music: 0.8 - 1.25 unless the caller says)
         if (mostlySilent (take, sp.innerStart, sp.innerEnd)) continue;                // (silence found in silence)
         bool clash = false;
         for (auto& t : taken) if (juce::jmin (t.second, c.j + 1) - juce::jmax (t.first, j0) > slack) { clash = true; break; }

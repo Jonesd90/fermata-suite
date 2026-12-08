@@ -5,6 +5,8 @@
 //     nothing, its second half only, and another tune): the first 30 s of the first take are found in the slower one, to within a few tenths
 //     of a second at both ends; not in the half that does not have them, nor in the other tune; and not on top of themselves in their own take
 //   - with bars: the same result searching only round the stretch's bars
+// fermata 4.2.12: a take that has all the stretch's bars is searched with leeway - slower than the usual limits allow, played differently,
+//   its bars not where they should be; the likeliest place as "possible"; nothing in other music; the stretch's own take as ever
 #include "../src/ui/VersionSearch.h"
 #include <cstdio>
 #include <random>
@@ -15,13 +17,15 @@ static int fails = 0, checks = 0;
 namespace
 {
 const double kRate = 22050.0, kTwoPi = 6.283185307179586;
-/** A tune: 'notes' notes of 'noteSeconds' each, their pitches a random walk from 'seed'; 'stretch' plays it slower (> 1) or faster. */
-std::vector<float> tune (int seed, int notes, double noteSeconds, double stretch = 1.0, double silenceBefore = 0.0, int firstNote = 0)
+/** A tune: 'notes' notes of 'noteSeconds' each, their pitches a random walk from 'seed'; 'stretch' plays it slower (> 1) or faster;
+    'wrongEvery': every so many notes is another note (4.2.12: the same music played differently). */
+std::vector<float> tune (int seed, int notes, double noteSeconds, double stretch = 1.0, double silenceBefore = 0.0, int firstNote = 0, int wrongEvery = 0)
 {
     std::mt19937 rng ((unsigned) seed);
     std::uniform_int_distribution<int> step (-4, 4);
     std::vector<int> midi; int m = 64;
     for (int i = 0; i < notes; ++i) { m = juce::jlimit (48, 84, m + step (rng)); midi.push_back (m); }
+    if (wrongEvery > 0) for (int i = wrongEvery / 2; i < notes; i += wrongEvery) midi[(size_t) i] += (i % 2 == 0 ? 5 : -6);      // (played differently: every so many notes another note)
     const double len = noteSeconds * stretch;
     std::vector<float> x ((size_t) ((silenceBefore + (notes - firstNote) * len) * kRate), 0.0f);
     for (int i = firstNote; i < notes; ++i)
@@ -130,6 +134,90 @@ int main()
         {
             std::printf ("   a later stretch in the half take: found %.2f - %.2f s, wanted 1.00 - 16.00 s\n", inHalf2.sure[0].start, inHalf2.sure[0].end);
             CHECK (std::abs (inHalf2.sure[0].start - 1.0) < 0.5 && std::abs (inHalf2.sure[0].end - 16.0) < 0.5);
+        }
+    }
+    std::printf ("-- 4.2.12: a take that has all the stretch's bars is searched with leeway\n");
+    {
+        using How = takeversions::Found::How;
+        const double note = 0.4; const int notes = 150;                  // 60 s; every take has bars 1 - 150 (a note a bar)
+        const auto whole = fingerprintOf (tune (7, notes, note));
+        const double in = 20.0, out = 29.0;                              // the stretch in the edit: 9 s of the first take
+        const auto cut = takeversions::passageOf (whole, in, out);
+        const auto map = takematch::barMapOf (whole, 1, 150, whole.lengthSeconds());
+        const int barLo = map.barAt (in), barHi = map.barAt (out - 0.01);
+        auto search = [&] (const takematch::Fingerprint& take, bool leeway) { return takeversions::searchTake (cut, take, false, barLo, barHi, 1, 150, false, in, out, leeway, true); };
+        auto say = [] (const char* what, const takeversions::Found& f)
+        {
+            std::printf ("   %s: %d sure, %d possible; the likeliest place differs by %.3f at %.1f s, tempo x%.2f\n", what, (int) f.sure.size(), (int) f.maybe.size(), f.nearestCost, f.nearestAt, f.nearestStretch);
+        };
+        // played as ever (3 % slower): found by the usual limits - the leeway changes nothing
+        {
+            const auto take = fingerprintOf (tune (7, notes, note, 1.03, 2.0));
+            const auto usual = search (take, false), with = search (take, true);
+            CHECK (usual.sure.size() == 1 && with.sure.size() == 1 && usual.how == How::asEver && with.how == How::asEver);
+            if (usual.sure.size() == 1 && with.sure.size() == 1) CHECK (usual.sure[0].start == with.sure[0].start && usual.sure[0].end == with.sure[0].end);
+        }
+        // 30 % slower, a note in twelve another: too slow for the usual limits (0.8 - 1.25) - nothing; with the bars' leeway it is found, where it is
+        {
+            const auto take = fingerprintOf (tune (7, notes, note, 1.3, 2.0, 0, 12));
+            const auto usual = search (take, false), with = search (take, true);
+            say ("30 % slower, usual limits", usual); say ("30 % slower, with leeway", with);
+            CHECK (usual.sure.empty() && usual.maybe.empty() && usual.how == How::nothing && usual.nearestCost > takematch::kVersionCost);
+            CHECK (with.sure.size() == 1 && with.how == How::withLeeway && with.nearestCost <= takeversions::kBarsCost && with.nearestStretch > 1.25);
+            if (with.sure.size() == 1)
+            {
+                std::printf ("   found %.2f - %.2f s, wanted %.2f - %.2f s\n", with.sure[0].start, with.sure[0].end, 2.0 + in * 1.3, 2.0 + out * 1.3);
+                CHECK (std::abs (with.sure[0].start - (2.0 + in * 1.3)) < 0.7 && std::abs (with.sure[0].end - (2.0 + out * 1.3)) < 0.9);
+            }
+        }
+        // the same tempo, a note in five another: over the usual limit (0.15), within the bars' (0.20)
+        {
+            const auto take = fingerprintOf (tune (7, notes, note, 1.0, 2.0, 0, 5));
+            const auto usual = search (take, false), with = search (take, true);
+            say ("a note in five another, with leeway", with);
+            CHECK (usual.sure.empty() && usual.how == How::nothing && usual.nearestCost > takematch::kVersionCost && usual.nearestCost <= takeversions::kBarsCost);
+            CHECK (with.sure.size() == 1 && with.how == How::withLeeway);
+            if (with.sure.size() == 1) CHECK (std::abs (with.sure[0].start - (2.0 + in)) < 0.7 && std::abs (with.sure[0].end - (2.0 + out)) < 0.9);
+        }
+        // a note in three another: over the bars' limit too - the likeliest place is shown, as possible
+        {
+            const auto take = fingerprintOf (tune (7, notes, note, 1.0, 2.0, 0, 3));
+            const auto usual = search (take, false), with = search (take, true);
+            say ("a note in three another, with leeway", with);
+            CHECK (usual.sure.empty() && usual.maybe.empty());
+            CHECK (with.sure.empty() && with.maybe.size() == 1 && with.how == How::nearest && with.nearestCost > takeversions::kBarsCost && with.nearestCost <= takeversions::kBarsNearestCost);
+            if (with.maybe.size() == 1) CHECK (std::abs (with.maybe[0].start - (2.0 + in)) < 1.0 && std::abs (with.maybe[0].end - (2.0 + out)) < 1.2);
+        }
+        // every other note another, and another tune altogether: nothing, leeway or not
+        {
+            const auto half = search (fingerprintOf (tune (7, notes, note, 1.0, 2.0, 0, 2)), true);
+            const auto other = search (fingerprintOf (tune (99, notes, note)), true);
+            say ("every other note another", half); say ("another tune", other);
+            CHECK (half.sure.empty() && half.maybe.empty() && half.how == How::nothing && half.nearestCost > takeversions::kBarsNearestCost);
+            CHECK (other.sure.empty() && other.maybe.empty() && other.how == How::nothing);
+        }
+        // forty seconds of another tune before it: its bars are not where they should be. With leeway the whole take is searched too (usual limits)
+        {
+            auto x = tune (99, 100, note); const auto y = tune (7, notes, note);
+            x.insert (x.end(), y.begin(), y.end());
+            const auto take = fingerprintOf (x);
+            const auto usual = search (take, false), with = search (take, true);
+            say ("after 40 s of another tune, with leeway", with);
+            CHECK (usual.sure.empty() && usual.maybe.empty());
+            CHECK (with.sure.size() == 1 && with.how == How::elsewhere && with.to < 40.0 + in);
+            if (with.sure.size() == 1) CHECK (std::abs (with.sure[0].start - (40.0 + in)) < 0.5 && std::abs (with.sure[0].end - (40.0 + out)) < 0.5);
+        }
+        // the stretch's own take is searched as ever, whatever is asked
+        {
+            const auto own = takeversions::searchTake (cut, whole, false, barLo, barHi, 1, 150, true, in, out, true, false);
+            CHECK (own.sure.empty() && own.maybe.empty());
+        }
+        // the search itself with a tempo range of its own (core/TakeMatch.h): 30 % slower is outside the usual one and inside 0.7 - 1.45
+        {
+            const auto take = fingerprintOf (tune (7, notes, note, 1.3, 2.0));
+            for (auto& v : takematch::findVersions (cut.passage, take)) CHECK (v.stretch <= 1.25);       // (whatever the usual range finds there is not the whole of it)
+            const auto wide = takematch::findVersions (cut.passage, take, takematch::kVersionCost, 0, -1, takeversions::kBarsMinStretch, takeversions::kBarsMaxStretch);
+            CHECK (! wide.empty() && wide[0].stretch > 1.25 && wide[0].stretch < 1.35);
         }
     }
     if (fails == 0) std::printf ("USED PARTS TESTS PASSED (%d checks)\n", checks);

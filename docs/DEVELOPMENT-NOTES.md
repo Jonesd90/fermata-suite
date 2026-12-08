@@ -2620,6 +2620,33 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.2.12 - the overlay's leeway where the bars agree (8 December 2026)
+
+- The report: three takes of the same bars, the overlay on the stretch's own take and on one other, nothing on the third; the stretch about
+  9 s, at the start of the music. Not reproduced here (no audio): from the code, a stretch of 8 s or more is its own passage (no context is
+  added), so it had one try - `findVersions (passage, window, kVersionCost)`, matched whole, tempo 0.8 - 1.25 - and the "possible" search
+  (the part alone at `kPossibleCost` 0.12) is stricter than that, so it adds nothing. 3.7.0 measured 6 - 7 % of right versions over 0.15.
+- `takeversions::searchTake (..., barsAgree, wantNearest)` (VersionSearch.h). The usual search first, unchanged. Then, only when it found
+  nothing and `barsAgree` (set by the overlay: the take is not the stretch's own, has bars, and `barIn <= barLo && barOut >= barHi`):
+  `all = findVersions (passage, window, 1.0, inner..., kBarsMinStretch 0.7, kBarsMaxStretch 1.45)` (every place, the likeliest first);
+  `all.front().cost <= kBarsCost` (0.20) -> sure (`How::withLeeway`); else, when the window is not the whole take, the whole take at the
+  usual limits -> sure (`How::elsewhere`); else `all.front().cost <= kBarsNearestCost` (0.32) -> maybe (`How::nearest`); else
+  `How::nothing`. Only ONE place is taken with leeway, and only when the usual limits found none: in repetitive music the bars beside it
+  would otherwise pass at 0.16 - 0.20. `placePart` is used only for a place within the usual tempo (it searches the part at 0.8 - 1.25
+  and moved the ends of a slower place); otherwise the ends are the path's own.
+- `Found::nearestCost / nearestAt / nearestStretch / from / to`: the likeliest place in the span, for the log; with `wantNearest` also
+  worked out (one more `findVersions` at 1.0) when a take without `barsAgree` found nothing.
+- `takematch::findVersions (..., minStretch = 0.8, maxStretch = 1.25)` (shared). The range is on the whole span's length over the
+  passage's, so it is soft: in a take 30 % slower the usual range can still find most of a passage of long steady notes.
+- UsedParts.h: `Job::barsAgree`, `Job::what` (the search in words, take NUMBERS only - set for searches round a take's bars that are not
+  the stretch's own take); `logSearch` on the finder's thread (`juce::Logger`, as TakeMatchService does), `kLogLines` 400 a run. The cache
+  key is unchanged (the bars of both takes are in it, and `barsAgree` follows from them).
+- Left as it was: a take with only some of the stretch's bars (`hasAny` but not all) - the passage is matched whole, so a take that has
+  part of a stretch shows nothing. Cutting a stretch into pieces of about 8 s and joining what is found would cover it (and a slip in the
+  middle of a long stretch); offered, not built.
+- Tests: `tests/usedparts_test.cpp`, "4.2.12" (made-up tunes; `tune (..., wrongEvery)` plays every so many notes as another note: a note
+  in five differs by about 0.17, in three 0.24, every other 0.40, another tune 0.58 - 0.71).
+
 ## 4.2.11 - the bars lane (8 December 2026)
 
 - `src/core/BarMarks.h`: `BarMark { id, seconds, bar, repeat }`, `barMarkText` / `ordinal`, `addBarMark` (kept in order of time),

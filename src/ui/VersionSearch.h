@@ -37,12 +37,33 @@ inline void searchSpan (const takematch::BarMap& m, int lo, int hi, double& from
     from = m.timeOf (juce::jmax (lo, m.barIn)) - margin;
     to = m.timeOf (juce::jmin (hi, m.barOut) + 1) + margin;
 }
+/** 4.2.12 - the leeway of a take whose bar numbers agree (asked for on 8 December 2026: three takes of the same bars, the overlay on two of
+    them and nothing on the third - "the engine should see that the take numbers are the same (ish) and perhaps have a little more open
+    tolerance to timing etc to match up those bars"). When the take has ALL the stretch's bars the search is already held to where those bars
+    should be, so a wrong place is unlikely and the limits made for a search of whole takes (takematch::kVersionCost, tempo 0.8 - 1.25) can be
+    wider: up to kBarsCost and a tempo of kBarsMinStretch - kBarsMaxStretch. The figures of 3.7.0: right versions about 0.08 - 0.12, 6 - 7 % of
+    them over 0.15; music that only resembles it (another verse's opening) 0.16 - 0.20 and more - which the bars keep out here; another piece
+    0.23 and more. Up to kBarsNearestCost the likeliest place is still shown, as "possible" (the paler green). */
+constexpr double kBarsCost = 0.20, kBarsNearestCost = 0.32, kBarsMinStretch = 0.7, kBarsMaxStretch = 1.45;
+
 /** One take searched for the passage: 'sure' - found with the music either side, each placed exactly with the part on its own - and 'maybe' -
     what only the part on its own finds. Around bars barLo..barHi when the take has its bars (gBarIn > 0) and endToEnd is false; else all of
-    it. 'isSource': this is the take the part was marked in - the marked part itself (srcIn..srcOut) is not one of its other places. */
-struct Found { std::vector<takematch::Version> sure, maybe; };
+    it. 'isSource': this is the take the part was marked in - the marked part itself (srcIn..srcOut) is not one of its other places.
+    'barsAgree' (4.2.12, the overlay only): the take has all of bars barLo..barHi. What the usual limits find is kept as ever; when they find
+    nothing, in this order: the likeliest place round its bars within the leeway above (sure); the passage anywhere in the take with the usual
+    limits, as a take with no bars is searched (sure: its bars were not where they should be - talk as loud as the music before it, or a tempo
+    far from even); the likeliest place round its bars up to kBarsNearestCost (maybe). 'how' says which, and 'nearest...' the likeliest place
+    in the span searched whatever its cost - for the log ('wantNearest': also worked out when the usual limits find nothing). */
+struct Found
+{
+    std::vector<takematch::Version> sure, maybe;
+    enum class How { asEver, withLeeway, elsewhere, nearest, nothing };
+    How how = How::asEver;
+    double nearestCost = -1.0, nearestAt = 0.0, nearestStretch = 1.0;      // (-1: there was no place at all)
+    double from = 0.0, to = 0.0;                                           // the span of the take that was searched, seconds
+};
 inline Found searchTake (const Passage& p, const takematch::Fingerprint& full, bool endToEnd, int barLo, int barHi, int gBarIn, int gBarOut,
-                         bool isSource, double srcIn, double srcOut)
+                         bool isSource, double srcIn, double srcOut, bool barsAgree = false, bool wantNearest = false)
 {
     Found r;
     const takematch::Fingerprint* fp = &full;
@@ -55,12 +76,42 @@ inline Found searchTake (const Passage& p, const takematch::Fingerprint& full, b
         const int f0 = juce::jlimit (0, full.frames(), (int) std::floor (a * full.fps)), f1 = juce::jlimit (f0, full.frames(), (int) std::ceil (b * full.fps));
         if (f0 > 0 || f1 < full.frames()) { window = full.slice (f0, f1); fp = &window; offset = (double) f0 / full.fps; }
     }
+    r.from = offset; r.to = offset + fp->lengthSeconds();
     auto shifted = [offset] (takematch::Version v) { v.start += offset; v.end += offset; return v; };
     auto notOwn = [&] (const takematch::Version& v) { return ! isSource || (v.start >= srcOut - 0.5 || v.end <= srcIn + 0.5); };      // (not the marked part itself)
     for (auto v : takematch::findVersions (p.passage, *fp, takematch::kVersionCost, p.innerFrom, p.innerTo))
     {
         v = takematch::placePart (p.part, full, shifted (v));
         if (notOwn (v)) r.sure.push_back (v);
+    }
+    barsAgree = barsAgree && ! isSource && ! endToEnd && gBarIn > 0;
+    if (r.sure.empty() && (barsAgree || wantNearest))
+    {
+        // every place the passage could be in the span, the likeliest first (none overlaps a likelier one)
+        const auto all = barsAgree ? takematch::findVersions (p.passage, *fp, 1.0, p.innerFrom, p.innerTo, kBarsMinStretch, kBarsMaxStretch)
+                                   : takematch::findVersions (p.passage, *fp, 1.0, p.innerFrom, p.innerTo);
+        if (! all.empty()) { const auto v = shifted (all.front()); r.nearestCost = v.cost; r.nearestAt = v.start; r.nearestStretch = v.stretch; }
+        if (barsAgree)
+        {
+            // (placePart looks for the part within the usual tempo: a place slower or faster than that keeps the ends its own path gave it)
+            auto place = [&] (const takematch::Version& v) { return v.stretch >= 0.8 && v.stretch <= 1.25 ? takematch::placePart (p.part, full, v) : v; };
+            if (! all.empty() && all.front().cost <= kBarsCost)
+            {
+                r.sure.push_back (place (shifted (all.front())));
+                r.how = Found::How::withLeeway;
+            }
+            else if (fp != &full)
+            {
+                for (auto v : takematch::findVersions (p.passage, full, takematch::kVersionCost, p.innerFrom, p.innerTo))
+                    r.sure.push_back (takematch::placePart (p.part, full, v));
+                if (! r.sure.empty()) r.how = Found::How::elsewhere;
+            }
+            if (r.sure.empty() && ! all.empty() && all.front().cost <= kBarsNearestCost)
+            {
+                r.maybe.push_back (place (shifted (all.front())));
+                r.how = Found::How::nearest;
+            }
+        }
     }
     for (auto v : takematch::findVersions (p.part, *fp, takematch::kPossibleCost))
     {
@@ -70,6 +121,7 @@ inline Found searchTake (const Passage& p, const takematch::Fingerprint& full, b
         if (! inSure && notOwn (v)) r.maybe.push_back (v);
     }
     std::sort (r.sure.begin(), r.sure.end(), [] (const takematch::Version& a, const takematch::Version& b) { return a.start < b.start; });
+    if (r.sure.empty() && r.maybe.empty()) r.how = Found::How::nothing;
     return r;
 }
 

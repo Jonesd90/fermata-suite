@@ -142,8 +142,11 @@ constexpr double kVersionCost = 0.15, kPossibleCost = 0.12, kContextSeconds = 8.
 /** Every place in 'take' that sounds like 'passage' - a repeat, a false start and a restart, several passes - with the best first. The passage is matched
     whole; its tempo there may be 0.8 to 1.25 times its own. A place is kept when its cost is at most 'maxCost', it is not mostly silence, and it does not
     overlap a better one (two passes of the same music in one take never overlap). 'innerFrom' / 'innerTo' (frames of the passage; -1 = its end): the part
-    the user marked, when the passage is that part with the music either side - each version's start and end are then that part's, read off the path. */
-std::vector<Version> findVersions (const Fingerprint& passage, const Fingerprint& take, double maxCost = kVersionCost, int innerFrom = 0, int innerTo = -1);
+    the user marked, when the passage is that part with the music either side - each version's start and end are then that part's, read off the path.
+    'minStretch' / 'maxStretch' (4.2.12): the tempo range, for a caller that knows by other means where the music is (the "already used" overlay of
+    takes whose bar numbers agree) and so can let a place be slower or faster than that. */
+std::vector<Version> findVersions (const Fingerprint& passage, const Fingerprint& take, double maxCost = kVersionCost, int innerFrom = 0, int innerTo = -1,
+                                   double minStretch = 0.8, double maxStretch = 1.25);
 
 /** Where exactly the marked part is, in a version found with the music either side: the part on its own, searched within 'within' seconds of where the
     context put it. The context decides WHICH place (it tells music apart that a few seconds cannot); the part's own match says where it starts and ends

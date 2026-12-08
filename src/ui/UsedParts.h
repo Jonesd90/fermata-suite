@@ -10,6 +10,9 @@
     in the take are one stretch) are green on their own take, and each is looked for in the window's other takes with the search of the take
     window's "other versions" (VersionSearch.h, the take matching's fingerprints) - around the stretch's bars where the takes have bars, from
     end to end otherwise. Where it is found is green too; where only the stretch without the music either side is found ("possible") paler.
+    4.2.12: a take that has ALL the stretch's bars is searched with leeway (VersionSearch.h: a wider limit and tempo round its bars, then the
+    whole take, then the likeliest place as "possible"), and a search round a take's bars that the usual limits did not settle writes a line
+    to the log (logSearch).
 
     Nothing of it may disturb a recording or playback:
       - the searches are run by a thread of this service's own, at low priority, one take at a time (each a fraction of a second, with no file
@@ -93,7 +96,7 @@ public:
     /** Something the timer does not see has changed (the setting): looked at again at the next tick. */
     void lookNow() { signature = 0; }
 
-    static constexpr int kTickMs = 250, kQuietMs = 700, kFetchesATick = 12;
+    static constexpr int kTickMs = 250, kQuietMs = 700, kFetchesATick = 12, kLogLines = 400;
     static constexpr double kShortest = 0.5;                         // a stretch shorter than this is green on its own take, and not looked for in the others
 
 private:
@@ -109,6 +112,8 @@ private:
         std::shared_ptr<const takematch::Fingerprint> take;
         bool endToEnd = false; int barLo = 0, barHi = 0, gBarIn = 0, gBarOut = 0;
         bool isSource = false; double srcIn = 0.0, srcOut = 0.0, length = 0.0;
+        bool barsAgree = false;                                      // 4.2.12: the take has all the stretch's bars
+        juce::String what;                                           // 4.2.12: the search in words, for the log (empty: its misses are not written)
         int generation = 0;
     };
 
@@ -221,11 +226,12 @@ private:
                 for (auto& g : w->groups)
                 {
                     if (g.lengthSamples <= 0) continue;
-                    bool endToEnd = inf.barLo <= 0;
+                    bool endToEnd = inf.barLo <= 0, barsAgree = false;
                     if (inf.barLo > 0 && g.id != p.take)
                     {
                         if (g.barIn <= 0) { if (! noBars) continue; endToEnd = true; }
                         else if (! takematch::BarMap { g.barIn, juce::jmax (g.barIn, g.barOut), 0.0, 1.0 }.hasAny (inf.barLo, inf.barHi)) continue;
+                        else barsAgree = g.barIn <= inf.barLo && juce::jmax (g.barIn, g.barOut) >= inf.barHi;      // 4.2.12: it has all of them - the search has leeway
                     }
                     const auto key = pkey + "|" + g.id.toString() + "|" + juce::String (g.lengthSamples) + "|" + juce::String (g.barIn) + "-" + juce::String (g.barOut) + (endToEnd ? "|e" : "|b");
                     {
@@ -242,6 +248,11 @@ private:
                     Job j;
                     j.key = key; j.cut = inf.cut; j.take = fp; j.endToEnd = endToEnd; j.barLo = inf.barLo; j.barHi = inf.barHi; j.gBarIn = g.barIn; j.gBarOut = g.barOut;
                     j.isSource = g.id == p.take; j.srcIn = p.in; j.srcOut = p.out; j.length = g.lengthSeconds();
+                    j.barsAgree = barsAgree;
+                    if (! endToEnd && ! j.isSource && g.barIn > 0)       // (searched round its bars: a miss there is worth a line in the log)
+                        j.what = "bars " + juce::String (inf.barLo) + " - " + juce::String (inf.barHi) + " of take " + juce::String (src->number)
+                                 + " (" + juce::String (p.out - p.in, 1) + " s, from " + juce::String (p.in, 1) + " s) in take " + juce::String (g.number)
+                                 + " (bars " + juce::String (g.barIn) + " - " + juce::String (juce::jmax (g.barIn, g.barOut)) + ")";
                     {
                         const juce::ScopedLock sl (lock);
                         j.generation = generation;
@@ -267,6 +278,26 @@ private:
         states = std::move (nextStates);
     }
 
+    /** 4.2.12: one line in the log for a search round a take's bars that did not find the stretch by the usual limits - what it did instead and
+        how near the likeliest place was (0 = the same music; see VersionSearch.h for the limits) - so that the limits can be set from real
+        sessions. The finder's own thread; at most kLogLines lines a run of the program. */
+    void logSearch (const Job& job, const takeversions::Found& f)
+    {
+        using How = takeversions::Found::How;
+        if (logged >= kLogLines) return;
+        const auto secs = [] (double s) { return juce::String (s, 1) + " s"; };
+        const auto likeliest = f.nearestCost < 0.0 ? juce::String ("no place at all")
+                                               : "difference " + juce::String (f.nearestCost, 3) + " at " + secs (f.nearestAt) + ", tempo x" + juce::String (f.nearestStretch, 2);
+        const auto span = secs (f.from) + " to " + secs (f.to);
+        juce::String line = "Used overlay: " + job.what + ": ";
+        if (f.how == How::withLeeway)     line << "found with the bars' leeway - " << likeliest << " (usual limit " << juce::String (takematch::kVersionCost, 2) << ", with bars " << juce::String (takeversions::kBarsCost, 2) << ")";
+        else if (f.how == How::elsewhere) line << "found at " << secs (f.sure.empty() ? 0.0 : f.sure.front().start) << ", not where its bars should be (" << span << "; the likeliest there: " << likeliest << ")";
+        else if (f.how == How::nearest)   line << "shown as possible - " << likeliest << " (sure up to " << juce::String (takeversions::kBarsCost, 2) << ", possible up to " << juce::String (takeversions::kBarsNearestCost, 2) << ")";
+        else                              line << "not found in " << span << " - the likeliest: " << likeliest
+                                               << (job.barsAgree ? juce::String() : " (the take has only some of these bars: the usual limit " + juce::String (takematch::kVersionCost, 2) + ")");
+        if (++logged == kLogLines) line << "  [no more of these lines are written in this run]";
+        juce::Logger::writeToLog (line);
+    }
     void run() override
     {
         td::crashreport::nameThisThread (getThreadName());
@@ -282,7 +313,9 @@ private:
             std::vector<Part> parts;
             if (job.cut != nullptr && job.take != nullptr && ! job.take->empty())
             {
-                const auto found = takeversions::searchTake (*job.cut, *job.take, job.endToEnd, job.barLo, job.barHi, job.gBarIn, job.gBarOut, job.isSource, job.srcIn, job.srcOut);
+                const auto found = takeversions::searchTake (*job.cut, *job.take, job.endToEnd, job.barLo, job.barHi, job.gBarIn, job.gBarOut, job.isSource, job.srcIn, job.srcOut,
+                                                             job.barsAgree, job.what.isNotEmpty());
+                if (job.what.isNotEmpty() && found.how != takeversions::Found::How::asEver) logSearch (job, found);
                 auto add = [&] (const takematch::Version& v, bool possible)
                 {
                     const double a = juce::jlimit (0.0, job.length, v.start), b = juce::jlimit (a, job.length, v.end);
@@ -322,6 +355,7 @@ private:
     std::map<juce::String, std::vector<Part>> cache;                  // (under 'lock') what each search found
     int generation = 0;                                               // (under 'lock') counts the projects
     std::atomic<int> doneCount { 0 };
+    int logged = 0;                                                   // (the finder's thread only) lines written to the log
     std::atomic<bool> recHeld { false }, pause { false };
     juce::WaitableEvent wake;
 };
