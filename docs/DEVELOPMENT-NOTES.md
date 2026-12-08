@@ -2620,6 +2620,22 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.2.10 - the take window's marks 1 / 2 in undo and redo (7 December 2026)
+
+- The marks (`TakeWindowDef::editTake / editIn / editOut / editTracks`) are still NOT in `undoHash (TakeWindowDef)` - `windowsChangedSinceKept`
+  and the full steps go by it. Beside it: `Project::TakeMarks`, `marksOf`, `putMarks` (validates: take gone -> no marks; times cut to the
+  take's length), `UndoSnap::marks`, `UndoPiece::marks`, `UndoKind::takeMarks`.
+- `undoTick`: a window whose hash is unchanged but whose marks differ from `undoTakes[id].marks` gives a `takeMarks` piece holding the old
+  marks (no copy of the window). A full `takeWindow` piece carries the marks of its snapshot too (`pieceOf`).
+- `undo` / `redo`: a `takeMarks` piece is answered with one holding the marks as of now and applied with `putMarks`; after `restorePiece` of a
+  `takeWindow` piece its marks are put back too. `revertWindowToKept` (which also uses `restorePiece`) leaves the marks alone.
+- `trimUndo`: `kUndoLevels` (30) steps that are not of marks alone; the oldest of those goes with every step of marks older than it; and at
+  most `kUndoLevels + kUndoMarkLevels` (330) in all. `lastStepWasMarks` for the notice.
+- Every change to the marks must leave `undoPending` set: `markDirtyForUndo()` (keys 1, 2, 5 since 4.2.8; "Go to this one" now) or
+  `changed()` (P, the drags at mouse-up). `withWholeTake` (the Pitch key's temporary marks) puts the marked tracks back as well.
+- The edit window's marks (`fixIn / fixOut / fixTracks`) are untouched: kept on their music through an undo by 3.47.0's code in
+  `restorePiece`. Making them steps would mean taking them out of that code and its tests - asked of the user, not done.
+
 ## 4.2.9 - the "already used" overlay (7 December 2026)
 
 - `src/ui/VersionSearch.h` (no window code: built by the sandbox tests): `takeversions::Passage`, `passageOf`, `searchSpan`, `searchTake`

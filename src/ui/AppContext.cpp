@@ -1192,7 +1192,7 @@ void AppContext::showWaveCompressMenu (WaveWin win, juce::Component* target)
 void AppContext::undoStep()
 {
     const auto live = engine.isRecording() ? engine.currentTakeId() : juce::Uuid::null();
-    if (project.undo (live)) setNotice ("Undone (" + juce::String (project.undoDepth()) + " more step" + (project.undoDepth() == 1 ? "" : "s") + " back; Ctrl+Y puts it back)");
+    if (project.undo (live)) setNotice (juce::String (project.lastStepWasMarks ? "Undone: marks 1 / 2 (" : "Undone (") + juce::String (project.undoDepth()) + " more step" + (project.undoDepth() == 1 ? "" : "s") + " back; Ctrl+Y puts it back)");
     else setNotice ("Nothing to undo");
     if (refreshTitles) refreshTitles();
 }
@@ -1200,7 +1200,7 @@ void AppContext::undoStep()
 void AppContext::redoStep()
 {
     const auto live = engine.isRecording() ? engine.currentTakeId() : juce::Uuid::null();
-    if (project.redo (live)) setNotice ("Redone (" + juce::String (project.redoDepth()) + " more to redo)");
+    if (project.redo (live)) setNotice (juce::String (project.lastStepWasMarks ? "Redone: marks 1 / 2 (" : "Redone (") + juce::String (project.redoDepth()) + " more to redo)");
     else setNotice ("Nothing to redo");
     if (refreshTitles) refreshTitles();
 }

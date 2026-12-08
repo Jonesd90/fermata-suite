@@ -726,7 +726,21 @@ public:
     //      window it was made in, not of the project. An undo step holds the previous copies of the windows that changed together. (2.102: copies,
     //      not text - turning a big edit into text twice took a second, half a second after every change.)
     static constexpr int kUndoLevels = 30;
-    enum class UndoKind { takeWindow, edit, mastering };
+    enum class UndoKind { takeWindow, edit, mastering, takeMarks };      // (takeMarks, 4.2.10: only a take window's marks 1 / 2 changed)
+    /** 4.2.10 (asked for on 7 December 2026: "I need the setting of mark 1 and mark 2 (or moving them, or removing them - any change to them)
+        to be part of the undo and redo"): a take window's marks 1 / 2 - the take, the two times in it and the tracks marked. They are part of
+        every take-window step, and a change to them alone is a step of its own (UndoKind::takeMarks) that holds only this: no copy of the
+        window, and not counted against kUndoLevels - marks are set far more often than anything else is changed, and 30 of them must not push
+        the last 30 real changes out of the history (kUndoMarkLevels bounds them). */
+    struct TakeMarks
+    {
+        juce::Uuid take = juce::Uuid::null(); double in = -1.0, out = -1.0; std::vector<juce::Uuid> tracks;
+        bool operator== (const TakeMarks& o) const { return take == o.take && in == o.in && out == o.out && tracks == o.tracks; }
+    };
+    static TakeMarks marksOf (const TakeWindowDef&);
+    /** Puts marks back on a window as it is now: none when their take is no longer in it, and never past the take's end. */
+    static void putMarks (TakeWindowDef&, const TakeMarks&);
+    static constexpr int kUndoMarkLevels = 300;                             // steps of marks alone kept, beside the kUndoLevels others
     /** 3.47.0: where the things an undo does not cover - an edit's markers, comment flags, marks 1 / 2 and playhead - stood on its timeline. An
         operation that moves the music along (a piece put in or deleted) takes them with it, so an undo of it has to bring them back with the music:
         see restorePiece. ('set' false: an edit step from before, or not an edit.) */
@@ -741,6 +755,7 @@ public:
     {
         UndoKind kind; juce::Uuid id; juce::String text;                      // text: the mastering list (and a window whose copy is not there)
         std::shared_ptr<const TakeWindowDef> take; std::shared_ptr<const EditDef> edit;     // the window as it was
+        TakeMarks marks;                                                      // (4.2.10: a take window's marks as they were)
         UndoTimes before;                                                     // (an edit: where those things stood just before the change this step undoes)
     };
     struct UndoStep { std::vector<UndoPiece> pieces; };
@@ -749,6 +764,7 @@ public:
     {
         juce::uint64 hash = 0; juce::String text;
         std::shared_ptr<TakeWindowDef> takeCopy; std::shared_ptr<EditDef> editCopy;
+        TakeMarks marks;                                     // (4.2.10: a take window's marks as of the last quiet moment - they are not in its hash)
         UndoTimes made, fresh;                               // (an edit: as they stood when this snapshot was made, and as of the last look since - a marker moved makes no new snapshot)
     };
     static UndoSnap snapOf (const TakeWindowDef&);       // the hash and a copy (about a millisecond for a big window)
@@ -756,6 +772,8 @@ public:
     static UndoPiece pieceOf (UndoKind, const juce::Uuid&, const UndoSnap&);
     UndoSnap masteringSnap() const;                      // the mastering list's hash and text
     std::vector<UndoStep> undoStack, redoStack;          // older / newer states
+    void trimUndo();                                     // (4.2.10: kUndoLevels steps, not counting those of marks alone)
+    bool lastStepWasMarks = false;                       // (4.2.10: the step the last undo() or redo() took was of marks 1 / 2 alone - for the words on screen)
     std::map<juce::Uuid, UndoSnap> undoTakes, undoEdits; // the state of each window as of the last quiet moment
     UndoSnap undoMastering;
     bool undoPending = false; juce::uint32 undoDirtyAt = 0;

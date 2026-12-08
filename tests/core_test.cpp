@@ -4151,6 +4151,121 @@ int main()
         }
     }
 
+    SECTION ("4.2.10 undo: a take window's marks 1 / 2 - set, moved, taken away - are steps of undo and redo, and do not crowd the others out");
+    {
+        auto& w0 = *p.takeWindows.front();
+        CHECK (w0.groups.size() >= 2);
+        const auto a = w0.groups[0].id, b = w0.groups[1].id;
+        const double lenA = w0.groups[0].lengthSeconds();
+        CHECK (lenA > 0.5);
+        const double t1 = lenA * 0.2, t2 = lenA * 0.6, t3 = lenA * 0.8;
+        auto marks = [&] { return Project::marksOf (w0); };
+        auto is = [&] (const juce::Uuid& take, double in, double out) { const auto m = marks(); return m.take == take && std::abs (m.in - in) < 1.0e-12 && std::abs (m.out - out) < 1.0e-12; };
+        Project::putMarks (w0, {}); w0.editTracks.clear();
+        p.undoReset();
+        CHECK (p.undoDepth() == 0 && is (juce::Uuid::null(), -1.0, -1.0));
+        // mark 1, then mark 2, then mark 2 moved, then both taken away: four steps, each of the marks alone
+        w0.editTake = a; w0.editIn = t1; p.markDirtyForUndo(); p.undoTick (false, true);
+        CHECK (p.undoDepth() == 1 && p.undoStack.back().pieces.size() == 1 && p.undoStack.back().pieces[0].kind == Project::UndoKind::takeMarks && p.undoStack.back().pieces[0].take == nullptr);
+        w0.editOut = t2; p.markDirtyForUndo(); p.undoTick (false, true);
+        w0.editOut = t3; p.markDirtyForUndo(); p.undoTick (false, true);
+        w0.editTake = juce::Uuid::null(); w0.editIn = w0.editOut = -1.0; p.markDirtyForUndo(); p.undoTick (false, true);
+        CHECK (p.undoDepth() == 4);
+        p.undoTick (false, true); CHECK (p.undoDepth() == 4);                    // (nothing changed: no step)
+        CHECK (p.undo() && is (a, t1, t3));                                        // the marks are back
+        CHECK (p.undo() && is (a, t1, t2));                                        // mark 2 where it was before it was moved
+        CHECK (p.undo() && is (a, t1, -1.0));                                      // only mark 1
+        CHECK (p.undo() && is (juce::Uuid::null(), -1.0, -1.0));                   // none
+        CHECK (! p.undo() && p.redoDepth() == 4);
+        CHECK (p.redo() && is (a, t1, -1.0));
+        CHECK (p.redo() && is (a, t1, t2));
+        CHECK (p.redo() && is (a, t1, t3));
+        CHECK (p.redo() && is (juce::Uuid::null(), -1.0, -1.0));
+        CHECK (! p.redo() && p.undoDepth() == 4);
+        CHECK (p.undo() && is (a, t1, t3) && p.redoDepth() == 1);
+        // a new change to the marks after an undo: what could be redone is gone, as with any change
+        w0.editTake = b; w0.editIn = 0.1; w0.editOut = -1.0; p.markDirtyForUndo(); p.undoTick (false, true);
+        CHECK (p.redoDepth() == 0 && p.undoDepth() == 4);
+        CHECK (p.undo() && is (a, t1, t3));
+        // the tracks marked (Alt + drag) are part of it
+        const auto someTrack = w0.groups[0].files.empty() ? juce::Uuid() : w0.groups[0].files.front().trackId;
+        w0.editTracks = { someTrack }; p.markDirtyForUndo(); p.undoTick (false, true);
+        CHECK (p.undo() && w0.editTracks.empty() && is (a, t1, t3));
+        CHECK (p.redo() && w0.editTracks.size() == 1 && w0.editTracks[0] == someTrack);
+        w0.editTracks.clear(); p.markDirtyForUndo(); p.undoTick (false, true);
+
+        // marks changed together with something else of the window: ONE step, and both come back
+        p.undoReset();
+        const auto label0 = w0.groups[0].label; const int bar0 = w0.groups[0].barIn;
+        w0.groups[0].label = "Marked and renamed"; w0.editTake = a; w0.editIn = 0.05; w0.editOut = t2; p.changed(); p.undoTick (false, true);
+        CHECK (p.undoDepth() == 1 && p.undoStack.back().pieces.size() == 1 && p.undoStack.back().pieces[0].kind == Project::UndoKind::takeWindow);
+        CHECK (p.undo() && w0.groups[0].label == label0 && is (a, t1, t3));
+        CHECK (p.redo() && w0.groups[0].label == "Marked and renamed" && is (a, 0.05, t2));
+        CHECK (p.undo() && w0.groups[0].label == label0 && is (a, t1, t3));
+
+        // a step of something else keeps the marks that were there when it was made: marks moved AFTER it are undone first, then it
+        p.undoReset();
+        w0.groups[0].barIn = bar0 + 7; p.changed(); p.undoTick (false, true);       // (1) bars
+        w0.editOut = t2; p.markDirtyForUndo(); p.undoTick (false, true);            // (2) mark 2 moved
+        CHECK (p.undoDepth() == 2);
+        CHECK (p.undo() && is (a, t1, t3) && w0.groups[0].barIn == bar0 + 7);
+        CHECK (p.undo() && is (a, t1, t3) && w0.groups[0].barIn == bar0);
+        CHECK (p.redo() && p.redo() && is (a, t1, t2) && w0.groups[0].barIn == bar0 + 7);
+        CHECK (p.undo() && p.undo());
+
+        // 30 other steps stay in the history however many times the marks are moved after them
+        p.undoReset();
+        for (int i = 0; i < Project::kUndoLevels; ++i) { w0.groups[0].barIn = 300 + i; p.changed(); p.undoTick (false, true); }
+        CHECK (p.undoDepth() == Project::kUndoLevels);
+        for (int i = 0; i < 100; ++i) { w0.editIn = t1 * (1.0 + (i + 1) * 0.001); p.markDirtyForUndo(); p.undoTick (false, true); }
+        CHECK (p.undoDepth() == Project::kUndoLevels + 100);
+        for (int i = 0; i < 100; ++i) CHECK (p.undo());
+        CHECK (is (a, t1, t3) && w0.groups[0].barIn == 300 + Project::kUndoLevels - 1);
+        for (int i = 0; i < Project::kUndoLevels; ++i) CHECK (p.undo());
+        CHECK (w0.groups[0].barIn == bar0 && ! p.undo());
+        // one more other step than kUndoLevels: the oldest goes, and the steps of marks older than it with it
+        p.undoReset();
+        w0.editIn = t1 * 0.5; p.markDirtyForUndo(); p.undoTick (false, true);       // (a step of marks, the oldest of all)
+        for (int i = 0; i <= Project::kUndoLevels; ++i) { w0.groups[0].barIn = 400 + i; p.changed(); p.undoTick (false, true); }
+        CHECK (p.undoDepth() == Project::kUndoLevels);
+        // and the steps of marks alone are bounded too
+        p.undoReset();
+        for (int i = 0; i < Project::kUndoMarkLevels + 50; ++i) { w0.editIn = t1 * (0.5 + i * 0.0001); p.markDirtyForUndo(); p.undoTick (false, true); }
+        CHECK (p.undoDepth() == Project::kUndoLevels + Project::kUndoMarkLevels);
+        w0.groups[0].barIn = bar0; p.changed();
+
+        // marks whose take has gone since come back as no marks; marks past the end of a take that is shorter now are cut back
+        p.undoReset();
+        w0.editTake = b; w0.editIn = 0.1; w0.editOut = 0.2; p.markDirtyForUndo(); p.undoTick (false, true);
+        w0.editTake = a; w0.editIn = t1; w0.editOut = t3; p.markDirtyForUndo(); p.undoTick (false, true);
+        {
+            TakeWindowDef probe = w0;                                              // (a window without take b)
+            probe.groups.erase (std::remove_if (probe.groups.begin(), probe.groups.end(), [&] (const TakeGroup& x) { return x.id == b; }), probe.groups.end());
+            Project::TakeMarks gone; gone.take = b; gone.in = 0.1; gone.out = 0.2;
+            Project::putMarks (probe, gone);
+            CHECK (probe.editTake.isNull() && probe.editIn < 0.0 && probe.editOut < 0.0 && probe.editTracks.empty());
+            Project::TakeMarks late; late.take = a; late.in = lenA * 0.5; late.out = lenA + 5.0;
+            Project::putMarks (probe, late);
+            CHECK (probe.editTake == a && probe.editIn == lenA * 0.5 && probe.editOut == lenA);
+            late.in = lenA + 1.0; late.out = lenA + 2.0;
+            Project::putMarks (probe, late);
+            CHECK (probe.editTake == a && probe.editIn == lenA && probe.editOut < 0.0);
+        }
+        CHECK (p.undo() && is (b, 0.1, 0.2));
+        CHECK (p.undo());
+
+        // the marks are not in the window's undo hash (the "changed since kept" list and the old steps go by it), and a take still being
+        // recorded holds the step back as before
+        const auto h0 = Project::undoHash (w0);
+        w0.editTake = a; w0.editIn = t1; w0.editOut = t2;
+        CHECK (Project::undoHash (w0) == h0);
+        p.undoReset(); w0.editOut = t3; p.markDirtyForUndo(); p.undoTick (true, true);
+        CHECK (p.undoDepth() == 0);
+        p.undoTick (false, true);
+        CHECK (p.undoDepth() == 1 && p.undo() && is (a, t1, t2));
+        Project::putMarks (w0, {}); p.undoReset();
+    }
+
     SECTION ("2.69 undo hash: every field the history looks at moves the hash and the text; view state moves neither");
     {
         // a take window and an edit with everything in them

@@ -8,6 +8,12 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.40
+Built 7 December 2026 (the conversation for both programs), with fermata 4.2.10. Nothing of fermata:Live's own changed.
+- **Shared:** `src/core/Project.h`, `src/core/Project.cpp` - the undo history: a take window's marks 1 / 2 (fermata's keys 1 and 2) are part
+  of undo and redo, as steps of their own that are not counted among the 30. fermata:Live sets no such marks; its undo works as before.
+- To test: fermata:Live opens, records and plays as before; Ctrl+Z and Ctrl+Y as before.
+
 ## 0.10.39
 Built 7 December 2026 (the conversation for both programs), with fermata 4.2.9. Nothing of fermata:Live's own changed.
 - **Shared:** `src/ui/Uikit.h` - a new key picture (`Icon::Used`, for fermata's take window), added at the end of the list.

@@ -2745,15 +2745,15 @@ TakeWindowComponent::TakeWindowComponent (AppContext& a, const juce::Uuid& wid) 
     // With no 1 / 2 flags set, a take that was selected whole (Ctrl + click) is loaded in full into the process window.
     auto withWholeTake = [this] (std::function<void()> run)
     {
-        auto* w = def(); bool temp = false; juce::Uuid oldTake; double oldIn = -1.0, oldOut = -1.0;
+        auto* w = def(); bool temp = false; juce::Uuid oldTake; double oldIn = -1.0, oldOut = -1.0; std::vector<juce::Uuid> oldTracks;
         if (w != nullptr && (w->findGroup (w->editTake) == nullptr || w->editIn < 0.0 || w->editOut <= w->editIn) && ! timeline->selectedTakes.empty())
             if (auto* g = w->findGroup (timeline->selectedTakes.front()))
             {
-                oldTake = w->editTake; oldIn = w->editIn; oldOut = w->editOut;
+                oldTake = w->editTake; oldIn = w->editIn; oldOut = w->editOut; oldTracks = w->editTracks;
                 w->editTake = g->id; w->editIn = 0.0; w->editOut = g->lengthSeconds(); w->editTracks.clear(); temp = true;
             }
         run();
-        if (temp) if (auto* w2 = def()) { w2->editTake = oldTake; w2->editIn = oldIn; w2->editOut = oldOut; }
+        if (temp) if (auto* w2 = def()) { w2->editTake = oldTake; w2->editIn = oldIn; w2->editOut = oldOut; w2->editTracks = oldTracks; }      // (4.2.10: the marked tracks too - marks are part of undo, and this is not a change to them)
     };
     pitchButton.onClick = [this, withWholeTake] { withWholeTake ([this] { fixtools::pitchTabsTake (app, windowId, this); }); };
     repairButton.setTooltip ("Shows the marked part (Mark 1 / Mark 2) of all tracks as one spectrogram; draw a box round a noise (drag its edges to adjust it) and rebuild it from the clean sound next to it (ReTouch), take the background noise out of it with the room tone (Denoise), or use De-click to find and mend clicks");
@@ -3396,6 +3396,7 @@ void TakeWindowComponent::timerCallback()
                 {
                     w->editTake = g->id; w->editTracks.clear();
                     w->editIn = juce::jlimit (0.0, g->lengthSeconds(), app.takeGoTo.from); w->editOut = juce::jlimit (w->editIn, g->lengthSeconds(), app.takeGoTo.to);
+                    app.project.markDirtyForUndo();                               // (4.2.10: marks moved - saved, and an undo step like any other change to them)
                     goTo (g->startSeconds + w->editIn);
                 }
     }

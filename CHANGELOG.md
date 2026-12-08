@@ -6,6 +6,30 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.2.10
+Built 7 December 2026 (the conversation for both programs), with Claude Fable. The take window's marks 1 and 2 in undo and redo.
+
+Asked for on 7 December 2026: "I need the setting of mark 1 and mark 2 (or moving them, or removing them - any change to them) to be part of
+the undo and redo please".
+- **Every change to a take window's marks 1 / 2 is an undo step**: set with keys 1 and 2, P (round the whole take), dragged out with the
+  mouse, a flag dragged, taken away with 5, moved by "Go to this one" of the other-versions list, and the tracks marked with Alt + drag.
+  Ctrl+Z puts the marks back as they were; Ctrl+Y sets them again. The words on screen say "Undone: marks 1 / 2".
+- Until now the marks were left out of undo altogether (they were saved with the project, but Ctrl+Z skipped them).
+- **They do not use up the history.** fermata keeps 30 steps; a step of marks alone is not counted among them (up to 300 are kept beside the
+  30), so setting marks many times does not push your last 30 real changes out of reach. Two changes made within half a second of each other
+  are one step, as with everything else.
+- A change to the marks made together with something else in the window (one action) is one step, and both come back together.
+- Marks whose take has been deleted since come back as no marks; nothing is undone while a take is being recorded, as before.
+- **The edit window's marks 1 / 2 are as they were**: not part of undo - they stay on their music through an undo (3.47.0).
+- **Shared:** `src/core/Project.h`, `src/core/Project.cpp` (the undo history). fermata:Live 0.10.40 has no marks 1 / 2 of this kind; its undo
+  is otherwise unchanged.
+
+### Checked here
+- A new core test (46 checks, some run many times over): marks set, moved and removed are undone and redone in order; the tracks marked; marks changed with something
+  else are one step; 30 other steps survive 100 mark steps; the bounds; a take gone or shorter since; recording holds the step back. All the
+  core tests, the shared-code check and fermata:Live's check; the take window compiled; the Windows-code check.
+- **Not tried here:** the keys and the mouse themselves. The full six checks were not run (last run two builds ago, on 4.2.8).
+
 ## 4.2.9
 Built 7 December 2026 (the conversation for both programs), with Claude Fable. The take window's "already used" overlay.
 
