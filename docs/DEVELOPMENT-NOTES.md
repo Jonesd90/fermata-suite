@@ -2620,6 +2620,40 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.2.13 - the piano note, clicks on the figures, the edit window's meters (8 December 2026)
+
+- **The keyboard sound** (`PitchPipeVoices`, PitchPipe.h). Four wavetables a band, one scale for all so the strike peaks at 1: `kbLow` (partials
+  1 - 2), `kbMid` (3 - 6), `kbHigh` (7 up), `kbBody` (low + mid, for the other two strings); strengths from `keyboardPartial (h, hz)`. A voice:
+  `reed = low x kbLowGain + mid x (0.12 + 0.88 kMid) + high x kHigh + (body@S1 x 0.20 + body@S2 x 0.16) x kStr`, where
+  `kbLowGain = 0.42 + 0.58 (0.55 kDecay + 0.45 kSlow)`. Time constants at middle C: kDecay 0.35 s, kSlow 1.8 s, kMid 0.8 s, kHigh 0.16 s,
+  kStr 1.3 s - all times `keyboardTimeScale (hz)` = (261.6 / hz)^0.35, 0.45 to 1.8. The high table runs at 1.005793 of the pitch (10 cents);
+  the strings at 1 - off and 1 + 1.25 off, `off = keyboardStringOffset (hz)` = 0.32 Hz, at most 1.6 cents (0.20 x 1 = 0.16 x 1.25: balanced).
+  Felt: the band-passed noise x 0.04, 7 ms; thud: a 95 Hz sine x 0.07, 18 ms. Attack 3 ms, release as before (-80 dB in 0.3 s).
+  - WHY the strings and the sharp partials die away to NOTHING: first design had them last. A fifth's lower note has its 3rd partial where the
+    upper has its 2nd; 2 cents on one of them is 0.8 Hz of beating at A3 - exactly a tempered fifth against a pure one. And two strings beating
+    at 0.3 - 0.4 Hz under a held pure chord read as an impure interval. The window's whole point is the pure chord, so what is held is one
+    exact harmonic string. Do not "improve" this by keeping a little of either.
+  - Denormals: `chiff` (7 ms; the reed's 25 ms) reached denormal numbers after 5 s (17 s) of a held note and every multiply with it was slow -
+    10 times the cost in a bench here. Was so before this build too. Now everything that has died away is set to 0 below 1e-9, once a block.
+  - Struck again while it dies away: the strings and the top partials start from the note's own phase again if they had died away (silent, so
+    no jump); otherwise they carry on.
+  - Cost here (-O2, 48 kHz): 12 held notes, 1 s of sound in 7 - 10 ms (the reed: 4 ms).
+  - Not heard here. If it is too bright / dull: `keyboardPartial`'s 0.75 and -1.15; too long / short a bloom: the five time constants; too
+    much shimmer: `kKbString1/2`; the thud: `kKbKnock`.
+- **The hi-hat**: `ClickTrack::kTickMaxDb` 20, `tickGainFor (tick, level)` = min (tick, 1 / level) in both `ClickTrack::render` and
+  `MapClick::render`. `ClickDef::sound` 0; a file's own "sound" is always written, so only projects made from now on start with Click
+  (`getProperty ("sound", 2)` is left: a click block without the key is from before the key and was Soft).
+- **Figures** (SpecEditWindow.cpp `StatsPanel`): `Hit { area, tip, frame, clipped }`; rows 0 - 3 have a hit per channel figure and one on the
+  name (`nameFrame`: the channel with the highest value; for Min. RMS the lowest). `wavestats::ChannelStats::maxRmsAt / minRmsAt` (the frame
+  the window starts at); `wavestats::clippedSpans (profile, from, to)` (ticks with `clipped > 0` in any channel; a gap of one clean tick is
+  bridged). `Impl::showClipped()` gives them to `WaveView::setSpans` and `SpectrogramView::setTimeSpans` (new, shared file); called when
+  the row is clicked and when a piece has been measured - not from `showFigures()`, which runs on every move of a selection drag.
+- **Meters**: `trackhead::paintMeterBar` and `trackhead::stepMeter` (TrackHead.h) are the take window's drawing and fall, moved there word
+  for word; the edit window's `shownLevel` is now `RowMeter { channels, level[2], hold[2], holdAt[2] }` (a track: its own channel count, at
+  most 2; a bus: 2). Its levels still come from the mixer strip's `livePkL / livePkR`.
+- **Pitch pipe row**: the octave pair is laid out first from the right (2 x 88, joined with `setConnectedEdges`), then a 20 px gap; the Chord
+  box gives way (200 - 300) so the row fits a 1016 px window.
+
 ## 4.2.12 - the overlay's leeway where the bars agree (8 December 2026)
 
 - The report: three takes of the same bars, the overlay on the stretch's own take and on one other, nothing on the third; the stretch about

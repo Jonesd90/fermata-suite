@@ -316,6 +316,59 @@ int main()
         CHECK (topPeaks (analyse (z, rate), 5).empty());
     }
 
+    std::printf ("-- 4.2.13: where the loudest and the quietest window are; where the possibly clipped samples are\n");
+    {
+        const double rate = 48000.0;
+        // left: quiet, LOUD (1.0 - 1.5 s), quiet, nearly silent (2.5 - 2.8 s), quiet.  right: the loud and the silent stretch the other way round
+        Signal s = tone (rate, 1.0, -30.0, 440.0);
+        append (s, tone (rate, 0.5, -6.0, 440.0)); append (s, tone (rate, 1.0, -30.0, 440.0)); append (s, tone (rate, 0.3, -70.0, 440.0)); append (s, tone (rate, 1.0, -30.0, 440.0));
+        {
+            const auto quiet = tone (rate, 0.5, -70.0, 440.0, 1), loud = tone (rate, 0.3, -6.0, 440.0, 1);
+            std::copy (quiet[0].begin(), quiet[0].end(), s[1].begin() + (std::ptrdiff_t) (1.0 * rate));
+            std::copy (loud[0].begin(), loud[0].end(), s[1].begin() + (std::ptrdiff_t) (2.5 * rate));
+        }
+        const auto p = analyse (s, rate);
+        const auto st = measure (p, 0, p.frames);
+        const auto sec = [rate] (std::int64_t f) { return (double) f / rate; };
+        CHECK (st.ch.size() == 2);
+        CHECK (sec (st.ch[0].maxRmsAt) >= 1.0 && sec (st.ch[0].maxRmsAt) <= 1.45);          // (a window is 50 ms: it starts inside the loud stretch)
+        CHECK (sec (st.ch[0].minRmsAt) >= 2.5 && sec (st.ch[0].minRmsAt) <= 2.75);
+        CHECK (sec (st.ch[1].maxRmsAt) >= 2.5 && sec (st.ch[1].maxRmsAt) <= 2.75);
+        CHECK (sec (st.ch[1].minRmsAt) >= 1.0 && sec (st.ch[1].minRmsAt) <= 1.45);
+        NEAR (st.ch[0].maxRmsDb, -6.0, 0.2); NEAR (st.ch[0].minRmsDb, -70.0, 0.5);
+        // a part: the places are the part's own
+        const auto part = measure (p, (std::int64_t) (1.8 * rate), p.frames);
+        CHECK (sec (part.ch[0].maxRmsAt) >= 1.8 && sec (part.ch[0].minRmsAt) >= 2.5 && sec (part.ch[0].minRmsAt) <= 2.75);
+        CHECK (sec (part.ch[1].maxRmsAt) >= 2.5 && sec (part.ch[1].maxRmsAt) <= 2.75);
+        // shorter than a window: the part itself
+        const auto tiny = measure (p, 4800, 4800 + 960);
+        CHECK (tiny.ch[0].maxRmsAt == tiny.from && tiny.ch[0].minRmsAt == tiny.from);
+        // nothing clipped: no stretches
+        CHECK (st.clipped == 0 && clippedSpans (p, 0, p.frames).empty());
+
+        // samples over full scale: 30 ms of them at 0.5 s (left), one at 2.0 s and one at 2.02 s (right) - two stretches
+        Signal c = tone (rate, 3.0, -30.0, 440.0);
+        for (int i = 0; i < 1440; ++i) c[0][(size_t) (0.5 * rate) + (size_t) i] = (i % 2 == 0 ? 1.3f : -1.3f);
+        c[1][(size_t) (2.0 * rate) + 100] = 1.4f; c[1][(size_t) (2.02 * rate) + 100] = -1.4f;
+        const auto pc = analyse (c, rate);
+        const auto whole = measure (pc, 0, pc.frames);
+        const auto spans = clippedSpans (pc, 0, pc.frames);
+        CHECK (whole.clipped > 0 && whole.ch[0].clipped > 0 && whole.ch[1].clipped > 0);
+        CHECK (spans.size() == 2);
+        if (spans.size() == 2)
+        {
+            CHECK (sec (spans[0].first) >= 0.48 && sec (spans[0].first) <= 0.5 && sec (spans[0].second) >= 0.53 && sec (spans[0].second) <= 0.56);
+            CHECK (sec (spans[1].first) >= 1.98 && sec (spans[1].first) <= 2.01 && sec (spans[1].second) >= 2.02 && sec (spans[1].second) <= 2.05);       // (the two, a clean 10 ms between them: one stretch)
+            CHECK (spans[0].first % pc.tickLen == 0 && spans[0].second % pc.tickLen == 0 && spans[0].second <= spans[1].first);
+        }
+        // of a part: only what is in it, and cut to it
+        const auto later = clippedSpans (pc, (std::int64_t) (1.0 * rate), pc.frames);
+        CHECK (later.size() == 1 && later[0].first >= (std::int64_t) (1.98 * rate));
+        const auto cut = clippedSpans (pc, (std::int64_t) (0.505 * rate) + 7, (std::int64_t) (0.52 * rate) + 3);
+        CHECK (cut.size() == 1 && cut[0].first == (std::int64_t) (0.505 * rate) + 7 && cut[0].second == (std::int64_t) (0.52 * rate) + 3);
+        CHECK (clippedSpans (pc, 100, 100).empty() && clippedSpans (Profile(), 0, 1000).empty());
+    }
+
     std::printf (failures == 0 ? "WAVE STATISTICS TESTS PASSED (%d checks)\n" : "WAVE STATISTICS TESTS FAILED: %d of %d checks\n", failures == 0 ? checks : failures, checks);
     return failures == 0 ? 0 : 1;
 }

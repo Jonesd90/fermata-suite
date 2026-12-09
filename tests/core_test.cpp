@@ -4266,6 +4266,149 @@ int main()
         Project::putMarks (w0, {}); p.undoReset();
     }
 
+    SECTION ("4.2.13 the pitch pipe's piano: it mellows and settles, what is held is exact and never fades; the click starts as Click, its hi-hat up to +20 dB");
+    {
+        const double sr = 48000.0;
+        auto play = [&] (PitchPipeVoices& v, std::vector<float>& all, double seconds)
+        {
+            std::vector<float> blk (512);
+            for (int b = 0; b < (int) (sr * seconds / 512.0); ++b) { if (! v.render (blk.data(), 512)) std::fill (blk.begin(), blk.end(), 0.0f); all.insert (all.end(), blk.begin(), blk.end()); }
+        };
+        auto rms = [&] (const std::vector<float>& x, double t0, double t1) { double q = 0.0; const int a = (int) (t0 * sr), b = (int) (t1 * sr); for (int i = a; i < b; ++i) q += (double) x[(size_t) i] * x[(size_t) i]; return std::sqrt (q / juce::jmax (1, b - a)); };
+        // the spectrum of N samples from 'from' (Hann): the share of the energy that is NOT within 30 bins of a whole multiple of 'hz' (nearer than that the
+        // window itself spreads a partial), and the share above 'aboveHz'
+        auto spectrum = [&] (const std::vector<float>& x, double from, int N, double hz, double aboveHz, double& offShare, double& topShare)
+        {
+            std::vector<double> w ((size_t) N, 0.0);
+            const int f0 = (int) (from * sr);
+            for (int i = 0; i < N; ++i) w[(size_t) i] = x[(size_t) (f0 + i)] * (0.5 - 0.5 * std::cos (2.0 * juce::MathConstants<double>::pi * i / N));
+            std::vector<std::complex<double>> X ((size_t) N / 2 + 1);
+            denoise::detail::realForward (w.data(), N, X.data());
+            double all = 0.0, off = 0.0, top = 0.0;
+            for (int k = 1; k < N / 2; ++k)
+            {
+                const double e = std::norm (X[(size_t) k]), f = k * sr / N, h = f / hz;
+                all += e;
+                if (std::abs (h - std::round (h)) * hz * N / sr > 30.0 || h < 0.5) off += e;
+                if (f > aboveHz) top += e;
+            }
+            offShare = off / juce::jmax (1.0e-30, all); topShare = top / juce::jmax (1.0e-30, all);
+        };
+
+        // ---- one note, A4, held for a minute at full level
+        {
+            PitchPipeVoices v; v.prepare (sr); v.setLevelDb (0.0f); v.setKeyboard (true);
+            std::vector<float> a;
+            v.setSlot (0, 440.0, true);
+            play (v, a, 60.0);
+            float peak = 0.0f; bool finite = true;
+            for (float x : a) { peak = juce::jmax (peak, std::abs (x)); finite = finite && std::isfinite (x); }
+            CHECK (finite && peak > 0.6f && peak <= 1.0f);                                    // the strike is the loudest of it, and whole
+            CHECK (std::abs (a[0]) < 0.01f);                                                  // it starts from nothing: no click
+            const double strike = rms (a, 0.01, 0.11), held = rms (a, 12.0, 13.0);
+            CHECK (held > 0.25 * strike && held < 0.5 * strike);                              // it dies away to what is held ...
+            CHECK (rms (a, 0.3, 0.5) < strike && rms (a, 1.0, 1.2) < rms (a, 0.3, 0.5));      // ... quickly at first
+            CHECK (std::abs (rms (a, 22.0, 23.0) / held - 1.0) < 0.005 && std::abs (rms (a, 58.0, 59.0) / held - 1.0) < 0.005);      // and that never fades: a minute on it is as loud
+            // it mellows: the strike has far more above the 3rd partial than what is held
+            double off = 0.0, topStrike = 0.0, topHeld = 0.0, offStrike = 0.0, offHeld = 0.0;
+            spectrum (a, 0.02, 8192, 440.0, 3.5 * 440.0, off, topStrike);
+            spectrum (a, 12.0, 8192, 440.0, 3.5 * 440.0, off, topHeld);
+            std::printf ("  (the piano, A4: held at %.2f of the strike; above the 3rd partial %.4f of the strike's energy, %.6f of what is held)\n", held / strike, topStrike, topHeld);
+            CHECK (topStrike > 5.0 * topHeld && topHeld < 0.002);
+            // what is held is EXACT: nothing between the whole multiples of the pitch (the strike has its sharp top partials, 10 cents up)
+            spectrum (a, 0.05, 1 << 17, 440.0, 1.0e9, offStrike, off);
+            spectrum (a, 12.0, 1 << 17, 440.0, 1.0e9, offHeld, off);
+            std::printf ("  (between the partials: %.2e of the strike's energy, %.2e of what is held)\n", offStrike, offHeld);
+            CHECK (offHeld < 1.0e-8 && offStrike > 100.0 * offHeld);
+            // ... and on the pitch
+            {
+                const int N = 1 << 20;
+                std::vector<double> x ((size_t) N, 0.0);
+                const int from = (int) (12.0 * sr), len = (int) (8.0 * sr);
+                for (int i = 0; i < len; ++i) x[(size_t) i] = a[(size_t) (from + i)] * (0.5 - 0.5 * std::cos (2.0 * juce::MathConstants<double>::pi * i / len));
+                std::vector<std::complex<double>> X ((size_t) N / 2 + 1);
+                denoise::detail::realForward (x.data(), N, X.data());
+                int best = 0; double bm = 0.0;
+                for (int kk = (int) (400.0 * N / sr); kk < (int) (480.0 * N / sr); ++kk) if (std::abs (X[(size_t) kk]) > bm) { bm = std::abs (X[(size_t) kk]); best = kk; }
+                const double ym = std::abs (X[(size_t) best - 1]), yp = std::abs (X[(size_t) best + 1]);
+                CHECK (std::abs ((best + 0.5 * (ym - yp) / (ym - 2.0 * bm + yp)) * sr / N - 440.0) < 0.005);
+            }
+            // let go, and struck again while it dies away: it sounds again
+            v.setSlot (0, 440.0, false);
+            std::vector<float> b; play (v, b, 0.1);
+            v.setSlot (0, 440.0, true); play (v, b, 0.5);
+            std::printf ("  (let go: %.3f of what was held after 0.08 s; struck again: %.2f of the first strike)\n", rms (b, 0.075, 0.095) / held, rms (b, 0.11, 0.21) / strike);
+            CHECK (rms (b, 0.075, 0.095) < 0.2 * held && rms (b, 0.11, 0.21) > 0.85 * strike && rms (b, 0.11, 0.21) < 1.1 * strike);
+        }
+        // ---- a pure fifth (3 : 2) held: after the strike it stands still - no beat (a piano's lasting shimmer would make it beat like a tempered one)
+        {
+            PitchPipeVoices v; v.prepare (sr); v.setLevelDb (-6.0f); v.setKeyboard (true);
+            std::vector<float> a;
+            v.setSlot (0, 220.0, true); v.setSlot (1, 330.0, true);
+            play (v, a, 20.0);
+            double lo = 1.0e9, hi = 0.0;
+            for (double t = 12.0; t < 19.5; t += 0.5) { const double r = rms (a, t, t + 0.5); lo = juce::jmin (lo, r); hi = juce::jmax (hi, r); }
+            CHECK (lo > 0.01 && hi / lo < 1.003);
+        }
+        // ---- high notes die away sooner than low ones; the other two strings are balanced round the note
+        {
+            auto settleTime = [&] (double hz)
+            {
+                PitchPipeVoices v; v.prepare (sr); v.setLevelDb (0.0f); v.setKeyboard (true);
+                std::vector<float> a; v.setSlot (0, hz, true); play (v, a, 20.0);
+                const double held = rms (a, 18.0, 19.0);
+                for (double t = 0.1; t < 17.0; t += 0.1) if (rms (a, t, t + 0.1) < 1.2 * held) return t;
+                return 99.0;
+            };
+            const double low = settleTime (110.0), high = settleTime (1760.0);
+            CHECK (high < low && high > 0.2 && low < 12.0);
+            CHECK (PitchPipeVoices::keyboardTimeScale (110.0) > 1.0 && PitchPipeVoices::keyboardTimeScale (1760.0) < 1.0 && std::abs (PitchPipeVoices::keyboardTimeScale (261.626) - 1.0) < 1.0e-9);
+            CHECK (std::abs (PitchPipeVoices::kKbString1 * 1.0 - PitchPipeVoices::kKbString2 * 1.25) < 1.0e-12);
+            CHECK (std::abs (PitchPipeVoices::keyboardStringOffset (440.0) * 440.0 - 0.32) < 1.0e-9 && PitchPipeVoices::keyboardStringOffset (55.0) <= 0.000925);
+            CHECK (PitchPipeVoices::keyboardPartial (1, 440.0) > PitchPipeVoices::keyboardPartial (2, 440.0) && PitchPipeVoices::keyboardPartial (2, 440.0) > PitchPipeVoices::keyboardPartial (9, 440.0));
+        }
+        // ---- the reed is what it was: the keyboard's new parts are not in it
+        {
+            PitchPipeVoices v; v.prepare (sr); v.setLevelDb (-14.0f);
+            std::vector<float> a; v.setSlot (0, 440.0, true); play (v, a, 6.0);
+            CHECK (std::abs (rms (a, 5.0, 5.5) / rms (a, 2.0, 2.5) - 1.0) < 0.02);            // (steady from its swell on: a pipe, not a struck string)
+        }
+
+        // ---- the click: a new project's sound is Click (it was Soft); the tempo map's own click is as it was
+        CHECK (ClickDef().sound == ClickTrack::Click && Project().click.sound == ClickTrack::Click && ClickDef().tickDb == -20.0f);
+        CHECK (TempoClickDef().sound == ClickTrack::Soft);
+        // the hi-hat's level against the beat goes up to +20 dB - and its own level never over full scale
+        CHECK (ClickTrack::kTickMaxDb == 20.0f);
+        CHECK (ClickTrack::tickGainFor (10.0f, 0.01f) == 10.0f && std::abs (ClickTrack::tickGainFor (10.0f, 0.5f) - 2.0f) < 1.0e-6f && ClickTrack::tickGainFor (0.1f, 1.0f) == 0.1f && ClickTrack::tickGainFor (3.0f, 0.0f) == 3.0f);
+        {
+            auto tickPeak = [&] (float levelDb, float tickDb)
+            {
+                ClickTrack ck; ck.prepare (sr);
+                ck.setSound (ClickTrack::Click); ck.setTempo (120.0); ck.setBeatsPerBar (4); ck.setBeatUnit (4); ck.setAccent (false); ck.setLevelDb (levelDb);
+                ck.setQuaverTicks (true); ck.setTickDb (tickDb); ck.setRunning (true);
+                std::vector<float> blk (256), all;
+                for (int b = 0; b < (int) (sr * 0.45 / 256.0); ++b) { if (! ck.render (blk.data(), 256)) std::fill (blk.begin(), blk.end(), 0.0f); all.insert (all.end(), blk.begin(), blk.end()); }
+                float pk = 0.0f;                                                              // the quaver between the first two beats: at 0.25 s
+                for (int i = (int) (0.245 * sr); i < (int) (0.4 * sr) && i < (int) all.size(); ++i) pk = juce::jmax (pk, std::abs (all[(size_t) i]));
+                return pk;
+            };
+            const float quiet = tickPeak (-30.0f, -20.0f), level = tickPeak (-30.0f, 0.0f), loud = tickPeak (-30.0f, 20.0f);
+            CHECK (quiet > 0.0f && std::abs (juce::Decibels::gainToDecibels (level / quiet) - 20.0f) < 0.1f && std::abs (juce::Decibels::gainToDecibels (loud / quiet) - 40.0f) < 0.1f);
+            CHECK (std::abs (juce::Decibels::gainToDecibels (loud) - (-10.0f)) < 0.2f);       // (-30 dB + 20 dB, the tick's own peak 1)
+            CHECK (std::abs (tickPeak (-30.0f, 45.0f) - loud) < 1.0e-6f);                     // no more than +20
+            CHECK (std::abs (tickPeak (0.0f, 20.0f) - 1.0f) < 0.01f && std::abs (tickPeak (-12.0f, 20.0f) - 1.0f) < 0.01f);      // never over full scale
+        }
+        // saved and read: above the beat too
+        {
+            Project q; q.click.tickDb = 12.5f; q.click.quaverTicks = true;
+            Project back; CHECK (back.fromVar (q.toVar()) && std::abs (back.click.tickDb - 12.5f) < 1.0e-4f && back.click.sound == ClickTrack::Click);
+            q.click.tickDb = 55.0f; q.click.sound = ClickTrack::Soft;
+            Project back2; CHECK (back2.fromVar (q.toVar()) && back2.click.tickDb == 20.0f && back2.click.sound == ClickTrack::Soft);
+            TempoClickDef t; t.tickDb = 8.0f;
+            CHECK (std::abs (TempoClickDef::fromVar (t.toVar()).tickDb - 8.0f) < 1.0e-4f);
+        }
+    }
+
     SECTION ("4.2.11 bar marks: what they show; saved and read; they move with the music in an edit; they come along from a take; part of undo");
     {
         CHECK (ordinal (1) == "1st" && ordinal (2) == "2nd" && ordinal (3) == "3rd" && ordinal (4) == "4th" && ordinal (10) == "10th" && ordinal (11) == "11th"

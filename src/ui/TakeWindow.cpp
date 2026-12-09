@@ -1018,15 +1018,7 @@ public:
                 const auto& tm = meterOf (tracks[i]->id);
                 for (int c = 0; c < nch; ++c)
                 {
-                    const auto mr = trackhead::meterBar (H.meter, c, nch);
-                    g.setColour (juce::Colours::black.withAlpha (0.55f)); g.fillRect (mr);
-                    const float lv = tm.level[(size_t) c], hv = tm.hold[(size_t) c];
-                    const float db = juce::Decibels::gainToDecibels (lv, -80.0f);
-                    const float fo = LevelMeter::frac (LevelMeter::kOrangeDb), fr = LevelMeter::frac (LevelMeter::kRedDb), f = LevelMeter::frac (db);
-                    auto seg = [&] (float a, float b, juce::Colour col) { b = juce::jmin (b, f); if (b > a) { g.setColour (col); g.fillRect (mr.getX() + mr.getWidth() * a, mr.getY(), mr.getWidth() * (b - a), mr.getHeight()); } };
-                    seg (0.0f, fo, juce::Colour (0xff3fbf6a)); seg (fo, fr, juce::Colour (0xffe0a800)); seg (fr, 1.0f, juce::Colour (0xffe53935));
-                    const float hf = LevelMeter::frac (juce::Decibels::gainToDecibels (hv, -80.0f));
-                    if (hf > 0.0f) { g.setColour (juce::Colours::white.withAlpha (0.8f)); g.fillRect (mr.getX() + mr.getWidth() * hf - 1.0f, mr.getY(), 1.5f, mr.getHeight()); }
+                    trackhead::paintMeterBar (g, trackhead::meterBar (H.meter, c, nch), tm.level[(size_t) c], tm.hold[(size_t) c]);      // (4.2.13: drawn by TrackHead.h, for the edit window too)
                 }
             }
             trackhead::paintArm (g, H.right, tracks[i]->isArmed(), H.rightLetters);      // lit red = it records
@@ -1037,8 +1029,7 @@ public:
             juce::Rectangle<int> mm, ms; bool letters = true; masterRects (sx, mm, ms, letters);
             bool anyM = false, anyS = false;
             for (auto* t : shownTracks()) if (auto* st = stripOf (t->id)) { anyM = anyM || st->mute.get(); anyS = anyS || st->solo.get(); }      // (not 'tracks': that is empty when only the band is drawn)
-            trackhead::paintMute (g, mm, anyM, letters); trackhead::paintSolo (g, ms, anyS, letters);
-            if (ms.getRight() + 60 < sx + kNameW) { g.setColour (theme::dimText); g.setFont (juce::FontOptions (10.0f, juce::Font::bold)); g.drawText ("ALL OFF", ms.getRight() + 6, ms.getY(), 60, ms.getHeight(), juce::Justification::centredLeft, false); }
+            trackhead::paintMute (g, mm, anyM, letters); trackhead::paintSolo (g, ms, anyS, letters);      // (4.2.13: "ALL OFF" is no longer written beside them - the tooltip says it)
         }
         if (tuneH() > 0)                                                                                     // 3.63.0 (a click: its menu)
         {
@@ -2507,11 +2498,7 @@ private:
                 if (playing) pk = t->channelCount() > 1 ? (c == 0 ? playL : playR) : juce::jmax (playL, playR);
                 else if (juce::isPositiveAndBelow (in, (int) app.inPeaks.size())) pk = app.inPeaks[(size_t) in];
                 auto& lv = m.level[(size_t) c]; auto& hv = m.hold[(size_t) c]; auto& ha = m.holdAt[(size_t) c];
-                const float lv0 = lv, hv0 = hv;
-                lv = juce::jmax (pk, lv * 0.86f);
-                if (lv < 1.0e-4f) lv = 0.0f;                     // (the decay ends, so a silent input stops asking for repaints)
-                if (pk >= hv || now - ha > 1500) { hv = pk >= hv ? pk : lv; ha = now; }
-                if (std::abs (lv - lv0) > 1.0e-4f || std::abs (hv - hv0) > 1.0e-4f) moved = true;
+                if (trackhead::stepMeter (lv, hv, ha, pk, now)) moved = true;      // (the fall ends, so a silent input stops asking for repaints)
             }
         }
         if (moved || app.engine.isRecording()) repaint (viewport.getViewPositionX(), rulerH + laneH, kNameW, juce::jmax (1, (int) shown.size()) * rowH);

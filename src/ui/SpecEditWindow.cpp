@@ -114,6 +114,8 @@ public:
     void setSelection (double a, double b) { if (b > a) { selA = a; selB = b; } else selA = selB = -1.0; repaint(); }
     /** 3.75.0: the highest peaks, as small flags along the ruler ('strong': the one picked), and the part the spectrogram shows, as a bracket. */
     void setMarks (std::vector<double> times, int strong) { marks = std::move (times); strongMark = strong; repaint(); }
+    /** 4.2.13: stretches shown as red bands (the "possibly clipped samples"). */
+    void setSpans (std::vector<std::pair<double, double>> s) { spans = std::move (s); repaint(); }
     void setBracket (double a, double b) { if (std::abs (a - brA) < 1.0e-9 && std::abs (b - brB) < 1.0e-9) return; brA = a; brB = b; repaint(); }
     void selectAll() { if (profile == nullptr) return; selA = 0.0; selB = profile->seconds(); repaint(); if (onSelection) onSelection(); }
     void zoomBy (double factor, double around) { zoomAround (factor, around); }
@@ -230,6 +232,13 @@ public:
             g.setColour (theme::accent.withAlpha (0.22f)); g.fillRect (a, ruler.getBottom(), b - a, waves.getHeight() + loud.getHeight());
             g.setColour (theme::accent); g.fillRect (a, ruler.getY(), 1, getHeight() - kBarH - ruler.getY()); g.fillRect (b - 1, ruler.getY(), 1, getHeight() - kBarH - ruler.getY());
             g.fillRect (a, ruler.getBottom() - 3, b - a, 3);
+        }
+        for (auto& sp : spans)                                                      // 4.2.13: where the possibly clipped samples are
+        {
+            if (sp.second < viewStart || sp.first > viewStart + viewLen) continue;
+            const int a = xOf (juce::jmax (sp.first, viewStart)), b = juce::jmax (a + 2, xOf (juce::jmin (sp.second, viewStart + viewLen)));
+            g.setColour (juce::Colour (0xffff4a3a).withAlpha (0.30f)); g.fillRect (a, ruler.getBottom(), b - a, waves.getHeight());
+            g.setColour (juce::Colour (0xffff4a3a)); g.fillRect (a, ruler.getBottom() - 4, b - a, 4);
         }
         // 3.75.0: the part the spectrogram shows (when it is not everything), and the highest peaks
         if (brB > brA && (brA > viewStart + 1.0e-6 || brB < viewStart + viewLen - 1.0e-6))
@@ -364,6 +373,7 @@ private:
     mutable const Profile* loudTopFor = nullptr; mutable double loudTopValue = -6.0;
     bool dragging = false;
     std::vector<double> marks; int strongMark = -1; double brA = 0.0, brB = 0.0;        // 3.75.0
+    std::vector<std::pair<double, double>> spans;                                        // 4.2.13
     struct Fine { bool valid = false; std::vector<std::vector<float>> lo, hi; } fine;
     juce::ScrollBar bar { false };
 };
@@ -373,7 +383,9 @@ private:
 class StatsPanel : public juce::Component, public juce::TooltipClient
 {
 public:
-    std::function<void (juce::int64 frame)> onGoTo;           // a click on a peak's figure: the playhead goes to the peak
+    std::function<void (juce::int64 frame)> onGoTo;           // a click on a peak's (4.2.13: or a loudest / quietest window's) figure: the playhead goes there
+    std::function<void()> onClipped;                          // 4.2.13: a click on "possibly clipped samples": where they are is shown, or no longer
+    bool clippedShown = false;                                // (set by the owner: the row is lit while they are shown)
 
     void set (ProfilePtr p, const Stats& whole, const Stats* selection, bool busyNow)
     {
@@ -433,11 +445,19 @@ public:
         for (auto& h : hits) if (h.area.contains (p)) return h.tip;
         return {};
     }
-    void mouseDown (const juce::MouseEvent& e) override { for (auto& h : hits) if (h.area.contains (e.getPosition()) && h.frame >= 0 && onGoTo) { onGoTo (h.frame); return; } }
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        for (auto& h : hits)
+        {
+            if (! h.area.contains (e.getPosition())) continue;
+            if (h.clipped) { if (onClipped) onClipped(); return; }
+            if (h.frame >= 0) { if (onGoTo) onGoTo (h.frame); return; }
+        }
+    }
     void mouseMove (const juce::MouseEvent& e) override
     {
         bool hand = false;
-        for (auto& h : hits) if (h.area.contains (e.getPosition()) && h.frame >= 0) hand = true;
+        for (auto& h : hits) if (h.area.contains (e.getPosition()) && (h.frame >= 0 || h.clipped)) hand = true;
         setMouseCursor (hand ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
     }
 
@@ -455,12 +475,12 @@ private:
     {
         switch (r)
         {
-            case 0:  return "The highest level, the levels BETWEEN the samples included (inter-sample peaks): the signal is oversampled 4 times (ITU-R BS.1770). Click a figure: the playhead goes to that peak.";
-            case 1:  return "The highest sample. Click a figure: the playhead goes there (to within 10 ms).";
-            case 2:  return "The highest RMS level of the windows (their length is chosen below).";
-            case 3:  return "The lowest RMS level of the windows.";
+            case 0:  return "The highest level, the levels BETWEEN the samples included (inter-sample peaks): the signal is oversampled 4 times (ITU-R BS.1770). Click a figure: the playhead goes to that peak, in the waveform and the spectrogram (click the name: to the higher channel's).";
+            case 1:  return "The highest sample. Click a figure: the playhead goes there (to within 10 ms); click the name: to the higher channel's.";
+            case 2:  return "The highest RMS level of the windows (their length is chosen below). Click a figure: the playhead goes to the start of that loudest window; click the name: to the louder channel's.";
+            case 3:  return "The lowest RMS level of the windows. Click a figure: the playhead goes to the start of that quietest window; click the name: to the quieter channel's.";
             case 4:  return "The RMS level of all of it.";
-            case 5:  return "How many samples have a true peak over 0 dBTP.";
+            case 5:  return "How many samples have a true peak over 0 dBTP. Click: every stretch that has any is marked in red along the waveform and the spectrogram (to the nearest 10 ms). Click again: the marks go.";
             case 6:  return "The mean of the samples, in per cent of full scale.";
             case 7:  return "The loudest 400 ms: K-weighted, as ITU-R BS.1770 defines momentary loudness (a new window every 100 ms).";
             case 8:  return "The loudest 3 seconds (BS.1770 short-term loudness, a new window every 100 ms).";
@@ -521,6 +541,17 @@ private:
                 {
                     tip << "\nAs a level: " << levelText (s.dcDb (0), 1) << " dB" << (nch == 2 ? " (left), " + levelText (s.dcDb (1), 1) + " dB (right)" : juce::String());
                 }
+                if (r == 5 && clippedShown) { g.setColour (juce::Colour (0xffff4a3a).withAlpha (0.22f)); g.fillRect (row); }      // 4.2.13: lit while they are shown
+                // 4.2.13: where a click on the row's name goes - the higher channel's peak, the louder channel's loudest window, the quieter one's quietest
+                juce::int64 nameFrame = -1;
+                if (r <= 3 && nch > 0)
+                {
+                    int best = 0;
+                    auto val = [&] (int c) { const auto& k = s.ch[(size_t) c]; return r == 0 ? k.truePeakDb : r == 1 ? k.samplePeakDb : r == 2 ? k.maxRmsDb : -k.minRmsDb; };
+                    for (int c = 1; c < nch; ++c) if (val (c) > val (best)) best = c;
+                    const auto& k = s.ch[(size_t) best];
+                    nameFrame = r == 0 ? k.truePeakAt : r == 1 ? k.samplePeakAt : r == 2 ? k.maxRmsAt : k.minRmsAt;
+                }
                 for (int c = 0; c < nch; ++c)
                 {
                     const auto& k = s.ch[(size_t) c];
@@ -530,16 +561,16 @@ private:
                     if (r == 5 && k.clipped > 0) col = juce::Colour (0xffff6a5a);
                     g.setColour (col);
                     g.drawText (cell (s, r, c), a, juce::Justification::centredRight, false);
-                    if (r <= 1) hits.push_back ({ a, tip, r == 0 ? k.truePeakAt : k.samplePeakAt });
+                    if (r <= 3) hits.push_back ({ a, tip, r == 0 ? k.truePeakAt : r == 1 ? k.samplePeakAt : r == 2 ? k.maxRmsAt : k.minRmsAt, false });
                 }
-                hits.push_back ({ row.withWidth (nameW), tip, -1 });
-                if (r > 1) hits.push_back ({ row, tip, -1 });
+                hits.push_back ({ row.withWidth (nameW), tip, nameFrame, false });
+                if (r > 3) hits.push_back ({ row, tip, -1, r == 5 && (s.clipped > 0 || clippedShown) });
             }
             else
             {
                 g.setColour (theme::text);
                 g.drawText (cell (s, r, -1), x0 + nameW, y, w - nameW - 6, rowH, juce::Justification::centredRight, false);
-                hits.push_back ({ row, tip, -1 });
+                hits.push_back ({ row, tip, -1, false });
             }
             y += rowH;
         }
@@ -550,7 +581,7 @@ private:
         }
     }
 
-    struct Hit { juce::Rectangle<int> area; juce::String tip; juce::int64 frame; };
+    struct Hit { juce::Rectangle<int> area; juce::String tip; juce::int64 frame; bool clipped; };      // (frame >= 0: a click goes there; clipped: a click shows where they are)
     std::vector<Hit> hits;
     ProfilePtr profile; Stats all, sel; bool hasSel = false, busy = false;
 };
@@ -1396,7 +1427,7 @@ struct SpecEditComponent::Impl
         shownHash = 0; selFromView = false; seen.clear(); plugId.clear(); changes.picked = juce::Uuid::null(); takenOff.clear();
         ++*breakdownGen;
         lastFp.clear(); problem.clear(); needsRender = false; staleAfterRender = false; wantRender = false;
-        wave.emptyText = "Measuring..."; wave.setProfile (nullptr, false); wave.setMarks ({}, -1); meters.setProfile (nullptr);
+        wave.emptyText = "Measuring..."; wave.setProfile (nullptr, false); wave.setMarks ({}, -1); meters.setProfile (nullptr); wave.setSpans ({}); view.setTimeSpans ({});
         showFigures(); fillPeaks();
         fillPieces();
         fillTracks(); lookAtPlugs(); fillChanges();
@@ -1546,6 +1577,7 @@ struct SpecEditComponent::Impl
         wave.setProfile (profile, samePieceNext); meters.setProfile (profile);
         if (wave.playheadSeconds() > profile->seconds()) setPlayheadAll (0.0);
         showFigures(); showPlayhead();
+        showClipped();
         fillPeaks();
         say (measuredText (false));
         startPicture (samePieceNext);
@@ -1556,6 +1588,21 @@ struct SpecEditComponent::Impl
     {
         const int nc = profile != nullptr ? profile->channels : 2;
         return [this, nc] (std::int64_t start, int n, float* const* dest) { return samples.read ((juce::int64) start, n, dest, nc); };
+    }
+    /** 4.2.13: the "possibly clipped samples" marked along the waveform and the spectrogram (a click on the figure; again: no longer). They are
+        the whole piece's, whichever block was clicked, and follow the piece when it is measured again. */
+    bool clippedShown = false;
+    void showClipped()
+    {
+        std::vector<std::pair<double, double>> spans; std::vector<SpectrogramView::TimeSpan> bands;
+        if (clippedShown && profile != nullptr && profile->rate > 0.0)
+            for (auto& sp : wavestats::clippedSpans (*profile, 0, profile->frames))
+            {
+                const double a = (double) sp.first / profile->rate, b = (double) sp.second / profile->rate;
+                spans.push_back ({ a, b }); bands.push_back ({ a, b, juce::Colour (0xffff4a3a) });
+            }
+        stats.clippedShown = clippedShown; stats.repaint();
+        wave.setSpans (std::move (spans)); view.setTimeSpans (std::move (bands));
     }
     void showFigures()
     {
@@ -2587,6 +2634,7 @@ SpecEditComponent::SpecEditComponent (AppContext& a, const juce::Uuid& editId) :
         if (i.playing) i.startPlay(); else i.showPlayhead();                 // (a click while it plays: it carries on from there)
     };
     m.wave.onSelection = [this] { impl->selFromView = false; impl->showFigures(); };
+    m.stats.onClipped = [this] { impl->clippedShown = ! impl->clippedShown; impl->showClipped(); };
     m.stats.onGoTo = [this] (juce::int64 frame)
     {
         auto& i = *impl;

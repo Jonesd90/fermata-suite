@@ -6,6 +6,65 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.2.13
+Built 8 December 2026 (the conversation for both programs), with Claude Fable. Five small things asked for together.
+
+Asked for on 8 December 2026: "make the octave up and down buttons feel like a pair together, rather than the clear and octave - look like a
+pair and the octave+ button be on its own"; "When in the figures tab, if the user clicks on one of the max value figures (e.g. True Peak
+Level) it should move the playhead in the spectrogram to that loudest peak. Same with sample peak level, max RMS and Min RMS. Clickin possibly
+clipped samples sould highlight all area with possibly clipped samples"; "The horizontal meters in the edit window should be the same as the
+ones in the take window which is perfect. Get rid of the text 'ALL OFF' for the M and S buttons at the top of the track list"; "Is is possible
+to improve the sound of the piano sound in the pitch pipe module?" - and, offered a piano that dies away: "No, the piano shound I'd like to
+keep it so that it sustains as long as I hold it down but to sound a bit more authentic but not to add much data in the exe file"; "In the
+click modle I want the 'Click' sound to be the default and the 'Hi-hat' volume option to go from -40db to +20dB".
+- **Pitch pipe: the two Octave buttons are a pair** - the same width, joined, at the right; Clear sits with Play, a clear gap from them. (The
+  row was a few pixels too narrow for what was in it, which is why "< Octave" was squeezed against Clear.)
+- **Pitch pipe: the Keyboard sound is a worked-out piano note** - still no recordings, so the program is no bigger:
+  - the strike has a struck string's whole spectrum and mellows as it rings - the top partials gone in a fifth of a second, the middle ones in
+    under a second, the fundamental falling quickly and then slowly to the level it is held at;
+  - three strings: the two others drift apart from the note's own after the strike (a piano's shimmer) and die away in a few seconds;
+  - the top partials are a little sharp, as stiff strings are, while they last; a felt hammer and a low thud instead of a click; high notes
+    die away sooner than low ones;
+  - **it still sustains for as long as the key is held, and what is held is exact**: after the first seconds only the note's own string is
+    left, its partials whole multiples of the pitch. A real piano's lasting shimmer and sharp partials would make a pure fifth beat like a
+    tempered one - so they belong to the strike only, and a pure chord stands still.
+  - A note held for minutes no longer slows the sound down (numbers that had died away were kept as ever smaller ones).
+- **Spectrogram Editing, Figures tab:**
+  - **Max. RMS level and Min. RMS level can be clicked**, as True peak and Sample peak could: the playhead goes to the start of that loudest
+    (or quietest) window, in the waveform and in the spectrogram.
+  - **The names can be clicked too** ("True peak level" ...): the playhead goes to the higher channel's peak (the louder channel's loudest
+    window, the quieter channel's quietest). Until now only the figures themselves took a click.
+  - **Possibly clipped samples: a click marks every stretch that has any** in red, along the waveform and down the spectrogram (to the
+    nearest 10 ms; stretches a hundredth of a second apart are one). The row stays lit while they are shown; a click again takes them away.
+- **Edit window: the track meters are the take window's** - a bar for each channel of a stereo track (it was one bar), green / amber / red
+  on the same scale, with the white line that holds the highest level for a second and a half. Both windows now draw them with the same code.
+- **"ALL OFF" is no longer written** beside the master M and S at the top of the track list - in the edit window and in the take window (the
+  tooltip still says what they do).
+- **Click: a new project starts with the sound "Click"** (it was "Soft"). A project that already exists keeps the sound saved in it.
+- **Click: the hi-hat's level goes from -40 to +20 dB** against the beat (it was -40 to -6), and its box reads "Hi-hat on every quaver" (no
+  longer "Quiet ..."). The hi-hat itself is never louder than full level, however high the two levels are together. The tempo map's click
+  has the same slider and the same range; its starting sound is unchanged (Soft).
+- **Shared:** `src/core/PitchPipe.h` (the piano note; the hi-hat's range), `src/core/Project.h`, `src/core/Project.cpp` (the click's
+  starting sound and the range read from a file), `src/core/TempoMap.h` (the range), `src/core/WaveStats.h` (where the loudest and quietest
+  windows and the clipped samples are), `src/ui/SpectralWindow.h` (stretches of time marked down the picture). fermata:Live 0.10.43 has
+  none of these windows.
+
+### Checked here
+- The piano note, measured (27 new core checks with the click's): it starts from nothing; it falls quickly, then slowly, to about a third of
+  the strike and is exactly as loud a minute later; the strike has nine times the energy above the 3rd partial that the held note has; what
+  is held has nothing between the whole multiples of its pitch and is within 0.005 Hz of 440; a pure fifth held stands still (its level
+  moves by less than 0.3 % over seven seconds); a high note settles sooner than a low one; let go and struck again it sounds as the first
+  time; the reed is as it was. The hi-hat: 20 dB and 40 dB above its quietest, no louder at +45 than at +20, never over full level; saved
+  and read.
+- The figures (19 new checks in the statistics test): the loudest and quietest window are found in the right stretch of each channel, also of
+  a part; clipped samples give the right stretches, joined across one clean hundredth, cut to a part; none in clean sound.
+- All the core tests, the tempo map test, the Windows-code check, the shared-code check, fermata:Live's check. Drawn off the screen at two
+  sizes (0 problems): the pitch pipe (the octave pair joined, Clear apart), the click (the new box and slider), the edit and take windows
+  (no "ALL OFF"; the same meter boxes), the Spectrogram Editing window.
+- **Not tried here:** how the piano SOUNDS - it was worked out and measured, not heard. The clicks on the figures and the red marks - the test
+  project has nothing to render, so its Figures tab is empty here; the code under them is tested, the drawing is not seen. The edit
+  window's meters moving (no sound here). The full six checks were not run (last run five builds ago, on 4.2.8).
+
 ## 4.2.12
 Built 8 December 2026 (the conversation for both programs), with Claude Fable. The "already used" overlay misses fewer takes.
 

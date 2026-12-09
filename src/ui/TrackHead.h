@@ -100,5 +100,28 @@ inline juce::Rectangle<float> meterBar (juce::Rectangle<int> meter, int c, int n
     const float h = ((float) meter.getHeight() - gap * (float) (n - 1)) / (float) n;
     return { (float) meter.getX(), (float) meter.getY() + (float) c * (h + gap), (float) meter.getWidth(), h };
 }
+/** 4.2.13: one bar of a track's meter - what the take window has drawn since 4.1.0, now drawn here for the edit window too (asked for on
+    8 December 2026: "The horizontal meters in the edit window should be the same as the ones in the take window which is perfect"): green up
+    to -9 dB, amber to -2 dB, red above; a white line at the highest level of the last second and a half. 'level' and 'hold' are gains. */
+inline void paintMeterBar (juce::Graphics& g, juce::Rectangle<float> mr, float level, float hold)
+{
+    g.setColour (juce::Colours::black.withAlpha (0.55f)); g.fillRect (mr);
+    const float db = juce::Decibels::gainToDecibels (level, -80.0f);
+    const float fo = LevelMeter::frac (LevelMeter::kOrangeDb), fr = LevelMeter::frac (LevelMeter::kRedDb), f = LevelMeter::frac (db);
+    auto seg = [&] (float a, float b, juce::Colour col) { b = juce::jmin (b, f); if (b > a) { g.setColour (col); g.fillRect (mr.getX() + mr.getWidth() * a, mr.getY(), mr.getWidth() * (b - a), mr.getHeight()); } };
+    seg (0.0f, fo, juce::Colour (0xff3fbf6a)); seg (fo, fr, juce::Colour (0xffe0a800)); seg (fr, 1.0f, juce::Colour (0xffe53935));
+    const float hf = LevelMeter::frac (juce::Decibels::gainToDecibels (hold, -80.0f));
+    if (hf > 0.0f) { g.setColour (juce::Colours::white.withAlpha (0.8f)); g.fillRect (mr.getX() + mr.getWidth() * hf - 1.0f, mr.getY(), 1.5f, mr.getHeight()); }
+}
+/** The level and hold mark of one bar, moved on by one look (about 30 a second) at 'peak', the highest level since the last look: the bar
+    falls back smoothly, the mark stays a second and a half. True: either moved. */
+inline bool stepMeter (float& level, float& hold, juce::uint32& holdAt, float peak, juce::uint32 now)
+{
+    const float l0 = level, h0 = hold;
+    level = juce::jmax (peak, level * 0.86f);
+    if (level < 1.0e-4f) level = 0.0f;                       // (the fall ends, so a silent track stops asking to be drawn)
+    if (peak >= hold || now - holdAt > 1500) { hold = peak >= hold ? peak : level; holdAt = now; }
+    return std::abs (level - l0) > 1.0e-4f || std::abs (hold - h0) > 1.0e-4f;
+}
 } // namespace trackhead
 } // namespace td

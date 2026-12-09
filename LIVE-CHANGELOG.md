@@ -8,6 +8,15 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.43
+Built 8 December 2026 (the conversation for both programs), with fermata 4.2.13. Nothing of fermata:Live's own changed.
+- **Shared:** `src/core/PitchPipe.h` (fermata's pitch pipe: its keyboard sound is a worked-out piano note; the click's hi-hat may be up to
+  20 dB above the beat), `src/core/Project.h`, `src/core/Project.cpp` (a new project's click sound is "Click"; the hi-hat's level is read up
+  to +20), `src/core/TempoMap.h` (the same range), `src/core/WaveStats.h` (where the loudest and quietest windows and the clipped samples
+  are), `src/ui/SpectralWindow.h` (the spectrogram can mark stretches of time: `setTimeSpans`; nothing is marked unless asked).
+  fermata:Live has no pitch pipe, click or figures window, so nothing in it looks or sounds different.
+- To test: fermata:Live opens, records and plays as before; its ReTouch window (the Fixer) shows its spectrogram as before.
+
 ## 0.10.42
 Built 8 December 2026 (the conversation for both programs), with fermata 4.2.12. Nothing of fermata:Live's own changed.
 - **Shared:** `src/core/TakeMatch.h`, `src/core/TakeMatch.cpp` - the search for a passage in a take (`findVersions`) takes an optional tempo

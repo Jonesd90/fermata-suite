@@ -114,10 +114,10 @@ struct ClickDef
     double bpm = 100.0;
     int    beatsPerBar = 4, beatUnit = 4;
     bool   accent = true;
-    int    sound = 2;                     // ClickTrack::Sound (2 = Soft)
+    int    sound = 0;                     // ClickTrack::Sound (0 = Click: the one a new project starts with since 4.2.13; it was 2 = Soft)
     float  levelDb = -14.0f;
-    bool   quaverTicks = false;           // a very quiet hi-hat on every quaver, whatever the sound
-    float  tickDb = -20.0f;               // how far below the beat those ticks sit
+    bool   quaverTicks = false;           // a hi-hat on every quaver, whatever the sound
+    float  tickDb = -20.0f;               // how far below (or, since 4.2.13, above: -40 .. +20) the beat those ticks sit
     std::vector<int> outputs;
     bool   toTalkback = false;            // its To talkback button: also to the talkback pair, at the stage speaker mixer's Click level (3.1.0)
 };

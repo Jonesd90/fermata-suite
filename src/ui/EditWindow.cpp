@@ -2699,13 +2699,12 @@ private:
         trackhead::paintMute (g, H.mute, st.mute->get(), H.letters);
         trackhead::paintSolo (g, H.solo, st.solo->get(), H.letters);
         if (! withMeter) return;
-        const auto mr = H.meter.toFloat();
-        g.setColour (juce::Colours::black.withAlpha (0.55f)); g.fillRect (mr);
-        auto lvl = [&] (float lin) { const float db = juce::Decibels::gainToDecibels (lin, -60.0f); return juce::jlimit (0.0f, 1.0f, (db + 60.0f) / 60.0f); };
+        // 4.2.13: the take window's meter (TrackHead.h) - a bar for each channel, green / amber / red on its scale, the white hold line
         const auto shown = shownLevel.find (trackId.toString());
-        const float v = lvl (shown != shownLevel.end() ? shown->second : 0.0f);                    // (the level the timer keeps: it falls back when nothing plays)
-        g.setColour (v > 0.95f ? juce::Colour (0xffe03030) : v > 0.85f ? juce::Colour (0xffe0b800) : juce::Colour (0xff3fbf5f));
-        g.fillRect (mr.withWidth (mr.getWidth() * v));
+        const RowMeter none;
+        const RowMeter& m = shown != shownLevel.end() ? shown->second : none;                       // (the levels the timer keeps: they fall back when nothing plays)
+        const int nch = juce::jlimit (1, 2, m.channels);
+        for (int c = 0; c < nch; ++c) trackhead::paintMeterBar (g, trackhead::meterBar (H.meter, c, nch), m.level[(size_t) c], m.hold[(size_t) c]);
     }
     /** 4.1.0: the master M and S - at the foot of the pieces' banner band in the names column, above the first row's own. */
     void masterRects (int sx, juce::Rectangle<int>& mute, juce::Rectangle<int>& solo, bool& letters) const { trackhead::masters (sx, rulerH + kLaneH - 20, kNameW, mute, solo, letters); }
@@ -2714,8 +2713,7 @@ private:
         juce::Rectangle<int> mm, ms; bool letters = true; masterRects (sx, mm, ms, letters);
         bool anyM = false, anyS = false;
         for (auto& t : rowTracks()) if (const auto st = msOf (t.id); st.mute != nullptr) { anyM = anyM || st.mute->get(); anyS = anyS || st.solo->get(); }
-        trackhead::paintMute (g, mm, anyM, letters); trackhead::paintSolo (g, ms, anyS, letters);
-        if (ms.getRight() + 60 < sx + kNameW) { g.setColour (theme::dimText); g.setFont (juce::FontOptions (10.0f, juce::Font::bold)); g.drawText ("ALL OFF", ms.getRight() + 6, ms.getY(), 60, ms.getHeight(), juce::Justification::centredLeft, false); }
+        trackhead::paintMute (g, mm, anyM, letters); trackhead::paintSolo (g, ms, anyS, letters);      // (4.2.13: "ALL OFF" is no longer written beside them - the tooltip says it)
     }
     /** A click on one of them: every mute (or solo) of this window's rows is let go of. True: it was one of them. */
     bool masterClick (juce::Point<int> p)
@@ -2747,18 +2745,26 @@ private:
         return {};
     }
     /** The meters show what the mixer strip measures while it runs; when nothing plays (stopped or paused) the strip's last value stays in it, so the bar falls back to zero smoothly instead, as a live meter does when the signal stops. Returns true while any bar is still moving. */
-    std::map<juce::String, float> shownLevel;
+    struct RowMeter { int channels = 1; std::array<float, 2> level {}, hold {}; std::array<juce::uint32, 2> holdAt {}; };      // (4.2.13: a bar for each channel and a hold line, as the take window)
+    std::map<juce::String, RowMeter> shownLevel;
     bool updateMeterFall()
     {
         const bool running = app.isPlaying() || app.engine.isRecording();
+        const auto now = juce::Time::getMillisecondCounter();
         bool moving = false;
         for (auto& t : rowTracks())
         {
-            auto& v = shownLevel[t.id.toString()];
-            float target = 0.0f;
-            if (const auto st = msOf (t.id); st.pkL != nullptr) { const float pk = st.pkTake ? juce::jmax (st.pkL->take(), st.pkR->take()) : juce::jmax (st.pkL->get(), st.pkR->get()); if (running) target = pk; }     // the peak since the last look: as quick as the mixer's meters
-            v = juce::jmax (target, v * 0.86f);
-            if (v < 1.0e-4f) v = 0.0f; else moving = true;
+            auto& m = shownLevel[t.id.toString()];
+            float l = 0.0f, r = 0.0f;
+            if (const auto st = msOf (t.id); st.pkL != nullptr)                                    // the peak since the last look: as quick as the mixer's meters
+            {
+                l = st.pkTake ? st.pkL->take() : st.pkL->get(); r = st.pkTake ? st.pkR->take() : st.pkR->get();
+                if (! running) l = r = 0.0f;
+            }
+            m.channels = app.project.kindOf (t.id) == NodeKind::Track ? juce::jlimit (1, 2, t.channelCount()) : 2;      // (a bus is stereo; a mono track has one bar)
+            if (m.channels == 1) l = juce::jmax (l, r);
+            for (int c = 0; c < m.channels; ++c)
+                if (trackhead::stepMeter (m.level[(size_t) c], m.hold[(size_t) c], m.holdAt[(size_t) c], c == 0 ? l : r, now)) moving = true;
         }
         return moving;
     }

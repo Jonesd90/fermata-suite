@@ -17,9 +17,21 @@ namespace td
 
     Never recorded: the engine adds it to the outputs chosen for it, after the mixers.
 
-    THE KEYBOARD SOUND (setKeyboard, the window's tick box) plays the same notes as a simple keyboard instead: a bright strike (2 ms) that mellows and dies
-    away to a steady 35 % while the key is held (a reference that never fades out), and a quick, damper-like fade (0.3 s) when it is let go. It is made from
-    two wavetables per band (bright and mellow) crossfaded as the note goes on: no samples, nothing to load. The pitch is just as true. */
+    THE KEYBOARD SOUND (setKeyboard, the window's tick box) plays the same notes as a piano instead. 4.2.13 (asked for on 8 December 2026: "improve
+    the sound of the piano sound ... I'd like to keep it so that it sustains as long as I hold it down but to sound a bit more authentic but not to add
+    much data in the exe file") - still no samples, nothing to load; what a piano note does, worked out:
+      - the strike is the whole spectrum of a struck string (a hammer an eighth of the way along it), and it mellows as it rings: the partials are in
+        three groups - the top ones (7th up) gone in a fifth of a second, the middle ones (3rd to 6th) in under a second down to a trace, the
+        fundamental and octave falling in two stages (quickly at first, then slowly) to the level the note is HELD at - it never fades out while the
+        key is down, because it is a reference;
+      - three strings: beside the note's own, one a third of a hertz under and one a little more over, quieter, which drift apart after the strike
+        (a piano's shimmer, and its two-stage fall) and die away altogether in a few seconds;
+      - the top partials are a little sharp (stiff strings), while they last;
+      - a felt hammer: a short soft noise and a low thud of the case, instead of a click; a damper's quick fade (0.3 s) when the key is let go;
+      - high notes die away sooner than low ones.
+    WHAT IS HELD IS EXACT: after the first seconds only the note's own string is left, its partials whole multiples of the pitch. A piano's lasting
+    shimmer and sharp partials would make a pure fifth beat like a tempered one (a fifth's 3rd partial 2 cents sharp IS the difference), and this is
+    a tuning reference - so they belong to the strike only. The pitch is just as true as the reed's. */
 class PitchPipeVoices
 {
 public:
@@ -53,37 +65,40 @@ public:
             for (int i = 0; i < kTableSize; ++i) t[(size_t) i] = (float) (acc[(size_t) i] / peak);
             t[(size_t) kTableSize] = t[0];                                               // (the guard point for the interpolation)
         }
-        // the keyboard sound: per band a bright table (the strike: many harmonics, falling away) and a mellow one (the note as it rings on: the fundamental
-        // and a trace of the next two). Same phases in both (so they crossfade cleanly), each normalised to a peak of 1.
-        kbBright.assign ((size_t) kBands, std::vector<float> ((size_t) kTableSize + 1, 0.0f));
-        kbMellow.assign ((size_t) kBands, std::vector<float> ((size_t) kTableSize + 1, 0.0f));
+        // the keyboard sound (4.2.13): per band the struck string's partials in three tables - low (1st, 2nd), mid (3rd - 6th), high (7th up) - so that
+        // each group can die away at its own rate, and 'body' (low + mid) for the two other strings. All sine phases (the strike starts from nothing);
+        // one scale for the four, so that the strike - everything at once - has a peak of 1.
+        for (auto* k : { &kbLow, &kbMid, &kbHigh, &kbBody }) k->assign ((size_t) kBands, std::vector<float> ((size_t) kTableSize + 1, 0.0f));
         for (int b = 0; b < kBands; ++b)
         {
             const double fTop = 32.703 * std::pow (2.0, (double) b + 1.0), fMid = fTop / std::sqrt (2.0);
-            const int harmonics = juce::jlimit (1, 40, (int) std::floor (0.45 * sr / fTop));
-            for (int which = 0; which < 2; ++which)
+            const int harmonics = juce::jlimit (1, 40, (int) std::floor (0.45 * sr / (fTop * kKbHighRatio)));
+            std::array<std::vector<double>, 3> acc;
+            for (auto& a : acc) a.assign ((size_t) kTableSize, 0.0);
+            for (int h = 1; h <= harmonics; ++h)
             {
-                std::vector<double> acc ((size_t) kTableSize, 0.0);
-                for (int h = 1; h <= harmonics; ++h)
-                {
-                    double a = which == 0 ? (h == 1 ? 1.0 : 0.62 * std::pow ((double) h, -1.25)) / std::sqrt (1.0 + std::pow (fMid * h / 5000.0, 4.0))
-                                          : (h == 1 ? 1.0 : h == 2 ? 0.14 : h == 3 ? 0.04 : 0.0);
-                    if (a == 0.0) continue;
-                    for (int i = 0; i < kTableSize; ++i)
-                        acc[(size_t) i] += a * std::sin (juce::MathConstants<double>::twoPi * (double) h * (double) i / (double) kTableSize);
-                }
-                double peak = 1.0e-9;
-                for (double v : acc) peak = juce::jmax (peak, std::abs (v));
-                auto& t = which == 0 ? kbBright[(size_t) b] : kbMellow[(size_t) b];
-                for (int i = 0; i < kTableSize; ++i) t[(size_t) i] = (float) (acc[(size_t) i] / peak);
-                t[(size_t) kTableSize] = t[0];
+                const double a = keyboardPartial (h, fMid);
+                auto& to = acc[h <= 2 ? 0u : h <= 6 ? 1u : 2u];
+                for (int i = 0; i < kTableSize; ++i)
+                    to[(size_t) i] += a * std::sin (juce::MathConstants<double>::twoPi * (double) h * (double) i / (double) kTableSize);
+            }
+            double peak = 1.0e-9;
+            for (int i = 0; i < kTableSize; ++i)
+                peak = juce::jmax (peak, std::abs ((1.0 + kKbString1 + kKbString2) * (acc[0][(size_t) i] + acc[1][(size_t) i]) + acc[2][(size_t) i]));
+            for (int i = 0; i <= kTableSize; ++i)
+            {
+                const auto k = (size_t) (i % kTableSize);                                 // (the last is the guard point for the interpolation)
+                kbLow[(size_t) b][(size_t) i]  = (float) (acc[0][k] / peak);
+                kbMid[(size_t) b][(size_t) i]  = (float) (acc[1][k] / peak);
+                kbHigh[(size_t) b][(size_t) i] = (float) (acc[2][k] / peak);
+                kbBody[(size_t) b][(size_t) i] = (float) ((acc[0][k] + acc[1][k]) / peak);
             }
         }
-        kbAttackStep = 1.0 / (0.002 * sr);
-        kbDecayMul = std::exp (-1.0 / (0.9 * sr));                   // the strike dies away to the held level (time constant 0.9 s)
-        kbBrightMul = std::exp (-1.0 / (0.18 * sr));                 // and mellows faster
+        kbAttackStep = 1.0 / (0.003 * sr);
         kbReleaseMul = std::exp (std::log (1.0e-4) / (0.30 * sr));    // let go: -80 dB in 0.3 s
-        kbHammerMul = std::exp (-1.0 / (0.004 * sr));
+        kbHammerMul = std::exp (-1.0 / (0.007 * sr));                 // the felt's noise
+        kbKnockMul = std::exp (-1.0 / (0.018 * sr));                  // the thud of the case
+        kbKnockInc = kKbKnockHz / sr;
         attackStep = 1.0 / (0.070 * sr);
         releaseStep = 1.0 / (0.150 * sr);
         glideSamples = 0.050 * sr;
@@ -111,7 +126,22 @@ public:
     /** The keyboard sound instead of the reed (see the class comment). Notes already sounding take the new sound at once. */
     void setKeyboard (bool on) noexcept { keyboard.store (on, std::memory_order_relaxed); }
     bool isKeyboard() const noexcept { return keyboard.load (std::memory_order_relaxed); }
-    static constexpr double kKeyboardHeld = 0.35;            // the level a held keyboard note settles at (of its strike)
+    static constexpr double kKeyboardHeld = 0.42;            // the level a held keyboard note's fundamental and octave settle at (of their strike)
+    static constexpr double kKeyboardHeldMid = 0.12;         // and its 3rd to 6th partials (the 7th up die away altogether)
+    static constexpr double kKbString1 = 0.20, kKbString2 = 0.16;      // the other two strings' strength
+    /** How far under the note the first of them is, as a ratio: 0.32 Hz, as a tuner leaves a unison (by its beat, not by cents) - but at most
+        1.6 cents (low notes). The second is 1.25 times as far over it: 0.20 x 1 = 0.16 x 1.25, so the strike's pitch is the note's. */
+    static double keyboardStringOffset (double hz) noexcept { return juce::jmin (0.32 / juce::jmax (20.0, hz), 0.000925); }
+    static constexpr double kKbHighRatio = 1.005793;         // the 7th partial up: 10 cents sharp while they last
+    static constexpr double kKbKnockHz = 95.0, kKbKnock = 0.07;
+    /** The strength of a struck string's partial 'h' when partial 1 is at 'hz' (the keyboard sound's spectrum; also for the tests). */
+    static double keyboardPartial (int h, double hz) noexcept
+    {
+        const double a = h == 1 ? 1.0 : 0.75 * std::pow ((double) h, -1.15) * (0.6 + 0.4 * std::abs (std::sin (juce::MathConstants<double>::pi * (double) h / 8.0)));
+        return a / std::sqrt (1.0 + std::pow (hz * (double) h / 5000.0, 4.0));          // (soft above about 5 kHz: felt, not a harpsichord)
+    }
+    /** How long the keyboard sound's parts take to die away at this pitch, against middle C: high notes sooner, low ones later. */
+    static double keyboardTimeScale (double hz) noexcept { return juce::jlimit (0.45, 1.8, std::pow (261.626 / juce::jmax (20.0, hz), 0.35)); }
     /** True while any note is sounding (including a release that is still dying away). */
     bool sounding() const noexcept { return soundingFlag.load (std::memory_order_relaxed); }
     /** The frequency a slot is sounding at now (for the tests; read it only when the audio thread is not rendering). */
@@ -141,7 +171,7 @@ public:
         if (! prepared.load (std::memory_order_acquire) || tables.empty()) return false;
         const double kCorner = toneCorner (tone.load (std::memory_order_relaxed));
         const double comp = juce::jmin (3.0, 1.0 / juce::jmax (0.3, toneKeep (kCorner)));
-        const bool kb = keyboard.load (std::memory_order_relaxed) && ! kbBright.empty();
+        const bool kb = keyboard.load (std::memory_order_relaxed) && ! kbLow.empty();
         int active = 0;
         for (int s = 0; s < kSlots; ++s)
         {
@@ -150,9 +180,23 @@ public:
             const double hz = slotHz[(size_t) s].load (std::memory_order_relaxed);
             if (on && ! v.gate)
             {
-                if (! v.active) { v.phase = 0.0; v.env = 0.0; v.chiff = 1.0; v.hp = v.lp = v.lastNoise = 0.0; v.f1 = v.f2 = 0.0; v.targetHz = 0.0; v.glideLeft = 0; }
-                else if (kb) { v.env = kbLevel (v); v.chiff = 1.0; }          // a keyboard key struck again while it dies away: a new strike, from the level it is at
-                v.kDecay = v.kBright = v.kRel = 1.0;
+                if (! v.active) { v.phase = v.phHigh = v.phS1 = v.phS2 = 0.0; v.env = 0.0; v.chiff = 1.0; v.hp = v.lp = v.lastNoise = 0.0; v.f1 = v.f2 = 0.0; v.targetHz = 0.0; v.glideLeft = 0; }
+                else if (kb)                                                  // a keyboard key struck again while it dies away: a new strike, from the level it is at
+                {
+                    v.env = kbLevel (v); v.chiff = 1.0;
+                    if (v.kStr < 1.0e-3) v.phS1 = v.phS2 = v.phase;           // (what had died away starts with the note's own string again, as at a first strike:
+                    if (v.kHigh < 1.0e-3) v.phHigh = v.phase;                 //  it is silent now, so nothing jumps)
+                }
+                v.kDecay = v.kSlow = v.kMid = v.kHigh = v.kStr = v.kRel = 1.0;
+                v.knock = 1.0; v.knockPh = 0.0;
+                if (hz > 0.0)                                                 // (how fast this note's parts die away: once a strike)
+                {
+                    const double k = keyboardTimeScale (hz) * sr;
+                    v.mDecay = std::exp (-1.0 / (0.35 * k)); v.mSlow = std::exp (-1.0 / (1.8 * k)); v.mMid = std::exp (-1.0 / (0.8 * k));
+                    v.mHigh = std::exp (-1.0 / (0.16 * k)); v.mStr = std::exp (-1.0 / (1.3 * k));
+                    const double off = keyboardStringOffset (hz);
+                    v.rS1 = 1.0 - off; v.rS2 = 1.0 + 1.25 * off;
+                }
                 v.gate = true; v.active = true;
             }
             else if (! on && v.gate) v.gate = false;
@@ -169,6 +213,8 @@ public:
             if (v.active)
             {
                 ++active;
+                // (what has died away is nothing: a note held for minutes must not come to numbers too small to reckon with quickly)
+                for (double* k : { &v.kDecay, &v.kSlow, &v.kMid, &v.kHigh, &v.kStr, &v.chiff, &v.knock }) if (*k < 1.0e-9) *k = 0.0;
                 const double fc = juce::jlimit (500.0, 0.45 * sr, v.inc * sr * kCorner) / 0.644;      // (two equal poles are 3 dB down at 0.644 of each one's frequency)
                 v.pole = std::exp (-juce::MathConstants<double>::twoPi * fc / sr);
             }
@@ -184,19 +230,21 @@ public:
             auto& v = voices[(size_t) s];
             if (! v.active || v.table == nullptr) continue;
             const float* t = v.table;
-            const float* tb = kb ? kbBright[(size_t) v.band].data() : nullptr;
-            const float* tm = kb ? kbMellow[(size_t) v.band].data() : nullptr;
+            const float* tl = kb ? kbLow[(size_t) v.band].data() : nullptr;
+            const float* tm = kb ? kbMid[(size_t) v.band].data() : nullptr;
+            const float* th = kb ? kbHigh[(size_t) v.band].data() : nullptr;
+            const float* ts = kb ? kbBody[(size_t) v.band].data() : nullptr;
             double g = smoothGain;
             for (int i = 0; i < n; ++i)
             {
                 double shaped;
                 if (kb)
                 {
-                    // the keyboard: a 2 ms strike, dying away to the held level while the key is down; the damper's quick fade once it is let go
-                    if (v.gate) { v.env = juce::jmin (1.0, v.env + kbAttackStep); v.kDecay *= kbDecayMul; }
+                    // the keyboard: a 3 ms strike; its parts die away, each at its own rate, to what is held; the damper's quick fade once it is let go
+                    if (v.gate) v.env = juce::jmin (1.0, v.env + kbAttackStep);
                     else        { v.kRel *= kbReleaseMul; if (v.kRel < 1.0e-4) { v.kRel = 0.0; v.env = 0.0; v.active = false; break; } }
-                    v.kBright *= kbBrightMul;
-                    shaped = kbLevel (v);
+                    v.kDecay *= v.mDecay; v.kSlow *= v.mSlow; v.kMid *= v.mMid; v.kHigh *= v.mHigh; v.kStr *= v.mStr;
+                    shaped = v.env * v.kRel;
                 }
                 else
                 {
@@ -220,9 +268,18 @@ public:
                 double reed;
                 if (kb)
                 {
-                    const double b = (double) tb[i0] + fr * ((double) tb[i0 + 1] - (double) tb[i0]);
-                    const double m = (double) tm[i0] + fr * ((double) tm[i0 + 1] - (double) tm[i0]);
-                    reed = m + v.kBright * (b - m);
+                    auto at = [] (const float* tab, double ph) noexcept
+                    {
+                        const double q = ph * (double) kTableSize; const int k = (int) q;
+                        return (double) tab[k] + (q - (double) k) * ((double) tab[k + 1] - (double) tab[k]);
+                    };
+                    reed = ((double) tl[i0] + fr * ((double) tl[i0 + 1] - (double) tl[i0])) * kbLowGain (v)
+                         + ((double) tm[i0] + fr * ((double) tm[i0 + 1] - (double) tm[i0])) * (kKeyboardHeldMid + (1.0 - kKeyboardHeldMid) * v.kMid);
+                    if (v.kHigh > 1.0e-3) reed += at (th, v.phHigh) * v.kHigh;                              // the top partials: a little sharp, soon gone
+                    if (v.kStr > 1.0e-3)  reed += (at (ts, v.phS1) * kKbString1 + at (ts, v.phS2) * kKbString2) * v.kStr;      // the other two strings, drifting apart
+                    v.phHigh += v.inc * kKbHighRatio; if (v.phHigh >= 1.0) v.phHigh -= 1.0;
+                    v.phS1 += v.inc * v.rS1;          if (v.phS1 >= 1.0) v.phS1 -= 1.0;
+                    v.phS2 += v.inc * v.rS2;          if (v.phS2 >= 1.0) v.phS2 -= 1.0;
                 }
                 else reed = (double) t[i0] + fr * ((double) t[i0 + 1] - (double) t[i0]);
                 v.phase += v.inc; if (v.phase >= 1.0) v.phase -= 1.0;
@@ -234,8 +291,14 @@ public:
                 const double white = (double) (int) (rng >> 8) / 8388608.0 - 1.0;
                 v.hp = hpA * (v.hp + white - v.lastNoise); v.lastNoise = white;
                 v.lp = (1.0 - lpA) * v.hp + lpA * v.lp;
-                const double breath = kb ? v.lp * 0.06 * v.chiff : v.lp * (0.014 + 0.09 * v.chiff);      // (the keyboard: only the knock of the hammer)
+                double breath = kb ? v.lp * 0.04 * v.chiff : v.lp * (0.014 + 0.09 * v.chiff);            // (the keyboard: only the felt of the hammer ...)
                 v.chiff *= kb ? kbHammerMul : chiffDecay;
+                if (kb && v.knock > 1.0e-4)                                                              // (... and the low thud of the case)
+                {
+                    breath += kKbKnock * v.knock * std::sin (juce::MathConstants<double>::twoPi * v.knockPh);
+                    v.knockPh += kbKnockInc; if (v.knockPh >= 1.0) v.knockPh -= 1.0;
+                    v.knock *= kbKnockMul;
+                }
                 dst[i] += (float) ((v.f2 * comp + breath) * shaped * g);
                 g += gStep;
             }
@@ -259,7 +322,11 @@ private:
         int glideLeft = 0, glideLen = 1;
         const float* table = nullptr;
         int band = 0;                                                    // the wavetable band of its pitch
-        double kDecay = 1.0, kBright = 1.0, kRel = 1.0;                  // the keyboard: the strike dying away, its brightness, the release
+        // the keyboard: what is left of the strike - the low partials' quick and slow stages, the middle ones, the top ones, the other two strings -
+        // the release, how fast each dies away at this note's pitch, and the thud
+        double kDecay = 1.0, kSlow = 1.0, kMid = 1.0, kHigh = 1.0, kStr = 1.0, kRel = 1.0;
+        double mDecay = 0.9999, mSlow = 0.9999, mMid = 0.9999, mHigh = 0.999, mStr = 0.9999;
+        double phHigh = 0.0, phS1 = 0.0, phS2 = 0.0, rS1 = 1.0, rS2 = 1.0, knock = 0.0, knockPh = 0.0;
     };
     int bandFor (double hz) const noexcept
     {
@@ -268,11 +335,12 @@ private:
         while (b < kBands - 1 && hz > 32.703 * std::pow (2.0, (double) b + 1.0)) ++b;
         return b;
     }
-    static double kbLevel (const Voice& v) noexcept { return v.env * (kKeyboardHeld + (1.0 - kKeyboardHeld) * v.kDecay) * v.kRel; }
+    static double kbLowGain (const Voice& v) noexcept { return kKeyboardHeld + (1.0 - kKeyboardHeld) * (0.55 * v.kDecay + 0.45 * v.kSlow); }
+    static double kbLevel (const Voice& v) noexcept { return v.env * kbLowGain (v) * v.kRel; }
 
     double sr = 48000.0, attackStep = 0.001, releaseStep = 0.001, glideSamples = 2400.0, chiffDecay = 0.99, hpA = 0.9, lpA = 0.5, smoothGain = 0.0;
-    double kbAttackStep = 0.01, kbDecayMul = 0.9999, kbBrightMul = 0.999, kbReleaseMul = 0.999, kbHammerMul = 0.99;
-    std::vector<std::vector<float>> tables, kbBright, kbMellow;
+    double kbAttackStep = 0.01, kbReleaseMul = 0.999, kbHammerMul = 0.99, kbKnockMul = 0.99, kbKnockInc = 0.002;
+    std::vector<std::vector<float>> tables, kbLow, kbMid, kbHigh, kbBody;
     std::array<Voice, kSlots> voices {};
     std::array<std::atomic<float>, kSlots> slotHz {};
     std::array<std::atomic<bool>, kSlots> slotOn {};
@@ -344,9 +412,13 @@ public:
     void setAccent (bool on) noexcept { accent.store (on, std::memory_order_relaxed); }
     void setSound (int s) noexcept { sound.store (juce::jlimit (0, (int) NumSounds - 1, s), std::memory_order_relaxed); }
     void setLevelDb (float db) noexcept { level.store (db <= -60.0f ? 0.0f : juce::Decibels::decibelsToGain (db), std::memory_order_relaxed); }
-    /** The quiet hi-hat on every quaver (any sound): on or off, and how far below the beat it sits. */
+    /** The hi-hat on every quaver (any sound): on or off, and how far below - or, since 4.2.13, above (asked for on 8 December 2026: "the
+        'Hi-hat' volume option to go from -40db to +20dB") - the beat it sits. Its own level never goes over full scale: at +20 dB with the click's
+        level above -20 dB it is as loud as it can be, and no louder. */
+    static constexpr float kTickMaxDb = 20.0f;
+    static float tickGainFor (float tick, float clickLevel) noexcept { return clickLevel > 0.0f ? juce::jmin (tick, 1.0f / clickLevel) : tick; }
     void setQuaverTicks (bool on) noexcept { ticks.store (on, std::memory_order_relaxed); }
-    void setTickDb (float db) noexcept { tickGain.store (juce::Decibels::decibelsToGain (juce::jlimit (-60.0f, 0.0f, db)), std::memory_order_relaxed); }
+    void setTickDb (float db) noexcept { tickGain.store (juce::Decibels::decibelsToGain (juce::jlimit (-60.0f, kTickMaxDb, db)), std::memory_order_relaxed); }
     /** Goes up by one at every beat (for a flashing light); beatInBar() is the beat it was (0 = the first of the bar). */
     int beatCount() const noexcept { return beatCounter.load (std::memory_order_relaxed); }
     int beatInBar() const noexcept { return lastBeat.load (std::memory_order_relaxed); }
@@ -367,9 +439,9 @@ public:
         const int beatUnit = unit.load (std::memory_order_relaxed);
         const bool acc = accent.load (std::memory_order_relaxed);
         const bool quavers = ticks.load (std::memory_order_relaxed);
-        const float tg = tickGain.load (std::memory_order_relaxed);
         const int snd = sound.load (std::memory_order_relaxed);
         const float g = level.load (std::memory_order_relaxed);
+        const float tg = tickGainFor (tickGain.load (std::memory_order_relaxed), g);
         if (on) toNext = juce::jmin (toNext, interval / (double) juce::jmax (1, subInBeat));        // (a faster tempo takes effect at the next click)
         int start = 0;
         while (start < n)
@@ -645,7 +717,7 @@ public:
     void setSound (int s) noexcept { sound.store (juce::jlimit (0, (int) ClickTrack::NumSounds - 1, s), std::memory_order_relaxed); }
     void setLevelDb (float db) noexcept { level.store (db <= -60.0f ? 0.0f : juce::Decibels::decibelsToGain (db), std::memory_order_relaxed); }
     void setQuaverTicks (bool on) noexcept { ticks.store (on, std::memory_order_relaxed); }
-    void setTickDb (float db) noexcept { tickGain.store (juce::Decibels::decibelsToGain (juce::jlimit (-60.0f, 0.0f, db)), std::memory_order_relaxed); }
+    void setTickDb (float db) noexcept { tickGain.store (juce::Decibels::decibelsToGain (juce::jlimit (-60.0f, ClickTrack::kTickMaxDb, db)), std::memory_order_relaxed); }
     /** For the display: goes up by one at every beat; the bar and beat it was, and its tempo; how far it has played (samples). */
     int beatCount() const noexcept { return beatCounter.load (std::memory_order_relaxed); }
     int barNow() const noexcept { return lastBar.load (std::memory_order_relaxed); }
@@ -675,7 +747,7 @@ public:
         for (auto& p : playing) any = any || p.data != nullptr;
         if (! active && ! any) return false;
         juce::FloatVectorOperations::clear (dst, n);
-        const float g = level.load (std::memory_order_relaxed), tg = tickGain.load (std::memory_order_relaxed);
+        const float g = level.load (std::memory_order_relaxed), tg = ClickTrack::tickGainFor (tickGain.load (std::memory_order_relaxed), g);
         const bool acc = accent.load (std::memory_order_relaxed), quavers = ticks.load (std::memory_order_relaxed);
         const int snd = sound.load (std::memory_order_relaxed);
         int start = 0;

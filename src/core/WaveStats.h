@@ -353,6 +353,7 @@ struct ChannelStats
     double dcPercent = 0.0;                     // of full scale, signed
     std::int64_t clipped = 0;
     std::int64_t truePeakAt = -1, samplePeakAt = -1;       // the frame (-1: the part is empty). samplePeakAt is exact to the tick only
+    std::int64_t maxRmsAt = -1, minRmsAt = -1;             // 4.2.13: the frame the loudest / the quietest window starts at (the part's start when it is shorter than a window)
 };
 
 struct Stats
@@ -400,6 +401,28 @@ inline bool measurePiece (const Profile& p, const Reader& read, std::int64_t a, 
     }
     return true;
 }
+}
+
+/** 4.2.13: where the "possibly clipped samples" of frames [from, to) are, in any channel - stretches of whole ticks (10 ms), in order; ticks
+    next to each other, or with one clean tick between them, are one stretch. For showing them (asked for on 8 December 2026: "Clicking possibly
+    clipped samples should highlight all area with possibly clipped samples"). */
+inline std::vector<std::pair<std::int64_t, std::int64_t>> clippedSpans (const Profile& p, std::int64_t from, std::int64_t to)
+{
+    std::vector<std::pair<std::int64_t, std::int64_t>> out;
+    from = std::max<std::int64_t> (0, std::min (from, p.frames)); to = std::max (from, std::min (to, p.frames));
+    if (p.empty() || to <= from || p.tickLen <= 0) return out;
+    const std::int64_t L = p.tickLen, t1 = std::min (p.ticks(), (to + L - 1) / L);
+    std::int64_t lastTick = -10;
+    for (auto t = from / L; t < t1; ++t)
+    {
+        bool any = false;
+        for (int c = 0; c < p.channels && ! any; ++c) any = p.ch[(size_t) c][(size_t) t].clipped > 0;
+        if (! any) continue;
+        const std::int64_t a = std::max (from, t * L), b = std::min (to, (t + 1) * L);
+        if (! out.empty() && t - lastTick <= 2) out.back().second = b; else out.push_back ({ a, b });
+        lastTick = t;
+    }
+    return out;
 }
 
 /** The figures of frames [from, to) of the file. With a Reader the two ends are exact to the sample (see the top of this file). */
@@ -470,13 +493,13 @@ inline Stats measure (const Profile& p, std::int64_t from, std::int64_t to, cons
             for (auto t = t0; t + W <= whole1; ++t)
             {
                 const double e = up[(size_t) (t + W)] - up[(size_t) t];
-                if (e > hi) hi = e;
-                if (e < lo) lo = e;
+                if (e > hi) { hi = e; o.maxRmsAt = t * L; }
+                if (e < lo) { lo = e; o.minRmsAt = t * L; }
             }
             const double div = (double) W * (double) L;
             o.maxRmsDb = powerToDb (rmsRef * std::max (0.0, hi) / div); o.minRmsDb = powerToDb (rmsRef * std::max (0.0, lo) / div);
         }
-        else o.maxRmsDb = o.minRmsDb = o.totalRmsDb;                         // shorter than one window: the part itself is the window
+        else { o.maxRmsDb = o.minRmsDb = o.totalRmsDb; o.maxRmsAt = o.minRmsAt = s.from; }      // shorter than one window: the part itself is the window
         s.samplePeakDb = std::max (s.samplePeakDb, o.samplePeakDb); s.truePeakDb = std::max (s.truePeakDb, o.truePeakDb);
         s.clipped += clipped;
     }

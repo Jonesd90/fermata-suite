@@ -2846,7 +2846,7 @@ bool Project::fromVar (const var& root)
             click.beatsPerBar = juce::jlimit (1, 32, (int) ck.getProperty ("beatsPerBar", 4)); click.beatUnit = juce::jlimit (1, 32, (int) ck.getProperty ("beatUnit", 4));
             click.accent = (bool) ck.getProperty ("accent", true); click.sound = juce::jlimit (0, 4, (int) ck.getProperty ("sound", 2));       // (0 .. 4: Click, Woodblock, Soft, Low pulse, Drum kit)
             click.levelDb = (float) juce::jlimit (-60.0, 0.0, (double) ck.getProperty ("levelDb", -14.0)); click.outputs = outs (ck["outputs"]);
-            click.quaverTicks = (bool) ck.getProperty ("quaverTicks", false); click.tickDb = (float) juce::jlimit (-60.0, 0.0, (double) ck.getProperty ("tickDb", -20.0));
+            click.quaverTicks = (bool) ck.getProperty ("quaverTicks", false); click.tickDb = (float) juce::jlimit (-60.0, 20.0, (double) ck.getProperty ("tickDb", -20.0));      // (4.2.13: up to +20)
             click.toTalkback = (bool) ck.getProperty ("toTalkback", false);
         }
     }

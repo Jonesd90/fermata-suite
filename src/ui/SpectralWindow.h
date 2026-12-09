@@ -389,6 +389,9 @@ public:
         only drawn: clicks go to the picture as always. */
     struct TimeMark { double t = 0.0; juce::String label; juce::Colour colour { 0xffffd24a }; bool strong = false; };
     void setTimeMarks (std::vector<TimeMark> m) { timeMarks = std::move (m); repaint(); }
+    /** 4.2.13: stretches of time shown as bands down the picture (the Spectrogram Editing window's "possibly clipped samples"). */
+    struct TimeSpan { double a = 0.0, b = 0.0; juce::Colour colour { 0xffff4a3a }; };
+    void setTimeSpans (std::vector<TimeSpan> s) { timeSpans = std::move (s); repaint(); }
     /** 3.75.0: the page moved and zoomed to show [t0, t0 + span] (kept inside the sound). */
     void showSpan (double t0, double span) { setWindow (t0, span); }
 
@@ -639,6 +642,13 @@ public:
                 if (tool == Tool::time) r = juce::Rectangle<int> (r.getX(), plot.getY(), r.getWidth(), plot.getHeight());
                 g.setColour (drawAdd ? juce::Colour (0xffffd24a) : juce::Colour (0xffff5a4a)); g.drawRect (r, 2);
                 if (! drawAdd) { g.setColour (juce::Colour (0x55ff5a4a)); g.fillRect (r); }
+            }
+            for (auto& sp : timeSpans)                                                // 4.2.13: the stretches marked along the picture (possibly clipped samples)
+            {
+                if (sp.b < vt0 || sp.a > vt1 || duration <= 0.0) continue;
+                const int x0 = tToX (juce::jmax (sp.a, vt0), plot), x1 = juce::jmax (x0 + 2, tToX (juce::jmin (sp.b, vt1), plot));
+                g.setColour (sp.colour.withAlpha (0.26f)); g.fillRect (x0, plot.getY(), x1 - x0, plot.getHeight());
+                g.setColour (sp.colour); g.fillRect (x0, plot.getY(), x1 - x0, 3); g.fillRect (x0, plot.getBottom() - 3, x1 - x0, 3);
             }
             for (auto& mk : timeMarks)                                                // 3.75.0: the moments marked along the picture (the Spectrogram Editing window's highest peaks): their lines ...
             {
@@ -1093,6 +1103,7 @@ private:
     struct Stroke { std::vector<Dab> dabs; bool add = true; int seq = 0; };
     std::vector<Stroke> strokes;
     std::vector<TimeMark> timeMarks;                            // 3.75.0 (setTimeMarks)
+    std::vector<TimeSpan> timeSpans;                            // 4.2.13 (setTimeSpans)
     std::vector<int> boxSeq;                                    // the order each box was drawn in, beside the strokes' (a later take-out takes from what came before)
     int nextSeq = 1;
     std::vector<juce::Point<int>> paintPts;                     // the stroke being painted, on the screen (drawn as it goes; the shape is made when the button comes up)

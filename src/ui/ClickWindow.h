@@ -59,17 +59,17 @@ public:
         accentToggle.onClick = [this] { def().accent = accentToggle.getToggleState(); changed(); };
         addAndMakeVisible (accentToggle);
         quaverToggle.setToggleState (def().quaverTicks, juce::dontSendNotification);
-        quaverToggle.setTooltip ("A very quiet hi-hat tick on every quaver (eighth note), under whichever sound is chosen. In 4/4 that is 8 to the bar - between the beats as well as on them. "
-                                 "(A bar counted in eighths, like 6/8, ticks on every beat; counted in sixteenths, on every second beat.) The slider sets how far below the beat it sits.");
+        quaverToggle.setTooltip ("A hi-hat tick on every quaver (eighth note), under whichever sound is chosen. In 4/4 that is 8 to the bar - between the beats as well as on them. "
+                                 "(A bar counted in eighths, like 6/8, ticks on every beat; counted in sixteenths, on every second beat.) The slider sets its level against the beat.");
         quaverToggle.onClick = [this] { def().quaverTicks = quaverToggle.getToggleState(); changed(); };
         addAndMakeVisible (quaverToggle);
         tickLevel.setSliderStyle (juce::Slider::LinearHorizontal);
         tickLevel.setTextBoxStyle (juce::Slider::TextBoxRight, false, 64, 22);
-        tickLevel.setRange (-40.0, -6.0, 0.5);
+        tickLevel.setRange (-40.0, 20.0, 0.5);       // (4.2.13: it was -40 .. -6)
         tickLevel.setTextValueSuffix (" dB");
         tickLevel.setValue (def().tickDb, juce::dontSendNotification);
         tickLevel.setDoubleClickReturnValue (true, -20.0);
-        tickLevel.setTooltip ("How far below the beat the quaver ticks sit (double-click for -20 dB)");
+        tickLevel.setTooltip ("The hi-hat's level against the beat: below it (minus) or above it (plus), -40 to +20 dB. It is never louder than full level, however high this is. Double-click for -20 dB.");
         tickLevel.onValueChange = [this] { def().tickDb = (float) tickLevel.getValue(); changed(); };
         addAndMakeVisible (tickLevel);
 
@@ -113,8 +113,8 @@ public:
                       "Sounds: Click (a short tick), Woodblock, Soft (a rounded \"fum\" with a slight swell into it and no note to follow, so it never fights the "
                       "tuning), Low pulse (a low thud, felt as much as heard) and Drum kit (a kick on the first beat, a snare in the middle of the bar - beat 3 "
                       "of 4 - and a hi-hat on the others). Changes are heard at once, even while it runs.\n\n"
-                      "Quavers: tick the box for a very quiet hi-hat on every quaver (eighth note), whichever sound you chose - 8 to the bar in 4/4. The slider "
-                      "sets how far below the beat it sits.\n\n"
+                      "Quavers: tick the box for a hi-hat on every quaver (eighth note), whichever sound you chose - 8 to the bar in 4/4. The slider "
+                      "sets its level against the beat, from 40 dB below it to 20 dB above it.\n\n"
                       "To talkback (beside Plays to): the click also goes to the talkback speakers, with the talkback mic and Playback. Its level there is the "
                       "Click box at the top right of the main window.");
         addAndMakeVisible (info);
@@ -237,7 +237,7 @@ private:
     juce::TextButton startButton { "Start" }, tapButton { "Tap" }, tbButton { "To talkback" };
     juce::Slider tempo, level, tickLevel;
     juce::ComboBox beatsBox, unitBox;
-    juce::ToggleButton accentToggle { "Accent the first beat of the bar" }, quaverToggle { "Quiet hi-hat on every quaver" };
+    juce::ToggleButton accentToggle { "Accent the first beat of the bar" }, quaverToggle { "Hi-hat on every quaver" };
     juce::OwnedArray<juce::TextButton> soundButtons;
     OutputPicker outputs;
     InfoNote info;

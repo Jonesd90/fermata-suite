@@ -147,6 +147,7 @@ PitchPipeComponent::PitchPipeComponent (AppContext& a)
     octDown.onClick = [this] { if (def().lowestC > 24) { def().lowestC -= 12; keys.lowest = def().lowestC; keys.repaint(); app.project.markDirty(); } };
     octUp.onClick   = [this] { if (def().lowestC < 84) { def().lowestC += 12; keys.lowest = def().lowestC; keys.repaint(); app.project.markDirty(); } };
     octDown.setTooltip ("The two octaves an octave lower"); octUp.setTooltip ("The two octaves an octave higher");
+    octDown.setConnectedEdges (juce::Button::ConnectedOnRight); octUp.setConnectedEdges (juce::Button::ConnectedOnLeft);      // (4.2.13: a pair)
     for (auto* b : { &octDown, &octUp, &clearButton }) { b->setWantsKeyboardFocus (false); addAndMakeVisible (b); }
 
     keys.lowest = def().lowestC;
@@ -209,7 +210,8 @@ PitchPipeComponent::PitchPipeComponent (AppContext& a)
                   "A note keeps its pitch from the moment it starts to the end of its fade-out: letting go never bends it. If you change the tuning, the key or the "
                   "lit keys while a note is held, it glides to its new pitch in a twentieth of a second, so you can hear one tuning against another.\n\n"
                   "Tone: Soft is mostly the note and its first few overtones; Bright is the reed as it comes. Same loudness either way.\n\n"
-                  "Keyboard sound: a simple keyboard note instead of the reed - it strikes, settles to a steady level while the key is held, and stops quickly when it is let go.");
+                  "Keyboard sound: a piano note instead of the reed - it strikes, mellows and settles to a steady level while the key is held, and stops quickly when it is let go. "
+                  "What is held is exactly in tune: a piano's shimmer belongs to the strike only, so a pure chord stays still.");
     addAndMakeVisible (info);
 
     settingsChanged (false);
@@ -380,11 +382,14 @@ void PitchPipeComponent::resized()
     r.removeFromTop (16);
     {
         auto row = r.removeFromTop (34);
-        chordToggle.setBounds (row.removeFromLeft (300)); row.removeFromLeft (14);
+        // 4.2.13 (asked for on 8 December 2026: "make the octave up and down buttons feel like a pair together, rather than the clear and octave -
+        // look like a pair and the octave+ button be on its own"): the two octave buttons at the right, the same width and joined; Clear with Play,
+        // a clear gap from them. (The row was 8 pixels too narrow for what was in it, so "< Octave" lost its width and touched Clear.)
+        octUp.setBounds (row.removeFromRight (88)); octDown.setBounds (row.removeFromRight (88)); row.removeFromRight (20);
+        chordToggle.setBounds (row.removeFromLeft (juce::jlimit (200, 300, row.getWidth() - (14 + 210 + 18 + 120 + 8 + 72)))); row.removeFromLeft (14);
         chordTuningBox.setBounds (row.removeFromLeft (210).reduced (0, 2)); row.removeFromLeft (18);
-        playButton.setBounds (row.removeFromLeft (120)); row.removeFromLeft (10);
-        clearButton.setBounds (row.removeFromLeft (80));
-        octUp.setBounds (row.removeFromRight (96)); row.removeFromRight (8); octDown.setBounds (row.removeFromRight (96));
+        playButton.setBounds (row.removeFromLeft (120)); row.removeFromLeft (8);
+        clearButton.setBounds (row.removeFromLeft (72));
     }
     r.removeFromTop (16);
     // the bottom: Plays to, and the Level and Tone sliders on one line, under a rule

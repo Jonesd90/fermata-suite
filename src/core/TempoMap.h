@@ -329,7 +329,7 @@ struct TempoClickDef
         d.accent = v.hasProperty ("accent") ? (bool) v["accent"] : true;
         d.sound = juce::jlimit (0, (int) ClickTrack::NumSounds - 1, v.hasProperty ("sound") ? (int) v["sound"] : 2);
         d.levelDb = juce::jlimit (-60.0f, 0.0f, v.hasProperty ("level") ? (float) (double) v["level"] : -14.0f);
-        d.quaverTicks = (bool) v["quavers"]; d.tickDb = juce::jlimit (-60.0f, 0.0f, v.hasProperty ("tick") ? (float) (double) v["tick"] : -20.0f);
+        d.quaverTicks = (bool) v["quavers"]; d.tickDb = juce::jlimit (-60.0f, 20.0f, v.hasProperty ("tick") ? (float) (double) v["tick"] : -20.0f);
         if (auto* a = v["outputs"].getArray()) for (auto& c : *a) { if (d.outputs.size() >= 512) break; d.outputs.push_back ((int) c); }
         d.toTalkback = (bool) v["toTalkback"];
         return d;

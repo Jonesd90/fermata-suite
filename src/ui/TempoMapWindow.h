@@ -127,15 +127,15 @@ public:
         }
         accentToggle.onClick = [this] { click().accent = accentToggle.getToggleState(); settingsChanged(); };
         addAndMakeVisible (accentToggle);
-        quaverToggle.setTooltip ("A very quiet hi-hat tick on every quaver (eighth note), under whichever sound is chosen. The slider sets how far below the beat it sits.");
+        quaverToggle.setTooltip ("A hi-hat tick on every quaver (eighth note), under whichever sound is chosen. The slider sets its level against the beat.");
         quaverToggle.onClick = [this] { click().quaverTicks = quaverToggle.getToggleState(); settingsChanged(); };
         addAndMakeVisible (quaverToggle);
         for (auto* sl : { &tickLevel, &level })
         {
             sl->setSliderStyle (juce::Slider::LinearHorizontal); sl->setTextBoxStyle (juce::Slider::TextBoxRight, false, 64, 22); sl->setTextValueSuffix (" dB"); addAndMakeVisible (*sl);
         }
-        tickLevel.setRange (-40.0, -6.0, 0.5); tickLevel.setDoubleClickReturnValue (true, -20.0);
-        tickLevel.setTooltip ("How far below the beat the quaver ticks sit (double-click for -20 dB)");
+        tickLevel.setRange (-40.0, 20.0, 0.5);       // (4.2.13: it was -40 .. -6) tickLevel.setDoubleClickReturnValue (true, -20.0);
+        tickLevel.setTooltip ("The hi-hat's level against the beat: below it (minus) or above it (plus), -40 to +20 dB. It is never louder than full level, however high this is. Double-click for -20 dB.");
         tickLevel.onValueChange = [this] { click().tickDb = (float) tickLevel.getValue(); settingsChanged(); };
         level.setRange (-40.0, 0.0, 0.5);
         level.onValueChange = [this] { click().levelDb = (float) level.getValue(); settingsChanged(); };
@@ -760,7 +760,7 @@ private:
     juce::TextButton addButton { "Add line" }, dupButton { "Duplicate" }, upButton { "Up" }, downButton { "Down" }, delButton { "Delete" };
     juce::TextButton customButton { "Custom speed change" }, smoothButton { "Smooth" }, evenButton { "Even again" };
     juce::TextButton playButton { "Play  (0)" }, playLinesButton { "Play selected lines" }, tbButton { "To talkback" };
-    juce::ToggleButton accentToggle { "Accent the first beat of the bar" }, quaverToggle { "Quiet hi-hat on every quaver" };
+    juce::ToggleButton accentToggle { "Accent the first beat of the bar" }, quaverToggle { "Hi-hat on every quaver" };
     juce::Slider tickLevel, level;
     juce::OwnedArray<juce::TextButton> soundButtons;
     OutputPicker outputs;
