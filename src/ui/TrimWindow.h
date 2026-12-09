@@ -56,6 +56,7 @@ private:
     void refreshReaders();
     void refreshControls();
     void describe();
+    void typedFadeLength (bool outFade);                    // 4.2.14: a length typed into one of the two boxes
     void recentre();
     void zoomBy (double factor);
     void audition();
@@ -83,6 +84,7 @@ private:
 
     std::unique_ptr<TrimWaves> waves;
     juce::Label infoLabel, fadeLabel, trackCaption, curveCaption, rollCaption;
+    juce::Label outLenCap, outLenBox, inLenCap, inLenBox;   // 4.2.14: the two fades' lengths in ms; a double click, and a length can be typed
     juce::ComboBox trackBox, curveBox;
     juce::Slider preSlider, postSlider, levelA, levelB;
     juce::Uuid levelRangeFor[2];                            // 3.43.0: the pieces the Level faders' ranges were last fitted to (a range widens for a piece raised beyond 12 dB)

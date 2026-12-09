@@ -460,6 +460,7 @@ juce::String AppContext::copyMix (const juce::Uuid& fromId, const juce::Uuid& to
     if (from == nullptr) return "No such mixer.";
     if (! (parts.faders || parts.sends || parts.pan || parts.inserts)) return "Tick at least one box to copy.";
     mixClipboard = project.mixSnapshot (*from, true); mixClipParts = parts; mixClipName = from->name; mixClipFrom = fromId;
+    mixClipLayout = from->windowLayout();                                           // 4.2.14: the order of its strips and the pinned ones go with it
     return pasteMix (toId);
 }
 
@@ -468,6 +469,7 @@ juce::String AppContext::copyMixToClipboard (const juce::Uuid& fromId, const Pro
     auto* from = findMixer (fromId);
     if (from == nullptr) return "No such mixer.";
     mixClipboard = project.mixSnapshot (*from, true); mixClipParts = parts; mixClipName = from->name; mixClipFrom = fromId;
+    mixClipLayout = from->windowLayout();                                           // 4.2.14: the order of its strips and the pinned ones go with it
     project.structure.sendChangeMessage();                                          // the Paste buttons appear
     return "Copied \"" + from->name + "\". Press Paste in another mixer.";
 }
@@ -481,23 +483,27 @@ juce::String AppContext::pasteMix (const juce::Uuid& toId)
     const int block = engine.getMaxBlock();
     const auto snap = mixClipboard;
     std::vector<std::pair<juce::Uuid, juce::var>> undo;
+    std::vector<std::pair<juce::Uuid, MixerState::WindowLayout>> layoutUndo;
     juce::StringArray names;
     for (auto& m : project.mixers)
     {
         if (m.get() == from || (! toId.isNull() && m->id != toId)) continue;
         undo.push_back ({ m->id, project.mixSnapshot (*m, withInserts) });
+        layoutUndo.push_back ({ m->id, m->windowLayout() });
         project.applyMix (*m, snap, sr, block, parts);
+        m->setWindowLayout (mixClipLayout);                                         // 4.2.14: it looks the same there - the strips in the same order, the same ones pinned
         names.add (m->name);
     }
     if (undo.empty()) return "Nothing to copy to.";
-    mixUndo = std::move (undo);
+    mixUndo = std::move (undo); mixLayoutUndo = std::move (layoutUndo);
+    project.markDirty();
     project.structure.sendChangeMessage();                                          // strips redraw with the new values
     juce::StringArray what;
     if (parts.faders) what.add ("faders");
     if (parts.sends) what.add ("sends");
     if (parts.pan) what.add ("pans");
     if (parts.inserts) what.add ("inserts");
-    return "Copied the " + what.joinIntoString (", ") + " of \"" + mixClipName + "\" onto " + names.joinIntoString (", ") + ".";
+    return "Copied the " + what.joinIntoString (", ") + " and the layout of \"" + mixClipName + "\" onto " + names.joinIntoString (", ") + ".";
 }
 
 juce::String AppContext::undoCopyMix()
@@ -509,7 +515,8 @@ juce::String AppContext::undoCopyMix()
     MixParts all; all.clearEmptySlots = true;                                        // (3.27.1: a plug-in the paste added into an empty slot goes again)
     for (auto& [id, snap] : mixUndo)
         if (auto* m = findMixer (id)) { project.applyMix (*m, snap, sr, block, all); names.add (m->name); }
-    mixUndo.clear();
+    for (auto& [id, layout] : mixLayoutUndo) if (auto* m = findMixer (id)) m->setWindowLayout (layout);      // 4.2.14
+    mixUndo.clear(); mixLayoutUndo.clear();
     project.structure.sendChangeMessage();
     return "Restored " + names.joinIntoString (", ") + " to how it was before the copy.";
 }

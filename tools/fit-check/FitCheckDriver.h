@@ -133,6 +133,12 @@ public:
             add ("editwindow-folded", [this, edit] { foldAll (edit); if (app.showEdit) app.showEdit (edit); foldAll (edit, false); });              // 3.72.0: its lanes folded
             add ("editwindow-tall", [this, edit] { tallLanes (edit); if (app.showEdit) app.showEdit (edit); tallLanes (edit, false); });              // 3.79.0: its lanes dragged taller
             add ("versions", [this, edit, M] { app.tuningSet.scale = 25; mark (edit); if (app.showVersions) app.showVersions (edit, M); });
+            // 4.2.14: with take matching switched on, so that the window itself opens (its "In the edit now" line above the list)
+            add ("versions-open", [this, edit, M]
+            {
+                for (auto& w : app.project.takeWindows) w->takeMatching = true;
+                mark (edit); if (app.showVersions) app.showVersions (edit, M);
+            });
             add ("retouch", [this, edit, M] { mark (edit); fixtools::repairEdit (app, edit, M); });
             add ("noisemode", [this, edit, M] { mark (edit); fixtools::noiseModeEdit (app, edit, M); });
             add ("pitch", [this, edit, M] { mark (edit); fixtools::pitchEdit (app, edit, M); });
@@ -151,6 +157,23 @@ public:
         if (! mixer.isNull())
         {
             add ("mixer", [this, mixer] { if (app.showMixer) app.showMixer (mixer); });
+            // 4.2.14: strips pinned at both sides - the first track and the first bus at the left, the last track and the last bus at the right
+            add ("mixer-pinned", [this, mixer]
+            {
+                if (auto* m = app.findMixer (mixer))
+                {
+                    if (! app.project.tracks.empty()) m->setPin (app.project.tracks.front().id, 1);
+                    if (app.project.tracks.size() > 1) m->setPin (app.project.tracks.back().id, 2);
+                    if (! app.project.buses.empty()) { m->setPin (app.project.buses.front().id, 1); if (app.project.buses.size() > 1) m->setPin (app.project.buses.back().id, 2); }
+                }
+                if (app.showMixer) app.showMixer (mixer);
+            });
+            // ... and the left area narrower than its strips: it scrolls on its own
+            add ("mixer-pinned-narrow", [this, mixer]
+            {
+                if (auto* m = app.findMixer (mixer)) { for (auto& t : app.project.tracks) m->setPin (t.id, 1); m->pinLeftWidth = 150; }
+                if (app.showMixer) app.showMixer (mixer);
+            });
             add ("mixchanges", [this, mixer] { showMixChangesPanel (app, mixer); });
         }
         // 3.74.0: the Spectrogram Editing window - it renders the piece and measures it, so it is looked at a second time, once that is done

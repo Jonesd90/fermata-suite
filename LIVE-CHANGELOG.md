@@ -8,6 +8,14 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.44
+Built 9 December 2026 (the conversation for both programs), with fermata 4.2.14. Nothing of fermata:Live's own changed.
+- **Shared:** `src/core/Edit.h` - `EditDef::setFadeLength` (new: a fade given a length, for fermata's trim editor); `src/core/Mixer.h`,
+  `src/core/Project.cpp` - a mixer's pinned strips (fermata's mixer window: strips kept in sight at its left or right) are saved with the
+  mixer and read back; a project that has none is written exactly as before; `src/ui/HotKeysLines.h` - lines for fermata's trim window and
+  mixer in the list of keys. fermata:Live uses none of it; a project with pinned strips opens in it as any other.
+- To test: fermata:Live opens, records and plays as before.
+
 ## 0.10.43
 Built 8 December 2026 (the conversation for both programs), with fermata 4.2.13. Nothing of fermata:Live's own changed.
 - **Shared:** `src/core/PitchPipe.h` (fermata's pitch pipe: its keyboard sound is a worked-out piano note; the click's hi-hat may be up to

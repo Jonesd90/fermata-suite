@@ -184,6 +184,7 @@ inline const std::vector<Line>& fermataLines()
         { "Trim window", "wheel", "Over the waveforms: zoom in (wheel up) / out (wheel down)." },
         { "Trim window", "Shift+wheel", "Over the waveforms: move the view left / right (a sideways swipe or a tilt of the wheel does the same). The scroll bar under the waveforms reaches all of both takes." },
         { "Trim window", "drag", "A fade, the crossfade or a take dragged to the left or right edge: the view moves along (faster further out), so the join can be taken far away while zoomed in." },
+        { "Trim window", "double-click", "The Out-fade length or In-fade length box: type the fade's length in milliseconds and press Enter (4.2.14)." },
         { "Trim window", "double-click or Alt+click", "\"Level of A (out)\" or \"Level of B (in)\": back to 0 dB." },
 
         // ---------------------------------------------------------------------------------------------------- mixer
@@ -201,7 +202,9 @@ inline const std::vector<Line>& fermataLines()
         { "Mixer", "double-click", "The dB number under a fader: type a level." },
         { "Mixer", "click", "Press and hold the small arrows beside the fader number: 1 dB steps that keep repeating." },
         { "Mixer", "double-click or Ctrl+click", "A PAN slider: back to the centre (a stereo track's two, side by side: the left one hard left, the right one hard right)." },
-        { "Mixer", "double-click", "A send dial, or the number under it: type a level (just the little box; \"off\" or -inf turns the send off)." },
+        { "Mixer", "double-click", "A send dial: the send off - or, when it is off, on at 0 dB (4.2.14)." },
+        { "Mixer", "click", "The number under a send dial: type a level (just the little box; \"off\" or -inf turns the send off)." },
+        { "Mixer", "drag", "Any strip by its coloured bar (a bus or a VCA also by its name), sideways to the left or right edge of the mixer: the strip is PINNED there, in an area of its own that stays in sight while the other strips scroll (4.2.14). Back over the middle: let go again. Also in the right-click menu of the strip's name. The bar between a pinned area and the rest, dragged: the area's width (double-click: as wide as its strips)." },
         { "Mixer", "Ctrl+click", "A send dial: 0 dB." },
         { "Mixer", "click", "A send dial (and wait a moment): its panel - pre / post fader, MUTE, follow mute, its inserts and a fader." },
         { "Mixer", "click", "The transport keys right of \"Mixer name\" (|< << Play >> >|): back to the start, back 5 s, play / stop, forward 5 s, to the end - in the window this mixer plays: an edit's mixer its edit, the processing and cue mixers the take window playing (or the one used last). They work with that window closed too." },

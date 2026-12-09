@@ -2620,6 +2620,52 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.2.14 - "In the edit now"; fade lengths typed; pinned mixer strips; the send dial's double-click (9 December 2026)
+
+- **VersionsWindow.h**: `NowRow` is a component of its own above the ListBox (not a row of `rows`, which `search()` clears and refills every
+  two seconds while takes are analysed). `auditionNow()`: `takeOut()` (a version being listened to comes out), then
+  `playEdit (from - roll, to + roll)`; `playingNow` is cleared by the timer when playback ends, by any other audition and by Stop. Nothing is
+  put into the edit, so `hold` stays false and there is nothing to take out afterwards. `keepNow()` = `closeMe()` + a notice. The window is
+  38 px taller so the list keeps its height.
+- **Edit.h `EditDef::setFadeLength (k, outFade, seconds)`**: k as the trim editor counts joins (0 = the start, regions.size() = the end).
+  Out-fade limits: `lo = inEnd - length` (not before the fade-in has finished), `hi = (sourceLength - srcOut) / rate` (none when the take's
+  length is unknown). In-fade: `lo = -srcIn / rate`, `hi = length + outStart` - NOT clampFades' rule, which lets a longer fade-in push the
+  fade-out along: a typed length must not move the piece's other fade. Returns the length set, so the window can say when it is less.
+- **TrimWindow**: `outLenBox` / `inLenBox` are `juce::Label`s, `setEditable (false, true, false)`; `onEditorShow` puts the bare number in the
+  editor (digits, '.', ',' only) and selects it; `onTextChange` -> `typedFadeLength`; `onEditorHide` gives the window the keyboard back (its
+  keys: F2, [ and ]). `describe()` fills the boxes (and hides the one whose fade this join has not: the start has no out-fade, the end no
+  in-fade), leaving a box alone while it is being typed into. The line they are on is 22 px (was 20).
+- Not done, deliberately: one box for "the crossfade" setting both. The two fades of a join are separate values everywhere else in the
+  window (their own handles, their own shapes).
+- **Mixer, pinned strips.** `MixerState::pinnedLeft / pinnedRight / pinLeftWidth / pinRightWidth`, `pinOf`, `setPin` (Mixer.h; saved in
+  Project.cpp beside `stripPlaces`, only ids the project still has; `forgetStrips` lets them go). The window (MixerWindow.cpp) has three
+  `MixerStripsHolder`s in three `MixerViewport`s - `leftView`, `viewport` (the middle: the only one that was there), `rightView` - and two
+  `PinSplitter`s. What had to be shared out:
+  - ONE gang: every ChannelStrip is given `&holder->gang` whatever area it is in, so selection and Shift + Alt work across the areas; the
+    side holders are declared after `holder`, so their strips go before the gang does.
+  - ONE height: `applyHeight` lays all three out with the same `h` and layout; the room for a horizontal scroll bar is left in all three
+    when ANY of them needs one (`anyAreaScrolls`), so the strips stay in line; a holder whose own view has no bar is made as tall as its
+    view (`updateBars`) so the desk colour fills under its strips.
+  - The fader line is in each holder (same callbacks); `setTopScroll`, `tick`, `refreshFromModel`, `resetPeaks` go to all three; the
+    top section's scroll bar sits at `topBarX`, the right of the window, past a right area.
+  - Up and down (a window shorter than the strips): only the middle shows the bar; the side views follow its Y (`placeTopBar`, from the timer).
+  - Widths: `MixerStripsHolder::getNaturalWidth` is worked out from the strips now (it was what the last layout left, so it was stale right
+    after a rebuild - the areas are sized from it before they are laid out). `areaWanted` = the user's width, at most the strips'; in a
+    narrow window `placeAreas` shrinks the pinned areas in proportion so the middle keeps `kMiddleMin`. `naturalContentW` is the sum, so a
+    window that shows everything still does after a pin.
+  - Drag: every strip has `onMoveDrag` now -> `MixerComponent::stripDrag`. Over its own area a bus / VCA (`canMoveAmongStrips`) goes on to
+    that holder's `moveDrag` (3.58.0, unchanged); over another area `pinHover` lights it (`paintOverChildren`) and letting go calls
+    `pinStrips`. `zoneRect`: an area that is not there yet is a band of `kPinBand` 26 px at that edge - narrower than the 48 px in which
+    the middle scrolls along during a drag, so a bus can still be dragged past the edge of the view. An audio strip's name plate still
+    selects (it is not a drag handle); its coloured bar is.
+  - The gap between strips is `MixerStripsHolder::kGap` 5 (was a literal 3 in three places); the black line is drawn by the holder.
+- **Send dial**: `knob.onDoubleClick` -> `toggleOffOrUnity` (off <-> 0 dB; any level -> off); the read-out's `ReadoutClick` takes one click.
+- **Copy mix brings the layout**: `MixerState::WindowLayout` / `windowLayout()` / `setWindowLayout()`; `AppContext::mixClipLayout` is taken
+  beside `mixClipboard`, given in `pasteMix`, and `mixLayoutUndo` puts back what was there. Deliberately NOT inside `mixSnapshot` /
+  `applyMix`: those are also the frozen versions' mixers, the "changes since" list and the single-change reverts (MixChangesPanel), where a
+  layout must neither show up as a change nor be reverted with a fader.
+
+
 ## 4.2.13 - the piano note, clicks on the figures, the edit window's meters (8 December 2026)
 
 - **The keyboard sound** (`PitchPipeVoices`, PitchPipe.h). Four wavetables a band, one scale for all so the strike peaks at 1: `kbLow` (partials

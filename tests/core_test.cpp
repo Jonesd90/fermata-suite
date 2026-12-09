@@ -4266,6 +4266,142 @@ int main()
         Project::putMarks (w0, {}); p.undoReset();
     }
 
+    SECTION ("4.2.14 strips pinned at the left or the right of a mixer: set, moved, let go, saved and read, forgotten with their track");
+    {
+        Project q;
+        q.setInputCount (8); q.setOutputCount (4);
+        q.tracks.clear();
+        std::vector<juce::Uuid> T;
+        for (int i = 0; i < 4; ++i) T.push_back (q.addTrack ("t" + juce::String (i + 1), TrackFormat::Mono, i).id);
+        q.retireAllMixers();
+        const auto mainB = q.addBus ("Main", true).id;
+        const auto ibA = q.addBus ("Strings", false).id, ibB = q.addBus ("Winds", false).id;
+        auto& mq = q.addMixer ("Processing");
+        q.syncMixers();
+        mq.busFor (mainB)->isMain.set (true);
+        const auto t0 = T[0], t1 = T[1], t3 = T[3];
+        CHECK (mq.pinOf (t0) == 0 && mq.pinnedLeft.empty() && mq.pinnedRight.empty());
+        CHECK (mq.setPin (ibA, 1) && mq.setPin (ibB, 1) && mq.setPin (t3, 2) && mq.setPin (t0, 2) && mq.setPin (mainB, 2));       // any strip: a track, a bus, the main output
+        CHECK (mq.pinOf (ibA) == 1 && mq.pinOf (ibB) == 1 && mq.pinOf (t3) == 2 && mq.pinOf (t0) == 2 && mq.pinOf (mainB) == 2 && mq.pinOf (t1) == 0);
+        CHECK (! mq.setPin (ibA, 1) && ! mq.setPin (t1, 0) && ! mq.setPin (juce::Uuid::null(), 1) && ! mq.setPin (t1, 3));      // (nothing changes)
+        CHECK (mq.setPin (ibB, 2) && mq.pinOf (ibB) == 2 && mq.pinnedLeft.size() == 1 && mq.pinnedRight.size() == 4);             // from one side to the other: in one list only
+        mq.pinLeftWidth = 180; mq.pinRightWidth = 260;
+        // saved with the mixer and read back
+        {
+            Project back; CHECK (back.fromVar (q.toVar()));
+            CHECK (! back.mixers.empty());
+            auto& mb = *back.mixers.front();
+            CHECK (mb.pinOf (ibA) == 1 && mb.pinOf (ibB) == 2 && mb.pinOf (t3) == 2 && mb.pinOf (t0) == 2 && mb.pinOf (mainB) == 2 && mb.pinOf (t1) == 0);
+            CHECK (mb.pinLeftWidth == 180 && mb.pinRightWidth == 260 && mb.pinnedLeft.size() == 1 && mb.pinnedRight.size() == 4);
+        }
+        // let go: an area left empty forgets its width
+        CHECK (mq.setPin (ibA, 0) && mq.pinOf (ibA) == 0 && mq.pinnedLeft.empty() && mq.pinLeftWidth == 0 && mq.pinRightWidth == 260);
+        // a strip that goes is no longer pinned
+        q.forgetStrips ({ t3 });
+        CHECK (mq.pinOf (t3) == 0 && mq.pinnedRight.size() == 3);
+        {
+            Project back; CHECK (back.fromVar (q.toVar()));
+            auto& mb = *back.mixers.front();
+            CHECK (mb.pinnedLeft.empty() && mb.pinLeftWidth == 0 && mb.pinnedRight.size() == 3 && mb.pinRightWidth == 260 && mb.pinOf (ibB) == 2 && mb.pinOf (t0) == 2);
+        }
+        // one the project no longer has is not written
+        mq.pinnedRight.push_back (juce::Uuid());
+        {
+            Project back; CHECK (back.fromVar (q.toVar()));
+            CHECK (back.mixers.front()->pinnedRight.size() == 3);
+        }
+        mq.pinnedRight.pop_back();
+        // a mixer's window layout given to another mixer: the moved strips, the pinned ones, the widths - and nothing else
+        {
+            auto& other = q.addMixer ("Cue");
+            q.syncMixers();
+            CHECK (striporder::moveAfter (mq.stripPlaces, striporder::itemsOf (q, mq), ibA, t0));
+            mq.setPin (ibA, 1); mq.pinLeftWidth = 140;
+            other.hiddenStrips.push_back (t1);
+            other.setPin (t1, 2); other.pinRightWidth = 99;
+            other.setWindowLayout (mq.windowLayout());
+            CHECK (other.stripPlaces.size() == mq.stripPlaces.size() && other.pinnedLeft == mq.pinnedLeft && other.pinnedRight == mq.pinnedRight);
+            CHECK (other.pinLeftWidth == 140 && other.pinRightWidth == 260 && other.pinOf (t1) == 0 && other.pinOf (ibA) == 1);
+            CHECK (other.hiddenStrips.size() == 1 && mq.hiddenStrips.empty());                // (what is hidden stays each mixer's own: it changes what is heard)
+            juce::StringArray a, b;
+            for (auto& it : striporder::order (striporder::itemsOf (q, mq), mq.stripPlaces)) a.add (it.id.toString());
+            for (auto& it : striporder::order (striporder::itemsOf (q, other), other.stripPlaces)) b.add (it.id.toString());
+            CHECK (a == b);                                                                   // the strips in the same order
+            MixerState::WindowLayout none;
+            none.pinLeftWidth = 50;                                                           // (a width with nothing pinned there is not kept)
+            other.setWindowLayout (none);
+            CHECK (other.stripPlaces.empty() && other.pinnedLeft.empty() && other.pinnedRight.empty() && other.pinLeftWidth == 0 && other.pinRightWidth == 0);
+            mq.setPin (ibA, 0); mq.stripPlaces.clear();
+        }
+        // a mixer with nothing pinned writes nothing of it
+        mq.setPin (ibB, 0); mq.setPin (t0, 0); mq.setPin (mainB, 0);
+        CHECK (mq.pinnedRight.empty() && mq.pinRightWidth == 0);
+        const auto text = juce::JSON::toString (q.toVar());
+        CHECK (! text.contains ("pinnedLeft") && ! text.contains ("pinnedRight") && ! text.contains ("pinLeftWidth") && ! text.contains ("pinRightWidth"));
+    }
+
+    SECTION ("4.2.14 a fade given a length (the trim editor's boxes): centred at a join, its outer end kept at the edit's ends, kept inside the take's audio");
+    {
+        const double rate = 48000.0;
+        auto near = [] (double a, double b) { return std::abs (a - b) < 1.0e-9; };
+        // three pieces of 4 s; each take has 2 s of audio before the piece and 3 s after it
+        auto mk = [&] (juce::int64 start)
+        {
+            EditRegion r; r.sampleRate = rate; r.srcIn = 2 * 48000; r.srcOut = 6 * 48000; r.sourceLength = 9 * 48000; r.startSample = start; return r;
+        };
+        EditDef e; e.sampleRate = rate;
+        e.regions = { mk (0), mk (4 * 48000), mk (8 * 48000) };
+        e.setDefaultJoinFades (1); e.setDefaultJoinFades (2);
+        auto& A = e.regions[0]; auto& B = e.regions[1]; auto& C = e.regions[2];
+
+        // a join: the fade keeps its centre and has the length asked for - the out-fade and the in-fade each on their own
+        {
+            const double c = 0.5 * (A.outStart + A.outEnd), inS = B.inStart, inE = B.inEnd;
+            CHECK (near (e.setFadeLength (1, true, 0.250), 0.250));
+            CHECK (near (A.outEnd - A.outStart, 0.250) && near (0.5 * (A.outStart + A.outEnd), c));
+            CHECK (near (B.inStart, inS) && near (B.inEnd, inE));                             // (the other fade of the join is as it was)
+            const double ci = 0.5 * (B.inStart + B.inEnd);
+            CHECK (near (e.setFadeLength (1, false, 0.080), 0.080) && near (B.inEnd - B.inStart, 0.080) && near (0.5 * (B.inStart + B.inEnd), ci));
+            CHECK (near (e.setFadeLength (1, true, 0.0), 0.0) && near (A.outStart, A.outEnd) && near (A.outStart, c));      // nothing: a cut, where its middle was
+            CHECK (near (e.setFadeLength (1, true, -3.0), 0.0));                              // (less than nothing is nothing)
+            CHECK (near (e.setFadeLength (1, true, 0.030), 0.030) && near (0.5 * (A.outStart + A.outEnd), c));
+        }
+        // the start of the edit: the fade-in keeps its start; the end: the fade-out keeps its end
+        {
+            A.inStart = 0.0; A.inEnd = 0.010; C.outStart = -0.010; C.outEnd = 0.0;
+            CHECK (near (e.setFadeLength (0, false, 0.500), 0.500) && near (A.inStart, 0.0) && near (A.inEnd, 0.500));
+            CHECK (near (e.setFadeLength (3, true, 1.250), 1.250) && near (C.outEnd, 0.0) && near (C.outStart, -1.250));
+            A.inStart = -0.2; A.inEnd = 0.1;                                                  // (a fade-in that was moved earlier keeps where it starts)
+            CHECK (near (e.setFadeLength (0, false, 0.040), 0.040) && near (A.inStart, -0.2) && near (A.inEnd, -0.16));
+        }
+        // more than the take has that side: the fade is moved along just enough, and is still as long as asked
+        {
+            B.inStart = -0.015; B.inEnd = 0.015; B.outStart = -0.015; B.outEnd = 0.015;       // join 2: B's out-fade, centred on the join; 3 s of audio after it
+            CHECK (near (e.setFadeLength (2, true, 6.5), 6.5));                               // centred it would end 3.25 s after the join: it ends at 3 s
+            CHECK (near (B.outEnd, 3.0) && near (B.outStart, -3.5));
+            C.inStart = -0.015; C.inEnd = 0.015; C.outStart = -0.010; C.outEnd = 0.0;         // join 2: C's fade-in; 2 s of audio before it
+            CHECK (near (e.setFadeLength (2, false, 5.0), 5.0) && near (C.inStart, -2.0) && near (C.inEnd, 3.0));
+        }
+        // more than there is room for at all: as long as there is room for, and the answer says so
+        {
+            B.inStart = -0.015; B.inEnd = 0.015; B.outStart = -0.015; B.outEnd = 0.015;
+            const double got = e.setFadeLength (2, true, 60.0);                               // from the end of B's fade-in (0.015 s into 4 s) to 3 s after the piece
+            CHECK (near (got, (4.0 - 0.015) + 3.0) && near (B.outStart, 0.015 - 4.0) && near (B.outEnd, 3.0));
+            B.outStart = -0.015; B.outEnd = 0.015;
+            const double gotIn = e.setFadeLength (1, false, 60.0);                            // from 2 s before the piece to where its fade-out starts
+            CHECK (near (gotIn, 2.0 + (4.0 - 0.015)) && near (B.inStart, -2.0) && near (B.inEnd, 4.0 - 0.015));
+            CHECK (near (B.outStart, -0.015) && near (B.outEnd, 0.015));                      // (the fade-out was not pushed along)
+        }
+        // a take of unknown length (sourceLength 0) has no limit after the piece; what is not a fade of the edit is refused
+        {
+            C.sourceLength = 0; C.outStart = -0.010; C.outEnd = 0.0; C.inStart = 0.0; C.inEnd = 0.010;
+            CHECK (near (e.setFadeLength (3, true, 2.0), 2.0) && near (C.outEnd, 0.0));
+            CHECK (e.setFadeLength (0, true, 0.1) == -1.0 && e.setFadeLength (3, false, 0.1) == -1.0 && e.setFadeLength (-1, false, 0.1) == -1.0 && e.setFadeLength (4, true, 0.1) == -1.0);
+            CHECK (e.setFadeLength (1, true, std::numeric_limits<double>::quiet_NaN()) == -1.0);
+            EditDef none; CHECK (none.setFadeLength (0, false, 0.1) == -1.0);
+        }
+    }
+
     SECTION ("4.2.13 the pitch pipe's piano: it mellows and settles, what is held is exact and never fades; the click starts as Click, its hi-hat up to +20 dB");
     {
         const double sr = 48000.0;

@@ -67,7 +67,11 @@ inline VersionsSource versionsSourceFor (Project& p, const juce::Uuid& editId, c
     left of each take: those are listed as POSSIBLE (a false start, or the same notes somewhere else - check by ear).
     3.16.0, the bars: when the marked part's take has its bars entered, only the takes that have at least one of the marked bars are searched (a take
     with no bars entered is left out), and each only around where those bars are in it (the take's bars spread over its music: takematch::BarMap,
-    with room either side) - not from end to end, where music that sounds alike elsewhere used to come up. */
+    with room either side) - not from end to end, where music that sounds alike elsewhere used to come up.
+    4.2.14 (asked for on 9 December 2026: "the top option should be the original (ie the one that's in the edit window now) so that the user cna
+    quickly compare what they have now against what the other options are"): a line above the list, always in sight, for what is in the edit
+    now - Audition plays the edit as it is over the same stretch as the versions (the marked part with the same time before and after), Keep
+    this closes the window with the edit as it was. */
 class VersionsComponent : public juce::Component, private juce::ListBoxModel, private juce::Timer
 {
 public:
@@ -104,16 +108,17 @@ public:
         roll.setRange (0.1, 5.0, 0.05); roll.setValue (0.5, juce::dontSendNotification); roll.setTextValueSuffix (" s");
         roll.setSliderStyle (juce::Slider::LinearBar); roll.setTextBoxStyle (juce::Slider::TextBoxRight, false, 64, grid::btnH);
         roll.setTooltip ("How much of the edit plays before the version and after it, so the joins can be heard in their place.");
+        addAndMakeVisible (nowRow);
         addAndMakeVisible (list); list.setModel (this); list.setRowHeight (30); list.setColour (juce::ListBox::backgroundColourId, theme::field);
         addAndMakeVisible (stop); stop.onClick = [this] { stopAudition(); };
         addAndMakeVisible (close); close.onClick = [this] { closeMe(); };
         addAndMakeVisible (status); status.setJustificationType (juce::Justification::centredLeft); status.setMinimumHorizontalScale (1.0f); status.setFont (juce::FontOptions (12.5f));
-        setSize (760, 460);
+        setSize (760, 498);                     // (4.2.14: 38 more, for the line of what is in the edit now)
         app.undoHold += 1;                      // 3.18.3: auditions are not undo steps (they were: Ctrl+Z after Close put the last audition back in). Use this one is one step, made when the hold is let go
         search();
         startTimer (200);
     }
-    ~VersionsComponent() override { if (hold) { app.stopPlayback(); takeOut(); } app.undoHold -= 1; }
+    ~VersionsComponent() override { if (hold || playingNow) { app.stopPlayback(); takeOut(); } app.undoHold -= 1; }
 
     void resized() override
     {
@@ -124,6 +129,7 @@ public:
         auto row = r.removeFromTop (grid::btnH);
         rollCaption.setBounds (row.removeFromLeft (200)); roll.setBounds (row.removeFromLeft (220));
         r.removeFromTop (8);
+        nowRow.setBounds (r.removeFromTop (34)); r.removeFromTop (4);
         auto bottom = r.removeFromBottom (grid::btnH);
         close.setBounds (bottom.removeFromRight (90)); bottom.removeFromRight (grid::gap); stop.setBounds (bottom.removeFromRight (90)); bottom.removeFromRight (12);
         status.setBounds (bottom);
@@ -176,6 +182,58 @@ private:
         VersionsComponent& owner; int row = -1; juce::String text; bool dim = false, playing = false;
         juce::TextButton audition { "Audition" }, use { "Use this one" };
     };
+
+    /** 4.2.14: the line above the list - what is in the edit now, to compare the versions with. */
+    class NowRow : public juce::Component, public juce::SettableTooltipClient
+    {
+    public:
+        explicit NowRow (VersionsComponent& o) : owner (o)
+        {
+            addAndMakeVisible (audition); addAndMakeVisible (keep);
+            audition.onClick = [this] { owner.auditionNow(); };
+            keep.onClick = [this] { owner.keepNow(); };
+            audition.setTooltip ("Plays the edit as it is now: the marked part, with the same time before and after as the versions below.");
+            keep.setTooltip ("Closes this window and leaves the edit as it was.");
+            setTooltip ("What is in the edit now - to compare the versions below with.");
+        }
+        void setPlaying (bool on) { if (on == playing) return; playing = on; audition.setButtonText (on ? "Playing" : "Audition"); repaint(); }
+        void resized() override
+        {
+            auto r = getLocalBounds().reduced (6, 3);
+            keep.setBounds (r.removeFromRight (96)); r.removeFromRight (grid::gap); audition.setBounds (r.removeFromRight (84));
+        }
+        void paint (juce::Graphics& g) override
+        {
+            g.setColour (theme::field); g.fillRect (getLocalBounds());
+            g.setColour (theme::accent.withAlpha (playing ? 0.30f : 0.12f)); g.fillRect (getLocalBounds());
+            g.setColour (theme::accent); g.fillRect (0, 0, 4, getHeight());
+            auto t = getLocalBounds().reduced (12, 0).withTrimmedRight (200);
+            g.setColour (theme::text); g.setFont (juce::FontOptions (13.0f, juce::Font::bold));
+            const juce::String head = "In the edit now";
+            g.drawText (head, t, juce::Justification::centredLeft, true);
+            t.removeFromLeft (juce::GlyphArrangement::getStringWidthInt (g.getCurrentFont(), head) + 14);
+            g.setFont (juce::FontOptions (13.0f)); g.drawText (owner.nowText(), t, juce::Justification::centredLeft, true);
+        }
+    private:
+        VersionsComponent& owner; bool playing = false;
+        juce::TextButton audition { "Audition" }, keep { "Keep this" };
+    };
+    /** What that line says after "In the edit now": the take the marked part comes from and where it is in it, as the versions' lines do. */
+    juce::String nowText() const
+    {
+        juce::String t = piece.takeName.isNotEmpty() ? piece.takeName + "   at " + timefmt::minSecText ((double) takeFrom / rate, 1) : juce::String ("the marked part");
+        return t + "   (" + juce::String ((double) (to - from) / rate, 2) + " s)";
+    }
+    void auditionNow()
+    {
+        app.stopPlayback(); takeOut();                                     // (a version being listened to comes out: the edit is as it was)
+        const double pre = roll.getValue();
+        const auto err = app.playEdit (editId, juce::jmax (0.0, (double) from / rate - pre), (double) to / rate + pre);
+        if (err.isNotEmpty()) { status.setText (err, juce::dontSendNotification); return; }
+        playingNow = true; nowRow.setPlaying (true);
+        status.setText ("Playing what is in the edit now (" + juce::String ((double) (to - from) / rate, 2) + " s).", juce::dontSendNotification);
+    }
+    void keepNow() { closeMe(); app.setNotice ("Find other versions: the edit is as it was."); }
 
     int getNumRows() override { return (int) rows.size(); }
     void paintListBoxItem (int, juce::Graphics&, int, int, bool) override {}
@@ -437,6 +495,7 @@ private:
     void audition (int rowIndex)
     {
         app.stopPlayback(); takeOut();
+        playingNow = false; nowRow.setPlaying (false);
         putIn (rowIndex);
         if (! hold) return;
         const auto& r = rows[(size_t) rowIndex];
@@ -446,7 +505,7 @@ private:
         list.updateContent();
         status.setText ("Playing " + r.takeName + "'s version in place (" + juce::String (len, 2) + " s; the marked part was " + juce::String ((double) (to - from) / rate, 2) + " s).", juce::dontSendNotification);
     }
-    void stopAudition() { app.stopPlayback(); takeOut(); }
+    void stopAudition() { app.stopPlayback(); takeOut(); playingNow = false; nowRow.setPlaying (false); }
     void use (int rowIndex)
     {
         app.stopPlayback();
@@ -470,12 +529,14 @@ private:
     }
     void closeMe()
     {
-        if (hold) { app.stopPlayback(); takeOut(); }
+        if (hold || playingNow) { app.stopPlayback(); takeOut(); }
+        playingNow = false;
         if (auto* dw = findParentComponentOfClass<juce::DialogWindow>()) dw->exitModalState (0);
     }
     void timerCallback() override
     {
         if (hold && ! app.isPlaying()) takeOut();                            // (it finished playing by itself)
+        if (playingNow && ! app.isPlaying()) { playingNow = false; nowRow.setPlaying (false); }
         if (stillWaiting && ! hold && ++ticks % 10 == 0) search();           // every two seconds, while takes are still being analysed
     }
 
@@ -501,6 +562,8 @@ private:
     Base base;
     fixtools::PreviewApplied hold;                                           // while a version is in the edit only to be listened to, the automatic save waits
     int playingRow = -1, ticks = 0;
+    bool playingNow = false;                                                 // 4.2.14: the edit as it is plays, from the line above the list
+    NowRow nowRow { *this };
     bool stillWaiting = false;
     juce::Label title, what, rollCaption, status;
     juce::Slider roll;

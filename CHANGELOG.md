@@ -6,6 +6,74 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.2.14
+Built 9 December 2026 (the conversation for both programs), with Claude Fable. Six things asked for together.
+
+Asked for on 9 December 2026: "In the 'Find other versions' window, the top option should be the original (ie the one that's in the edit
+window now) so that the user cna quickly compare what they have now against what the other options are"; "in the trim editor, I'd like to
+be able to double click in a box to define how many ms I want the fade in or out to be"; "In the mixer, I'd like to add the ability to pin
+strips ... I'd like to be able to choose any strip and pin it to the left or right of the mixer. So I can click and drag it into a sort of
+seperated area to the left or the right of the mixer. Then what ever is left in the middle ... has it's own scroll bar. If no strips have
+been pinned to the left or right area then those areas dissappear but once atleast one strip is pinned in there the user can adjust the
+width size of that area and if there are too many strips to fit in the user defined area, they will also get a horizontal scroll bar ...
+Then I want a more defined edge between each strip ... Perhaps a dark black line between each strip (not too thick though). The Ext bus
+will appear INSIDE the middle are along with the 'meters' strip area but it, too, can be pinned into the left or right area"; and "double
+clicking on the pan knob itself should make the level toggle between 0dB and -infdB. At the moment it opens the type in box - that should
+only appear if clicking the level send display box (the black area where the number is written" (the knob with a level and a box under it
+is the SEND dial: that is what was changed); and "when copying mixers to other mixers, the layout should change with it. It should look
+exactly the same at the other mixer (specifically I noticed that the order of the strips wasn't updated...)".
+- **Find other versions: "In the edit now" is the top line.** It sits above the list and stays in sight when the list scrolls, with the take
+  the marked part comes from, where it is in that take and how long it is.
+  - **Audition** plays the edit as it is: the marked part with the same time before and after as the versions, so one can go back and forth.
+  - **Keep this** closes the window and leaves the edit as it was (what Close does; the name says it).
+- **Trim editor: each fade's length in a box** - "Out-fade length" and "In-fade length", at the right of the line that says where the fades
+  are. They follow the fades as they are dragged.
+  - **Double-click a box, type the milliseconds, Enter** (Esc leaves it). The fade changes at once; one step for Ctrl+Z.
+  - At a join the fade stays centred where it is and grows or shrinks equally both sides; at the start of the edit the fade-in keeps its
+    start, at the end the fade-out keeps its end.
+  - The two boxes are separate: typing the out-fade leaves the in-fade as it is ("Copy out-fade to in-fade" makes them the same).
+  - Where the take has no more audio that side, or the piece's other fade is in the way, the fade is moved along just enough; if there is
+    no room for all of it, it is as long as there is room for and a notice says how long that is.
+- **Mixer: strips can be pinned at the left or the right.** A pinned strip is in an area of its own at that side of the window, which stays
+  in sight while the strips in the middle scroll. Any strip: an audio track, an Int Bus, an Ext Bus (the main output too), a VCA.
+  - **To pin: drag the strip by its coloured bar** (a bus or a VCA also by its name) to the left or right edge of the mixer. While a strip
+    is dragged the places it can go show in the accent colour: the pinned area at that side, or - when nothing is pinned there yet - a
+    narrow band at that edge. **Or right-click the strip's name: Pin at the left / Pin at the right / Unpin.** With several audio strips
+    selected, they go together.
+  - **To let one go:** drag it back over the middle, or Unpin in the same menu.
+  - **Each area scrolls on its own.** An area with no strips is not there. Between a pinned area and the middle is a black bar: **drag it to
+    make the area narrower** (it then gets a scroll bar of its own) or wider - never wider than its strips; double-click it: as wide as its
+    strips. So there can be three scroll bars: left, middle, right.
+  - The Ext Bus and the METERS strip are in the middle as before; the Ext Bus can be pinned like any other strip (the METERS strip stays in
+    the middle).
+  - Within an area the strips keep the order they have among themselves; a bus or a VCA still changes places by a drag inside its own area.
+  - The pins and the areas' widths are kept with the mixer, in the project. The sound does not change.
+- **Mixer: a black line between the strips**, one pixel, down the middle of the gap, which is 5 pixels now (it was 3) so the line has the
+  desk colour either side of it.
+- **Mixer: a double-click on a send dial switches the send off - or, when it is off, on at 0 dB.** It used to open the box to type a
+  level; that box now opens from **one click on the number under the dial** (it took a double-click). Ctrl + click is still 0 dB, one click
+  on the dial (and a moment) still its panel.
+- **Mixer: a copied mixer brings its layout.** Copy to another mixer (or Copy, then Paste there) now also gives the other mixer the order
+  of the strips (the buses and VCAs moved among them) and the pinned strips with their areas' widths, so it looks the same. Undo copy puts
+  the layout back too. Not copied: which strips are hidden - that changes what a mixer plays, so each mixer keeps its own.
+- **Shared:** `src/core/Edit.h` - `EditDef::setFadeLength`; `src/core/Mixer.h`, `src/core/Project.cpp` - a mixer's pinned strips and the
+  areas' widths, saved with it (`pinnedLeft`, `pinnedRight`, `pinLeftWidth`, `pinRightWidth`; nothing is written for a mixer with none);
+  `src/ui/HotKeysLines.h` - the new mouse actions, in the list of keys. fermata:Live 0.10.44 uses none of it.
+
+### Checked here
+- All the core tests, with 43 new checks: a fade given a length (centred at a join, its outer end kept at the edit's ends, moved along or
+  cut short where the take's audio or the other fade is in the way); pinned strips set, moved from side to side, let go, saved and read,
+  forgotten with their track, nothing written for a mixer with none; a mixer's layout given to another mixer (the same order of strips,
+  the pins, the widths; the hidden strips left alone).
+- The key-map test, the Windows-code check, the shared-code check, fermata:Live's check.
+- Drawn off the screen at two sizes (0 problems): the Find other versions window with its "In the edit now" line; the trim editor with its
+  two boxes; the mixer with nothing pinned, with a strip pinned at each side, and with a pinned area narrower than its strips (its own
+  scroll bar; the strips of all areas in line); the black lines between strips.
+- **Not tried here:** anything with the mouse - dragging a strip to an edge to pin it, dragging the bar between the areas, the menus, a
+  double-click on a send dial, typing into a fade's box, Audition on the "In the edit now" line; copying one mixer to another in the
+  window (its code is tested, the windows are not seen following); buses in the pinned areas (the test project's mixer has none). The
+  full six checks were not run (last run six builds ago, on 4.2.8).
+
 ## 4.2.13
 Built 8 December 2026 (the conversation for both programs), with Claude Fable. Five small things asked for together.
 

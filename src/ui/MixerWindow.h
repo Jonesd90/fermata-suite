@@ -5,6 +5,7 @@
 namespace td
 {
 class MixerStripsHolder;
+class StripBase;
 
 /** A small square button with a drawn icon: the clipboard-with-a-fader (copy mix menu) and the sun / moon (look). */
 class MixIconButton : public juce::Button
@@ -102,6 +103,8 @@ public:
     MixerComponent (AppContext&, const juce::Uuid& mixerId);
     ~MixerComponent() override;
     void resized() override;
+    void paint (juce::Graphics&) override;
+    void paintOverChildren (juce::Graphics&) override;       // 4.2.14: where a strip being dragged can be pinned
     void parentHierarchyChanged() override;
     /** Used when the window opens: makes it as big as the strips need (everything shown), but never wider than the display nor so tall that its
         bottom edge (the horizontal scroll bar) is off the screen; strips that do not fit get a scroll bar. 'remembered': the size the window had
@@ -119,6 +122,24 @@ private:
         plate's menu (StripBase::kMoveNext / kMoveBack). Kept in the mixer (MixerState::stripPlaces) and saved; the strips are rebuilt afterwards. */
     void moveStrip (const juce::Uuid& strip, const juce::Uuid& after);
     void moveCommand (const juce::Uuid& strip, int what);
+    /** 4.2.14: PINNED STRIPS (MixerState::pinnedLeft / pinnedRight). The strips of the mixer are in up to three areas side by side: the ones
+        pinned at the left, the rest in the middle, the ones pinned at the right - each a view of its own with its own horizontal scroll bar
+        when its strips do not fit. An area with no strips is not there. Between a pinned area and the middle is a bar to drag: the area's
+        width (never more than its strips need; narrower, it scrolls). A strip is pinned by dragging it (its coloured bar; a bus or a VCA
+        also by its name) to the left or right edge - onto the area there, or, when there is none yet, onto the band that shows at the edge
+        while a strip is dragged - or from its name plate's right-click menu; dragged back over the middle it is let go.
+        stripDrag: every strip's drag comes here (phase 1 = moving, 2 = let go). pinStrips: pins (1 left, 2 right) or lets go (0). */
+    void stripDrag (StripBase&, const juce::MouseEvent&, int phase);
+    void pinStrips (const std::vector<juce::Uuid>& ids, int where);
+    int areaNatural (int side) const;                       // the width an area's strips need (0: none pinned there)
+    int areaWanted (int side) const;                        // the width it would like: the user's, never more than that
+    bool anyAreaScrolls() const;                            // some area's strips do not fit across it
+    juce::Rectangle<int> zoneRect (int zone) const;         // 0 the middle, 1 the left, 2 the right: where a dragged strip is dropped to go there
+    void placeAreas (juce::Rectangle<int>);
+    void splitDrag (int side, int phase, int dx);
+    juce::Rectangle<int> stripsArea;                        // everything under the top row
+    int topBarX = 0, splitStartW = 0;
+    int dragFrom = -1, pinHover = -1;                       // while a strip is dragged: the area it is in, and the other area the mouse is over (-1: none)
     int naturalContentW() const;
     int naturalContentH() const;
     int minContentH() const;
@@ -134,7 +155,7 @@ private:
     void layoutView();                                      // the view, the strips and the top section's scroll bar at the window's size
     void placeTopBar();
     void scrollBarMoved (juce::ScrollBar*, double newRangeStart) override;
-    bool wheelOverTop (const juce::MouseEvent&, const juce::MouseWheelDetails&);
+    bool wheelOverTop (MixerStripsHolder&, const juce::MouseEvent&, const juce::MouseWheelDetails&);
     void saveFaderPref();
     void updateWindowLimits();
     void updateBars();
@@ -178,7 +199,9 @@ private:
     bool shownDark = false;
     int shownGen = 0;
     int shownWidthGen = 0;                                  // the strip width (see stripWidthGen) when the strips were last laid out                                       // theme::generation() when the colours were last taken
-    MixerViewport viewport;
+    MixerViewport viewport, leftView, rightView;            // (4.2.14: the middle, and the two pinned areas)
     std::unique_ptr<MixerStripsHolder> holder;
+    std::unique_ptr<MixerStripsHolder> leftHolder, rightHolder;        // (after 'holder': their strips go before its gang does - every strip is in holder's gang)
+    std::unique_ptr<juce::Component> leftSplit, rightSplit;            // the bars between a pinned area and the middle
 };
 } // namespace td

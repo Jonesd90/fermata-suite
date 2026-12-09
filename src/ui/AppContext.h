@@ -617,6 +617,10 @@ private:
     bool recModeOn = false;                          // 3.18.0 (see setRecMode): never saved - Fermata always starts with Rec off
     bool recModeAsking = false;                      // the "Rec mode is off" warning is up (R pressed again meanwhile does not stack another)
     std::vector<std::pair<juce::Uuid, juce::var>> mixUndo;
+    // 4.2.14: a copied mixer brings its window's layout too (the order of its strips, the pinned ones): kept beside the copy, and what each
+    // mixer pasted onto had before, for Undo copy
+    MixerState::WindowLayout mixClipLayout;
+    std::vector<std::pair<juce::Uuid, MixerState::WindowLayout>> mixLayoutUndo;
     juce::var mixClipboard; juce::String mixClipName; juce::Uuid mixClipFrom;
     struct PeakPoller : juce::Timer { std::function<void()> fn; void timerCallback() override { if (fn) fn(); } } peakPoller;
     struct UndoTicker : juce::Timer { std::function<void()> fn; void timerCallback() override { if (fn) fn(); } } undoTicker;

@@ -744,6 +744,7 @@ void Project::removeTrack (int index)
 void Project::forgetStrips (const std::vector<juce::Uuid>& going)
 {
     for (auto& m : mixers) striporder::forget (m->stripPlaces, striporder::itemsOf (*this, *m), going);
+    for (auto& m : mixers) for (auto& id : going) m->setPin (id, 0);      // 4.2.14: nor is it pinned any more
 }
 
 BusDef& Project::addBus (const String& busName, bool external, BusFormat format)
@@ -1996,6 +1997,19 @@ var Project::mixerToVar (const MixerState& mref) const
         }
         if (! pl.isEmpty()) put (o, "stripPlaces", pl);
     }
+    if (! m->pinnedLeft.empty() || ! m->pinnedRight.empty())      // 4.2.14: the strips pinned at the left / right of this mixer's window (only those the project still has)
+    {
+        const auto items = striporder::itemsOf (*this, *m);
+        auto ids = [&] (const std::vector<juce::Uuid>& list)
+        {
+            juce::Array<var> a;
+            for (auto& id : list) if (striporder::indexOf (items, id) >= 0) a.add (id.toString());
+            return a;
+        };
+        const auto l = ids (m->pinnedLeft), r = ids (m->pinnedRight);
+        if (! l.isEmpty()) { put (o, "pinnedLeft", l);  if (m->pinLeftWidth > 0)  put (o, "pinLeftWidth", m->pinLeftWidth); }
+        if (! r.isEmpty()) { put (o, "pinnedRight", r); if (m->pinRightWidth > 0) put (o, "pinRightWidth", m->pinRightWidth); }
+    }
     juce::Array<var> fxs;
     for (auto& f : buses)
     {
@@ -2888,6 +2902,11 @@ bool Project::fromVar (const var& root)
                     if (pv["strip"].toString().isNotEmpty())
                         m->stripPlaces.push_back ({ juce::Uuid (pv["strip"].toString()),
                                                     pv["after"].toString().isNotEmpty() ? juce::Uuid (pv["after"].toString()) : juce::Uuid::null() });
+            for (int side = 1; side <= 2; ++side)           // 4.2.14: the pinned strips
+                if (auto* ps = v[side == 1 ? "pinnedLeft" : "pinnedRight"].getArray())
+                    for (auto& pv : *ps) if (pv.toString().isNotEmpty()) m->setPin (juce::Uuid (pv.toString()), side);
+            if (! m->pinnedLeft.empty())  m->pinLeftWidth  = juce::jlimit (0, 20000, (int) v.getProperty ("pinLeftWidth", 0));
+            if (! m->pinnedRight.empty()) m->pinRightWidth = juce::jlimit (0, 20000, (int) v.getProperty ("pinRightWidth", 0));
             mixers.push_back (std::move (m));
         }
 

@@ -478,6 +478,47 @@ struct MixerState
         audio tracks, then Ext Buses, then VCAs). Only where the window shows them: the sound does not change. See StripOrder.h. Message thread only. */
     struct StripPlace { juce::Uuid strip = juce::Uuid::null(), after = juce::Uuid::null(); };
     std::vector<StripPlace> stripPlaces;
+    /** 4.2.14 (asked for on 9 December 2026: "I'd like to be able to choose any strip and pin it to the left or right of the mixer ... Then what
+        ever is left in the middle ... has it's own scroll bar"): the strips of THIS mixer's window that are pinned - shown in an area of their
+        own at the left or the right of the window, which stays in sight while the strips in the middle scroll. Any strip: an audio track, an Int
+        Bus, an Ext Bus (the main output too), a VCA. Within an area the strips keep the order they have among themselves in the mixer. The widths
+        (pixels) are what the user dragged an area to; 0 = as wide as its strips. Only where the window shows them: the sound does not change.
+        Message thread only. */
+    std::vector<juce::Uuid> pinnedLeft, pinnedRight;
+    int pinLeftWidth = 0, pinRightWidth = 0;
+    /** 4.2.14 (asked for on 9 December 2026: "when copying mixers to other mixers, the layout should change with it. It should look exactly the
+        same at the other mixer (specifically I noticed that the order of the strips wasn't updated...)"): how this mixer's window lays its strips
+        out - the buses and VCAs moved among the strips, the pinned strips and their areas' widths - as one thing, to give to another mixer.
+        Not the hidden strips: those change what the mixer plays. */
+    struct WindowLayout
+    {
+        std::vector<StripPlace> places; std::vector<juce::Uuid> pinnedLeft, pinnedRight; int pinLeftWidth = 0, pinRightWidth = 0;
+    };
+    WindowLayout windowLayout() const { return { stripPlaces, pinnedLeft, pinnedRight, pinLeftWidth, pinRightWidth }; }
+    void setWindowLayout (const WindowLayout& l)
+    {
+        stripPlaces = l.places; pinnedLeft = l.pinnedLeft; pinnedRight = l.pinnedRight;
+        pinLeftWidth = pinnedLeft.empty() ? 0 : l.pinLeftWidth; pinRightWidth = pinnedRight.empty() ? 0 : l.pinRightWidth;
+    }
+    /** Where a strip is pinned: 0 = not (the middle), 1 = left, 2 = right. */
+    int pinOf (const juce::Uuid& strip) const
+    {
+        if (std::find (pinnedLeft.begin(), pinnedLeft.end(), strip) != pinnedLeft.end()) return 1;
+        if (std::find (pinnedRight.begin(), pinnedRight.end(), strip) != pinnedRight.end()) return 2;
+        return 0;
+    }
+    /** Pins a strip left (1) or right (2), or lets it go (0). True: something changed. An area left empty forgets its width. */
+    bool setPin (const juce::Uuid& strip, int where)
+    {
+        if (strip.isNull() || where < 0 || where > 2 || pinOf (strip) == where) return false;
+        pinnedLeft.erase (std::remove (pinnedLeft.begin(), pinnedLeft.end(), strip), pinnedLeft.end());
+        pinnedRight.erase (std::remove (pinnedRight.begin(), pinnedRight.end(), strip), pinnedRight.end());
+        if (where == 1) pinnedLeft.push_back (strip);
+        if (where == 2) pinnedRight.push_back (strip);
+        if (pinnedLeft.empty()) pinLeftWidth = 0;
+        if (pinnedRight.empty()) pinRightWidth = 0;
+        return true;
+    }
 
     /** Audio thread: what the VCAs in 'mask' do to a strip: their gains multiplied together, or 0 when one of them is muted. For the VCAs in
         'ownMask' the strip's own automated value (own[i]) is used instead of the VCA's fader. */

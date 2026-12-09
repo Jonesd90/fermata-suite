@@ -475,6 +475,34 @@ TrimComponent::TrimComponent (AppContext& a, const juce::Uuid& eid, const juce::
     for (auto* l : { &infoLabel, &fadeLabel, &trackCaption, &curveCaption, &rollCaption }) addAndMakeVisible (l);
     infoLabel.setFont (juce::FontOptions (15.0f, juce::Font::bold));
     fadeLabel.setColour (juce::Label::textColourId, theme::warn);
+    // 4.2.14 (asked for on 9 December 2026: "in the trim editor, I'd like to be able to double click in a box to define how many ms I want the fade in or
+    // out to be"): each fade's length in a box at the right of the line that says where the fades are; it follows a drag; a double click, a number, Enter
+    outLenCap.setText ("Out-fade length", juce::dontSendNotification); inLenCap.setText ("In-fade length", juce::dontSendNotification);
+    for (auto* l : { &outLenCap, &inLenCap }) { addAndMakeVisible (l); l->setJustificationType (juce::Justification::centredRight); l->setFont (juce::FontOptions (13.0f)); }
+    for (auto* b : { &outLenBox, &inLenBox })
+    {
+        const bool isOut = b == &outLenBox;
+        addAndMakeVisible (b);
+        b->setEditable (false, true, false);                                  // (a double click)
+        b->setJustificationType (juce::Justification::centred); b->setFont (juce::FontOptions (13.0f, juce::Font::bold));
+        b->setColour (juce::Label::backgroundColourId, theme::field); b->setColour (juce::Label::outlineColourId, theme::border);
+        b->setColour (juce::Label::backgroundWhenEditingColourId, theme::field); b->setColour (juce::Label::outlineWhenEditingColourId, theme::accent);
+        b->setTooltip (juce::String ("The length of the ") + (isOut ? "fade-out of the take going out (A)" : "fade-in of the take coming in (B)")
+                       + " in milliseconds. Double-click, type the length you want and press Enter (Esc: leave it). At a join the fade stays centred where it is "
+                         "and grows or shrinks equally both sides; at the start or the end of the edit its outer end stays. One step for Ctrl+Z.");
+        b->onEditorShow = [b]
+        {
+            if (auto* ed = b->getCurrentTextEditor())
+            {
+                ed->setText (b->getText().upToFirstOccurrenceOf (" ", false, false), false);      // (the number without " ms")
+                ed->setInputRestrictions (9, "0123456789.,");
+                ed->setJustification (juce::Justification::centred);
+                ed->selectAll();
+            }
+        };
+        b->onTextChange = [this, isOut] { typedFadeLength (isOut); };
+        b->onEditorHide = [this] { grabKeyboardFocus(); };                    // (the window's keys - F2, [ and ] - work again)
+    }
     trackCaption.setText ("Track shown:", juce::dontSendNotification);
     curveCaption.setText ("Fade shape:", juce::dontSendNotification);
     rollCaption.setText ("Pre-roll / post-roll (s):", juce::dontSendNotification);
@@ -682,11 +710,47 @@ void TrimComponent::scrollBarMoved (juce::ScrollBar*, double newRangeStart)
     waves->invalidate();
 }
 
+/** 4.2.14: a length was typed into the Out-fade or the In-fade box: the fade gets it (EditDef::setFadeLength: centred at a join, its outer end kept at
+    the start or the end of the edit), as one undo step; when the take has not the audio for all of it, a notice says how long it could be. */
+void TrimComponent::typedFadeLength (bool outFade)
+{
+    if (updatingControls) return;
+    const auto rf = refs();
+    auto& box = outFade ? outLenBox : inLenBox;
+    const auto typed = box.getText().trim().replaceCharacter (',', '.').upToFirstOccurrenceOf (" ", false, false);
+    if (rf.ok() && (outFade ? rf.A : rf.B) != nullptr && typed.containsAnyOf ("0123456789"))
+    {
+        const double want = juce::jlimit (0.0, 600000.0, typed.getDoubleValue());       // (ms; ten minutes is more than any fade)
+        const double got = rf.e->setFadeLength (rf.k, outFade, want / 1000.0) * 1000.0;
+        if (got >= 0.0)
+        {
+            if (got < want - 0.05)
+                app.setNotice (juce::String (outFade ? "The fade-out" : "The fade-in") + " could only be " + juce::String (got, 1) + " ms: there is no room for more (the take's own audio ends, or the piece's other fade is in the way).");
+            app.project.changed();
+        }
+    }
+    describe();                                                             // (the box shows what the fade is now - also after something that was not a number)
+    waves->repaint();
+}
+
 void TrimComponent::describe()
 {
     const auto rf = refs();
     if (! rf.ok()) return;
     const bool hasA = rf.A != nullptr, hasB = rf.B != nullptr;
+    // 4.2.14: the two lengths (a box is left alone while a length is being typed into it)
+    {
+        const bool was = updatingControls; updatingControls = true;
+        auto show = [] (juce::Label& cap, juce::Label& box, const EditRegion* r, bool isOut)
+        {
+            cap.setVisible (r != nullptr); box.setVisible (r != nullptr);
+            if (r == nullptr || box.isBeingEdited()) return;
+            const double len = isOut ? r->outEnd - r->outStart : r->inEnd - r->inStart;
+            box.setText (juce::String (juce::jmax (0.0, len) * 1000.0, 1) + " ms", juce::dontSendNotification);
+        };
+        show (outLenCap, outLenBox, rf.A, true); show (inLenCap, inLenBox, rf.B, false);
+        updatingControls = was;
+    }
     const auto& R = hasB ? *rf.B : *rf.A;
     const double rate = R.sampleRate, J = hasB ? (double) rf.B->startSample : (double) rf.A->endSample();
     auto ms = [&] (juce::int64 t) { return juce::String (((double) t - (double) refSample) / rate * 1000.0, 1); };      // (counted from the reference line)
@@ -1023,7 +1087,12 @@ void TrimComponent::resized()
     auto r = getLocalBounds().reduced (8);
     auto head = r.removeFromTop (24);
     infoLabel.setBounds (head);
-    fadeLabel.setBounds (r.removeFromTop (20));
+    {
+        auto line = r.removeFromTop (22);                                     // (4.2.14: 2 px more, for the two boxes at its right)
+        inLenBox.setBounds (line.removeFromRight (84).reduced (0, 1)); inLenCap.setBounds (line.removeFromRight (104)); line.removeFromRight (10);
+        outLenBox.setBounds (line.removeFromRight (84).reduced (0, 1)); outLenCap.setBounds (line.removeFromRight (110)); line.removeFromRight (10);
+        fadeLabel.setBounds (line);
+    }
     auto controls = r.removeFromBottom (171);                                 // (3.16.0: 93 px less without the nudge rows - the waveforms have it)
     hScroll.setBounds (r.removeFromBottom (14));                              // 3.20.0: under the waveforms
     r.removeFromBottom (2);

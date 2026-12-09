@@ -791,6 +791,40 @@ struct EditDef
         r.outEnd   = juce::jmax (r.outEnd, r.outStart);
     }
 
+    /** 4.2.14 (asked for on 9 December 2026: in the trim editor "double click in a box to define how many ms I want the fade in or out to be"):
+        gives a fade the length 'seconds' - the fade-out of the piece before join k ('outFade') or the fade-in of the piece after it. k as in the
+        trim editor: 0 = the start of the edit, regions.size() = its end. At a join between two pieces the fade stays centred where it is and
+        grows or shrinks equally both sides; at the start of the edit the fade-in keeps its start, at the end the fade-out keeps its end. Where
+        that would take it past the take's own audio, or into the piece's other fade, it is moved along just enough; where there is no room for
+        the whole length it is as long as there is room for. Returns the length it has now (seconds); -1 when there is no such fade. */
+    double setFadeLength (int k, bool outFade, double seconds)
+    {
+        const int n = (int) regions.size(), i = outFade ? k - 1 : k;
+        if (k < 0 || k > n || ! juce::isPositiveAndBelow (i, n) || ! std::isfinite (seconds)) return -1.0;
+        clampFades (i);
+        auto& r = regions[(size_t) i];
+        const double rate = juce::jmax (1.0, r.sampleRate), len = (double) r.length() / rate;
+        const bool join = k >= 1 && k < n;
+        seconds = juce::jmax (0.0, seconds);
+        if (outFade)
+        {
+            const double lo = r.inEnd - len;                                                  // not before the fade-in has finished
+            const double hi = r.sourceLength > 0 ? (double) (r.sourceLength - r.srcOut) / rate : std::numeric_limits<double>::max();      // not past the take's audio
+            double e = juce::jmin (hi, join ? 0.5 * (r.outStart + r.outEnd + seconds) : r.outEnd), s = e - seconds;
+            if (s < lo) { s = lo; e = juce::jmin (hi, s + seconds); }
+            r.outStart = s; r.outEnd = e;
+        }
+        else
+        {
+            const double lo = -(double) r.srcIn / rate, hi = len + r.outStart;                // not before the take's audio; not into the fade-out
+            double s = juce::jmax (lo, join ? 0.5 * (r.inStart + r.inEnd - seconds) : r.inStart), e = s + seconds;
+            if (e > hi) { e = hi; s = juce::jmax (lo, e - seconds); }
+            r.inStart = s; r.inEnd = e;
+        }
+        clampFades (i);
+        return outFade ? r.outEnd - r.outStart : r.inEnd - r.inStart;
+    }
+
     void clampAll()
     {
         for (int i = 0; i < (int) regions.size(); ++i) clampFades (i);

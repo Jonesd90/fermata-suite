@@ -1096,10 +1096,14 @@ public:
         };
         knob.onClickWithoutDrag = [this] { openPanel(); };
         juce::Component::SafePointer<SendDial> safe (this);
-        knob.onDoubleClick = [safe] { if (safe != nullptr) safe->askValue(); };            // 3.43.0: double-click: just the box to type the level in (was: 0 dB)
-        knob.setDoubleClickReturnValue (true, 0.0, juce::ModifierKeys::ctrlModifier);      // Ctrl + click: 0 dB (as the faders and pans; a real double-click types)
+        // 4.2.14 (asked for on 9 December 2026: "double clicking on the ... knob itself should make the level toggle between 0dB and -infdB. At the
+        // moment it opens the type in box - that should only appear if clicking the level send display box (the black area where the number is
+        // written"): a double-click on the dial switches the send off, or - when it is off - on at 0 dB. (3.43.0 had it open the box.)
+        knob.onDoubleClick = [safe] { if (safe != nullptr) safe->toggleOffOrUnity(); };
+        knob.setDoubleClickReturnValue (true, 0.0, juce::ModifierKeys::ctrlModifier);      // Ctrl + click: 0 dB (as the faders and pans)
         addAndMakeVisible (knob);
-        valueClick = std::make_unique<valueentry::ReadoutClick> (value, true, [safe] { if (safe != nullptr) safe->askValue(); });   // double-click the number under the dial: the same box
+        valueClick = std::make_unique<valueentry::ReadoutClick> (value, false, [safe] { if (safe != nullptr) safe->askValue(); });   // a click on the number under the dial: the box to type the level in
+        value.setTooltip ("Click to type the send's level in dB (or \"off\").");
         refreshFromModel();
     }
     void refreshFromModel()
@@ -1128,7 +1132,7 @@ public:
             label.setText (destName + (s != nullptr && ! s->followMute.get() ? " *" : ""), juce::dontSendNotification);
             label.setColour (juce::Label::textColourId, s != nullptr && s->active() ? mixTheme().text : mixTheme().dim);
         }
-        knob.setTooltip ("Send to " + destName + ". Drag up / down to change, double-click (here or on the number under it) to type a level, Ctrl + click for 0 dB, click once for pre / post fader, MUTE, inserts and a fader. "
+        knob.setTooltip ("Send to " + destName + ". Drag up / down to change; double-click: off, or - when it is off - on at 0 dB; click the number under it to type a level; Ctrl + click for 0 dB; click once for pre / post fader, MUTE, inserts and a fader. "
                          + (pre ? "(Taken before the fader: the yellow square.)" : "(Taken after the fader.)")
                          + (own ? " MUTED (its own MUTE, in the panel)." : byChannel ? " Silenced by the channel's MUTE (red outline)." : "")
                          + (s != nullptr && ! s->followMute.get() ? " * = does not follow mute: it carries on when the channel is muted." : "")
@@ -1159,6 +1163,11 @@ private:
         void timerCallback() override { stopTimer(); if (onClickWithoutDrag) onClickWithoutDrag(); }
         bool secondClick = false;
     };
+    /** 4.2.14: a double-click on the dial - a send that is on (at any level) goes off; one that is off comes on at 0 dB. */
+    void toggleOffOrUnity()
+    {
+        knob.setValue (knob.getValue() <= kSendOffDb + 0.05 ? 0.0 : (double) kSendOffDb, juce::sendNotificationSync);
+    }
     void askValue()
     {
         const double v = knob.getValue();
@@ -1253,6 +1262,14 @@ public:
     std::function<void (int)> onMoveCommand;
     std::function<bool()> isMoved;
     static juce::String moveHint() { return ". Drag the coloured bar or the name sideways to move this strip (right-click the name: next to the strips that feed it, or back)"; }
+    /** 4.2.14: every strip can be PINNED - kept in an area of its own at the left or the right of the window while the others scroll. Dragged
+        there (onMoveDrag is set for every strip now; 'canMoveAmongStrips' says whether it can also change places: a bus or a VCA), or from
+        the name plate's menu: kPinLeft / kPinRight / kUnpin go to onMoveCommand; pinnedWhere says where it is (0 not, 1 left, 2 right). */
+    static constexpr int kPinLeft = 9003, kPinRight = 9004, kUnpin = 9005;
+    static bool isMoveCommand (int r) { return r >= kMoveNext && r <= kUnpin; }
+    bool canMoveAmongStrips = false;
+    std::function<int()> pinnedWhere;
+    static juce::String pinHint() { return ". Drag the coloured bar sideways to the left or right edge of the mixer to pin this strip there (or right-click the name)"; }
     /** 3.26.0: the mixer's layout (rows, fader height, the part of the top section in sight); resized() follows it. */
     void setLayout (const StripLayout& L) { layout = L; }
     /** 3.26.0: the section above the fader line scrolled (the same on every strip): only moved, nothing laid out again. */
@@ -1455,7 +1472,7 @@ protected:
         if (appPtr == nullptr) return;
         const double sr = appPtr->engine.getSampleRate() > 0 ? appPtr->engine.getSampleRate() : 48000.0;
         setTooltip ("Click the coloured bar to change this channel's colour (it is used in the take and edit windows too)"
-                    + juce::String (plateRenamable() ? ". Double-click the name at the bottom to rename it" : "") + (onMoveDrag ? moveHint() : juce::String()) + "\n\n"
+                    + juce::String (plateRenamable() ? ". Double-click the name at the bottom to rename it" : "") + (canMoveAmongStrips ? moveHint() : juce::String()) + (onMoveDrag ? pinHint() : juce::String()) + "\n\n"
                     "Plug-in delay of this channel: " + juce::String (own) + " samples (" + juce::String (own * 1000.0 / sr, 2) + " ms). Fermata holds the shorter paths back by the same "
                     "amount (delay compensation), so everything stays in time. Longest path in this mixer: " + juce::String (appPtr->engine.mixerLatency (&m)) + " samples.");
     }
@@ -1550,9 +1567,24 @@ protected:
     void addMoveItems (juce::PopupMenu& m, bool vca) const
     {
         if (! onMoveCommand) return;
+        if (canMoveAmongStrips)
+        {
+            m.addSeparator();
+            m.addItem (kMoveNext, vca ? "Move next to the strips it controls" : "Move next to the strips that feed it");
+            m.addItem (kMoveBack, "Move back to its usual place", isMoved != nullptr && isMoved());
+        }
+        addPinItems (m);
+    }
+    /** 4.2.14: pinning, in a name plate's menu. 'several' > 1: the selected audio strips go together. */
+    void addPinItems (juce::PopupMenu& m, int several = 1) const
+    {
+        if (! onMoveCommand) return;
+        const int at = pinnedWhere != nullptr ? pinnedWhere() : 0;
+        const juce::String what = several > 1 ? "the " + juce::String (several) + " selected strips" : juce::String ("this strip");
         m.addSeparator();
-        m.addItem (kMoveNext, vca ? "Move next to the strips it controls" : "Move next to the strips that feed it");
-        m.addItem (kMoveBack, "Move back to its usual place", isMoved != nullptr && isMoved());
+        m.addItem (kPinLeft, "Pin " + what + " at the left of the mixer", true, several <= 1 && at == 1);
+        m.addItem (kPinRight, "Pin " + what + " at the right of the mixer", true, several <= 1 && at == 2);
+        m.addItem (kUnpin, several > 1 ? "Unpin them (back among the strips)" : "Unpin (back among the strips)", several > 1 || at != 0);
     }
 };
 
@@ -2141,12 +2173,14 @@ private:
         m.addSeparator();
         m.addItem (3, "Select every audio strip");
         m.addItem (4, "Select none", ! gang->selected.empty());
+        addPinItems (m, n);                                                 // 4.2.14
         juce::Component::SafePointer<ChannelStrip> safe (this);
         const auto where = plateRect().translated (getScreenX(), getScreenY());
         m.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (where), [safe, where] (int r)
         {
             if (safe == nullptr || r == 0) return;
             auto& self = *safe;
+            if (StripBase::isMoveCommand (r)) { if (auto cmd = self.onMoveCommand) cmd (r); return; }      // 4.2.14: pin / unpin (the window is rebuilt: 'self' is gone after this)
             if (r == 1)
             {
                 std::vector<juce::Uuid> also;                               // 3.58.0: a selected strip's menu colours every selected strip
@@ -2427,7 +2461,7 @@ protected:
         auto cmd = onMoveCommand;
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition(), [a, id, list, cmd] (int r)
         {
-            if ((r == StripBase::kMoveNext || r == StripBase::kMoveBack) && cmd) { cmd (r); return; }
+            if (StripBase::isMoveCommand (r)) { if (cmd) cmd (r); return; }
             if (r < 1 || (size_t) r > list.size()) return;
             changeBusFormat (*a, id, list[(size_t) r - 1]);
         });
@@ -2626,7 +2660,7 @@ protected:
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition(), [a, id, where, cmd] (int r)
         {
             if (r == 1) showColourPickerAt (*a, id, where);
-            else if ((r == StripBase::kMoveNext || r == StripBase::kMoveBack) && cmd) cmd (r);
+            else if (StripBase::isMoveCommand (r) && cmd) cmd (r);
         });
         return true;
     }
@@ -2930,8 +2964,20 @@ class MixerStripsHolder : public juce::Component
 public:
     static constexpr int kEdge = 6;                       // the dark border above and below the strips: as wide as the one on the left
     MixerStripsHolder() { addChildComponent (faderLine); }
-    void paint (juce::Graphics& g) override { g.fillAll (mixTheme().bg); }
-    void clear() { strips.clear(); widths.clear(); dropGap = -1; movingId = juce::Uuid::null(); }      // (the widths too: they used to be kept, so a rebuilt strip took the OLD strip's width; a strip leaves its parent as it goes, the fader line stays)
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (mixTheme().bg);
+        // 4.2.14 (asked for on 9 December 2026: "a more defined edge between each strip ... Perhaps a dark black line between each strip (not too
+        // thick though)"): a black line down the middle of the gap between two strips, the whole height of the strips
+        g.setColour (juce::Colours::black);
+        for (int i = 1; i < strips.size(); ++i)
+            g.fillRect (strips[i]->getX() - (kGap + 1) / 2, strips[i]->getY(), 1, strips[i]->getHeight());
+    }
+    static constexpr int kGap = 5;                        // between two strips (4.2.14: 5, the black line in its middle; it was 3)
+    void clear() { strips.clear(); widths.clear(); dropGap = -1; movingId = juce::Uuid::null(); }
+    /** 4.2.14: the drag left this holder (the strip is over another area now): its gap line and veil go. */
+    void cancelDrag() { if (dropGap >= 0 || ! movingId.isNull()) { dropGap = -1; movingId = juce::Uuid::null(); repaint(); } }
+    bool has (const StripBase& s) const { return strips.contains (const_cast<StripBase*> (&s)); }      // (the widths too: they used to be kept, so a rebuilt strip took the OLD strip's width; a strip leaves its parent as it goes, the fader line stays)
     /** 3.58.0: a bus or VCA strip dragged sideways (StripBase::onMoveDrag): the gap it would go into shows as a bright line, and the view scrolls at
         its edges; let go, and onDrop is told the strip and the strip it now comes after (null: first). */
     std::function<void (const juce::Uuid& strip, const juce::Uuid& after)> onDrop;
@@ -2963,9 +3009,9 @@ public:
         if (dropGap < 0 || n == 0) return;
         for (int i = 0; i < n; ++i)                         // the strip being moved: a veil over it
             if (strips[i]->getNodeId() == movingId) { g.setColour (theme::accent.withAlpha (0.16f)); g.fillRoundedRectangle (strips[i]->getBounds().toFloat(), 6.0f); }
-        const int x = dropGap <= 0 ? strips[0]->getX() - 3
-                    : dropGap >= n ? strips[n - 1]->getRight()
-                                   : strips[dropGap - 1]->getRight();
+        const int x = dropGap <= 0 ? strips[0]->getX() - 4
+                    : dropGap >= n ? strips[n - 1]->getRight() + 1
+                                   : strips[dropGap - 1]->getRight() + 1;
         g.setColour (theme::accent);
         g.fillRoundedRectangle (juce::Rectangle<float> ((float) x, (float) strips[0]->getY() - 2.0f, 3.0f, (float) strips[0]->getHeight() + 4.0f), 1.5f);
     }
@@ -2979,10 +3025,10 @@ public:
             strips[i]->setLayout (L);
             strips[i]->setBounds (x, kEdge, widths[i], height);
             strips[i]->resized();                             // (also when its size stayed: the layout may have changed)
-            x += widths[i] + 3;
-            if (strips[i]->hasFader()) faderRight = x - 3;
+            x += widths[i] + kGap;
+            if (strips[i]->hasFader()) faderRight = x - kGap;
         }
-        naturalW = x + 3; naturalH = height + 2 * kEdge;
+        naturalW = strips.isEmpty() ? 0 : x + 1; naturalH = height + 2 * kEdge;      // (4.2.14: an area with no strips has no width)
         setSize (juce::jmax (naturalW, minW), juce::jmax (naturalH, minH));
         faderLine.setBounds (6, kEdge + kTopMargin + L.topShown, juce::jmax (0, faderRight - 6), kDividerH);
         faderLine.setVisible (faderRight > 6);
@@ -2992,7 +3038,9 @@ public:
     FaderLine faderLine;
     /** Keeps the dark ground behind the strips filling the whole window. */
     void setMinimumSize (int w, int h) { minW = w; minH = h; setSize (juce::jmax (naturalW, minW), juce::jmax (naturalH, minH)); }
-    int getNaturalWidth() const noexcept  { return naturalW; }
+    /** The width the strips need. (4.2.14: worked out from the strips, so it is right before they are first laid out - the pinned areas are
+        sized from it - and 0 for an area with none.) */
+    int getNaturalWidth() const noexcept  { if (strips.isEmpty()) return 0; int x = 6; for (int w : widths) x += w + kGap; return x + 1; }
     int getNumStrips() const noexcept { return strips.size(); }
     void refreshFromModel() { for (auto* s : strips) s->refreshFromModel(); }
     void tick() { gang.tick(); for (auto* s : strips) s->tick(); }
@@ -3024,8 +3072,36 @@ private:
     int dropGap = -1; juce::Uuid movingId = juce::Uuid::null();       // 3.58.0: a strip being dragged sideways
 };
 
+/** 4.2.14: the bar between a pinned area and the middle of the mixer: dragged sideways it makes the area narrower or wider. */
+class PinSplitter : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    static constexpr int kWidth = 7;
+    PinSplitter()
+    {
+        setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
+        setRepaintsOnMouseActivity (true);
+        setTooltip ("The edge of the pinned strips. Drag it sideways to make their area narrower (it gets a scroll bar of its own) or wider (never wider than its strips). Double-click: as wide as its strips.");
+    }
+    std::function<void (int phase, int dx)> onDrag;         // phase 0 = pressed, 1 = dragged by dx, 2 = let go, 3 = double-click
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (juce::Colours::black);
+        g.setColour (isMouseOverOrDragging() ? theme::accent : mixTheme().dim.withAlpha (0.55f));
+        g.fillRect (getLocalBounds().withSizeKeepingCentre (isMouseOverOrDragging() ? 3 : 1, getHeight()));
+    }
+    void mouseDown (const juce::MouseEvent&) override { if (onDrag) onDrag (0, 0); }
+    void mouseDrag (const juce::MouseEvent& e) override { if (onDrag) onDrag (1, e.getDistanceFromDragStartX()); }
+    void mouseUp (const juce::MouseEvent&) override { if (onDrag) onDrag (2, 0); }
+    void mouseDoubleClick (const juce::MouseEvent&) override { if (onDrag) onDrag (3, 0); }
+};
+constexpr int kAreaMin = 60;         // the least width of a pinned area
+constexpr int kMiddleMin = 140;      // what the pinned areas leave the middle when the window is narrow
+constexpr int kPinBand = 26;         // where there is no pinned area yet: the band at that edge a dragged strip is dropped on to start one
+
 // ============================================================================ window
-MixerComponent::MixerComponent (AppContext& a, const juce::Uuid& id) : app (a), mixerId (id), holder (new MixerStripsHolder())
+MixerComponent::MixerComponent (AppContext& a, const juce::Uuid& id)
+    : app (a), mixerId (id), holder (new MixerStripsHolder()), leftHolder (new MixerStripsHolder()), rightHolder (new MixerStripsHolder())
 {
     setMixDark (theme::isDark());                           // the mixers follow the program-wide dark / light look
     shownDark = mixTheme().dark; shownGen = theme::generation();
@@ -3063,22 +3139,27 @@ MixerComponent::MixerComponent (AppContext& a, const juce::Uuid& id) : app (a), 
     topBar.setAutoHide (false);
     topBar.addListener (this);
     addChildComponent (topBar);
-    viewport.onWheel = [this] (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) { return wheelOverTop (e, w); };
-    holder->faderLine.onStart = [this] { dragFader = lastFaderH; lineDragging = true; };
-    holder->faderLine.onDrag = [this] (int dy)                      // up = taller faders: the section above the line is covered, and scrolls
+    viewport.onWheel  = [this] (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) { return wheelOverTop (*holder, e, w); };
+    leftView.onWheel  = [this] (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) { return wheelOverTop (*leftHolder, e, w); };
+    rightView.onWheel = [this] (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) { return wheelOverTop (*rightHolder, e, w); };
+    for (auto* hh : { holder.get(), leftHolder.get(), rightHolder.get() })       // (4.2.14: the fader line runs through all three areas)
     {
-        mixerFaderPref() = juce::jmax (kFaderMin, dragFader - dy);
-        shownFaderGen = ++faderPrefGen();
-        layoutView();
-    };
-    holder->faderLine.onEnd = [this]
-    {
-        lineDragging = false;
-        layoutView();                                               // (the empty insert slots a tall window shows, held while dragging)
-        saveFaderPref();
-    };
-    holder->faderLine.onReset = [this] { mixerFaderPref() = 0; shownFaderGen = ++faderPrefGen(); layoutView(); saveFaderPref(); };
-    holder->onDrop = [this] (const juce::Uuid& strip, const juce::Uuid& after) { moveStrip (strip, after); };      // 3.58.0
+        hh->faderLine.onStart = [this] { dragFader = lastFaderH; lineDragging = true; };
+        hh->faderLine.onDrag = [this] (int dy)                      // up = taller faders: the section above the line is covered, and scrolls
+        {
+            mixerFaderPref() = juce::jmax (kFaderMin, dragFader - dy);
+            shownFaderGen = ++faderPrefGen();
+            layoutView();
+        };
+        hh->faderLine.onEnd = [this]
+        {
+            lineDragging = false;
+            layoutView();                                           // (the empty insert slots a tall window shows, held while dragging)
+            saveFaderPref();
+        };
+        hh->faderLine.onReset = [this] { mixerFaderPref() = 0; shownFaderGen = ++faderPrefGen(); layoutView(); saveFaderPref(); };
+        hh->onDrop = [this] (const juce::Uuid& strip, const juce::Uuid& after) { moveStrip (strip, after); };      // 3.58.0
+    }
 
     themeButton.setTooltip ("Switch the whole program between the light look and the dark look (the same colours, a shade darker)");
     themeButton.onClick = [] { if (themeSwitchHook()) themeSwitchHook() (! theme::isDark()); };
@@ -3151,6 +3232,20 @@ MixerComponent::MixerComponent (AppContext& a, const juce::Uuid& id) : app (a), 
     viewport.setScrollBarsShown (true, true);
     viewport.setScrollBarThickness (12);
     addAndMakeVisible (viewport);
+    // 4.2.14: the two pinned areas (shown while strips are pinned there) and the bars between them and the middle
+    for (int side = 1; side <= 2; ++side)
+    {
+        auto& v = side == 1 ? leftView : rightView;
+        v.setLookAndFeel (&mixLook);
+        v.setViewedComponent ((side == 1 ? leftHolder : rightHolder).get(), false);
+        v.setScrollBarsShown (false, false);
+        v.setScrollBarThickness (12);
+        addChildComponent (v);
+        auto split = std::make_unique<PinSplitter>();
+        split->onDrag = [this, side] (int phase, int dx) { splitDrag (side, phase, dx); };
+        addChildComponent (*split);
+        (side == 1 ? leftSplit : rightSplit) = std::move (split);
+    }
     rebuild();
     updateAuditionButton();
     app.project.structure.addChangeListener (this);
@@ -3163,7 +3258,7 @@ MixerComponent::~MixerComponent()
 {
     app.project.removeChangeListener (this);
     app.project.structure.removeChangeListener (this);
-    viewport.setLookAndFeel (nullptr);
+    viewport.setLookAndFeel (nullptr); leftView.setLookAndFeel (nullptr); rightView.setLookAndFeel (nullptr);
     topBar.removeListener (this);
     topBar.setLookAndFeel (nullptr);
 }
@@ -3335,7 +3430,66 @@ StripLayout makeLayout (int inputRows, int panRows, int sendRows, int slots, boo
 }
 } // namespace
 
-int MixerComponent::naturalContentW() const { return juce::jmax (topBarMinWidth(), holder->getNaturalWidth()); }
+int MixerComponent::naturalContentW() const
+{
+    int w = holder->getNaturalWidth();
+    for (int side = 1; side <= 2; ++side) if (const int a = areaWanted (side); a > 0) w += a + PinSplitter::kWidth;      // (4.2.14: the pinned areas beside it)
+    return juce::jmax (topBarMinWidth(), w);
+}
+int MixerComponent::areaNatural (int side) const { return (side == 1 ? leftHolder : rightHolder)->getNaturalWidth(); }
+int MixerComponent::areaWanted (int side) const
+{
+    const int nat = areaNatural (side);
+    if (nat <= 0) return 0;
+    auto* m = mixer();
+    const int w = m != nullptr ? (side == 1 ? m->pinLeftWidth : m->pinRightWidth) : 0;
+    return w > 0 ? juce::jlimit (juce::jmin (kAreaMin, nat), nat, w) : nat;
+}
+bool MixerComponent::anyAreaScrolls() const
+{
+    return holder->getNaturalWidth() > viewport.getWidth()
+        || (leftView.isVisible() && leftHolder->getNaturalWidth() > leftView.getWidth())
+        || (rightView.isVisible() && rightHolder->getNaturalWidth() > rightView.getWidth());
+}
+/** 4.2.14: the three areas across 'area': the pinned ones at the width they want, the middle with the rest. In a window too narrow for that the
+    pinned areas give way (in proportion), so the middle keeps kMiddleMin (or all it needs, if that is less). */
+void MixerComponent::placeAreas (juce::Rectangle<int> area)
+{
+    int lw = areaWanted (1), rw = areaWanted (2);
+    const int bars = (lw > 0 ? PinSplitter::kWidth : 0) + (rw > 0 ? PinSplitter::kWidth : 0);
+    const int room = juce::jmax (0, area.getWidth() - bars - juce::jmin (kMiddleMin, holder->getNaturalWidth()));
+    if (lw + rw > room)
+    {
+        const int l2 = lw > 0 ? lw * room / (lw + rw) : 0, r2 = rw > 0 ? room - l2 : 0;
+        lw = lw > 0 ? juce::jmax (juce::jmin (kAreaMin, lw), l2) : 0;
+        rw = rw > 0 ? juce::jmax (juce::jmin (kAreaMin, rw), r2) : 0;
+    }
+    leftView.setVisible (lw > 0); leftSplit->setVisible (lw > 0); rightView.setVisible (rw > 0); rightSplit->setVisible (rw > 0);
+    if (lw > 0) { leftView.setBounds (area.removeFromLeft (lw)); leftSplit->setBounds (area.removeFromLeft (PinSplitter::kWidth)); }
+    if (rw > 0) { rightView.setBounds (area.removeFromRight (rw)); rightSplit->setBounds (area.removeFromRight (PinSplitter::kWidth)); }
+    viewport.setBounds (area);
+}
+/** The bar of a pinned area dragged: the area's width (MixerState::pinLeftWidth / pinRightWidth; as wide as its strips = 0, "follow them"). */
+void MixerComponent::splitDrag (int side, int phase, int dx)
+{
+    auto* m = mixer();
+    if (m == nullptr) return;
+    auto& w = side == 1 ? m->pinLeftWidth : m->pinRightWidth;
+    const int nat = areaNatural (side);
+    if (phase == 0) { splitStartW = (side == 1 ? leftView : rightView).getWidth(); return; }
+    if (phase == 1)
+    {
+        const int want = juce::jlimit (juce::jmin (kAreaMin, nat), nat, splitStartW + (side == 1 ? dx : -dx));
+        w = want >= nat ? 0 : want;
+        layoutView();
+        return;
+    }
+    if (phase == 3) w = 0;
+    layoutView();
+    app.project.markDirty();
+    updateWindowLimits();
+}
+
 /** The height the strips like to have: everything in sight, the fader at its full size. (3.26.0: the fader line's own setting does not make windows grow:
     dragging it only shares out the room the window has.) */
 int MixerComponent::naturalContentH() const
@@ -3357,7 +3511,7 @@ void MixerComponent::applyHeight()
 {
     // the room under the strips: less the horizontal scroll bar when the strips are wider than the window (the bar sits over the bottom of the view, so the
     // strips used to run on under it, hiding their rounded bottom corners and name plates)
-    const bool needH = holder->getNaturalWidth() > viewport.getWidth();
+    const bool needH = anyAreaScrolls();                                    // (4.2.14: any of the three areas - their strips stay in line)
     const int availH = viewport.getHeight() - (needH ? viewport.getScrollBarThickness() : 0) - 2 * MixerStripsHolder::kEdge;
     auto L = makeLayout (lyInputRows, lyPanRows, lySendRows, slotCount, lyPostRow);
     int h = juce::jmax (L.fixedH() + L.topContentH() + kFaderH, kMetersMinH);
@@ -3376,7 +3530,7 @@ void MixerComponent::applyHeight()
     fitStrip (L, h, mixerFaderPref());
     topScroll = L.topScroll;
     lastTopShown = L.topShown; lastTopContent = L.topContentH(); lastFaderH = L.faderH;
-    holder->layout (h, L);
+    holder->layout (h, L); leftHolder->layout (h, L); rightHolder->layout (h, L);
 }
 
 /** 3.26.0: the view and the strips at the window's size. When the section above the fader line is not all in sight, its scroll bar takes a strip at the right
@@ -3384,14 +3538,16 @@ void MixerComponent::applyHeight()
 void MixerComponent::layoutView()
 {
     auto r = getLocalBounds().withTrimmedTop (30);
-    viewport.setBounds (r);
+    stripsArea = r;
+    placeAreas (r);
     if (holder->getNumStrips() > 0)
     {
         applyHeight();
-        if (lastTopShown < lastTopContent) { viewport.setBounds (r.withTrimmedRight (kTopBarW)); applyHeight(); }
+        if (lastTopShown < lastTopContent) { placeAreas (r.withTrimmedRight (kTopBarW)); applyHeight(); }
     }
     const bool bar = holder->getNumStrips() > 0 && lastTopShown < lastTopContent;
     topBar.setVisible (bar);
+    topBarX = r.getRight() - kTopBarW;                                         // (4.2.14: at the right of the window, past a pinned area there)
     if (bar)
     {
         topBar.setRangeLimits (0.0, (double) lastTopContent, juce::dontSendNotification);
@@ -3406,27 +3562,29 @@ void MixerComponent::layoutView()
 void MixerComponent::placeTopBar()
 {
     lastViewY = viewport.getViewPositionY();
+    for (auto* v : { &leftView, &rightView })                                  // 4.2.14: in a very short window the pinned areas go up and down with the middle
+        if (v->isVisible() && v->getViewPositionY() != lastViewY) v->setViewPosition (v->getViewPositionX(), lastViewY);
     if (! topBar.isVisible()) return;
     const int y0 = viewport.getY() + MixerStripsHolder::kEdge + kTopMargin - lastViewY;
-    const auto column = juce::Rectangle<int> (viewport.getRight(), viewport.getY(), kTopBarW, viewport.getHeight());
-    topBar.setBounds (juce::Rectangle<int> (viewport.getRight(), y0, kTopBarW, lastTopShown).getIntersection (column));
+    const auto column = juce::Rectangle<int> (topBarX, viewport.getY(), kTopBarW, viewport.getHeight());
+    topBar.setBounds (juce::Rectangle<int> (topBarX, y0, kTopBarW, lastTopShown).getIntersection (column));
 }
 
 void MixerComponent::scrollBarMoved (juce::ScrollBar* bar, double newRangeStart)
 {
     if (bar != &topBar) return;
     topScroll = juce::jlimit (0, juce::jmax (0, lastTopContent - lastTopShown), juce::roundToInt (newRangeStart));
-    holder->setTopScroll (topScroll);
+    holder->setTopScroll (topScroll); leftHolder->setTopScroll (topScroll); rightHolder->setTopScroll (topScroll);
 }
 
 /** 3.26.0: the mouse wheel over the section above the fader line (when it scrolls) moves it up and down; Shift + wheel, and the wheel anywhere else, still move the
     strips left and right. */
-bool MixerComponent::wheelOverTop (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
+bool MixerComponent::wheelOverTop (MixerStripsHolder& under, const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
     if (! topBar.isVisible() || e.mods.isShiftDown() || std::abs (w.deltaY) <= std::abs (w.deltaX)) return false;
-    const auto pos = e.getEventRelativeTo (holder.get()).getPosition();
+    const auto pos = e.getEventRelativeTo (&under).getPosition();
     const int top = MixerStripsHolder::kEdge + kTopMargin;
-    if (pos.y < top || pos.y >= top + lastTopShown || pos.x >= holder->faderLine.getRight()) return false;
+    if (pos.y < top || pos.y >= top + lastTopShown || pos.x >= under.faderLine.getRight()) return false;
     int step = juce::roundToInt (w.deltaY * 300.0f);
     if (step == 0) step = w.deltaY > 0.0f ? 1 : -1;
     topBar.setCurrentRangeStart (topBar.getCurrentRangeStart() - step, juce::sendNotificationSync);
@@ -3534,7 +3692,9 @@ bool MixerComponent::isStripSelected (const juce::Uuid& trackId) const { return 
 
 void MixerComponent::rebuild()
 {
+    leftHolder->clear(); rightHolder->clear();                     // (4.2.14)
     holder->clear();
+    dragFrom = pinHover = -1;
     auto* m = mixer();
     if (m == nullptr) return;
     if (! nameEditor.hasKeyboardFocus (true)) nameEditor.setText (m->name, juce::dontSendNotification);
@@ -3545,7 +3705,6 @@ void MixerComponent::rebuild()
     juce::Array<ChannelStrip*> chans; juce::Array<BusStrip*> busStrips;
     juce::Array<VcaStrip*> vcaStrips;
     juce::Component::SafePointer<MixerComponent> safe (this);
-    auto* h = holder.get();
     const auto mid = m->id;
     // 3.58.0: in the order the window shows them - the audio tracks in the project's order, then the Int Buses, the Ext Buses and the VCAs, each in its
     // usual place unless it has been moved among the strips (MixerState::stripPlaces, StripOrder.h)
@@ -3553,13 +3712,15 @@ void MixerComponent::rebuild()
     {
         if (! it.shown) continue;                                 // a track taken out of this mixer (+ Strip shows it again); a VCA not in it
         StripBase* made = nullptr;
+        const int pin = m->pinOf (it.id);                         // 4.2.14: the area it is in - pinned left, pinned right, or the middle
+        auto* area = pin == 1 ? leftHolder.get() : pin == 2 ? rightHolder.get() : holder.get();
         if (it.kind == NodeKind::Track)
         {
             auto* t = app.project.findTrack (it.id);
             if (t == nullptr) continue;
-            auto* cs = new ChannelStrip (app, *m, *t, slotCount, &holder->gang);
+            auto* cs = new ChannelStrip (app, *m, *t, slotCount, &holder->gang);       // (one gang for all three areas)
             chans.add (cs); maxDials = juce::jmax (maxDials, cs->dialCount());
-            holder->add (cs); made = cs;
+            area->add (cs); made = cs;
         }
         else if (it.kind == NodeKind::IntBus || it.kind == NodeKind::ExtBus)
         {
@@ -3567,7 +3728,7 @@ void MixerComponent::rebuild()
             if (b == nullptr) continue;
             auto* bs = new BusStrip (app, *m, *b, slotCount);
             busStrips.add (bs); maxDials = juce::jmax (maxDials, bs->dialCount());
-            holder->add (bs, stripWidth() + FaderBlock::extraWidthFor (b->format));     // (3.39.0: a surround bus is wider: a meter per channel)
+            area->add (bs, stripWidth() + FaderBlock::extraWidthFor (b->format));     // (3.39.0: a surround bus is wider: a meter per channel)
             made = bs;
         }
         else if (it.kind == NodeKind::Vca)
@@ -3575,13 +3736,17 @@ void MixerComponent::rebuild()
             auto* v = app.project.findVca (it.id);
             if (v == nullptr) continue;
             auto* vs = new VcaStrip (app, *m, *v);
-            vcaStrips.add (vs); holder->add (vs); made = vs;
+            vcaStrips.add (vs); area->add (vs); made = vs;
         }
-        if (made == nullptr || ! it.movable) continue;
-        made->setTooltip (made->getTooltip() + StripBase::moveHint());
+        if (made == nullptr) continue;
         const auto id = it.id;                                    // (by id: the strips are rebuilt after a move)
-        made->onMoveDrag = [h] (StripBase& s, const juce::MouseEvent& e, int phase) { h->moveDrag (s, e, phase); };
+        // 4.2.14: every strip can be dragged - to be pinned; a bus or a VCA also to change places (3.58.0) - and has the pin commands in its menu
+        made->canMoveAmongStrips = it.movable;
+        made->setTooltip (made->getTooltip() + (it.movable ? StripBase::moveHint() : juce::String()) + StripBase::pinHint());
+        made->onMoveDrag = [safe] (StripBase& s, const juce::MouseEvent& e, int phase) { if (safe != nullptr) safe->stripDrag (s, e, phase); };
         made->onMoveCommand = [safe, id] (int what) { if (safe != nullptr) safe->moveCommand (id, what); };
+        made->pinnedWhere = [safe, id, mid] { auto* mx = safe != nullptr ? safe->app.findMixer (mid) : nullptr; return mx != nullptr ? mx->pinOf (id) : 0; };
+        if (! it.movable) continue;
         made->isMoved = [safe, id, mid]
         {
             auto* mx = safe != nullptr ? safe->app.findMixer (mid) : nullptr;
@@ -3599,14 +3764,14 @@ void MixerComponent::rebuild()
         lyPostRow = app.project.postFaderSlots;                   // 3.40.0: the post-fader slot's row under every fader (Project menu > Post-fader slots)
         juce::ignoreUnused (busStrips, vcaStrips);
     }
-    holder->add (new MeterSettingsStrip (app, mixerId, [this] { holder->resetPeaks(); }), 112);
+    holder->add (new MeterSettingsStrip (app, mixerId, [this] { holder->resetPeaks(); leftHolder->resetPeaks(); rightHolder->resetPeaks(); }), 112);
     {   // no fader, pan or send dial in a mixer turns with the mouse wheel: it passes the wheel on to the view, which moves the strips left / right
         std::function<void (juce::Component&)> noWheel = [&noWheel] (juce::Component& c)
         {
             if (auto* s = dynamic_cast<juce::Slider*> (&c)) s->setScrollWheelEnabled (false);
             for (auto* ch : c.getChildren()) noWheel (*ch);
         };
-        noWheel (*holder);
+        noWheel (*holder); noWheel (*leftHolder); noWheel (*rightHolder);
     }
     layoutView();
     updateWindowLimits();
@@ -3622,10 +3787,95 @@ void MixerComponent::moveStrip (const juce::Uuid& strip, const juce::Uuid& after
     juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->rebuild(); });     // (not from inside the strip's own mouse-up: it is one of those rebuilt)
 }
 
+/** 4.2.14: strips pinned at the left (1) or the right (2) of the window, or let go (0); the window is made again. */
+void MixerComponent::pinStrips (const std::vector<juce::Uuid>& ids, int where)
+{
+    auto* m = mixer();
+    if (m == nullptr) return;
+    bool any = false;
+    for (auto& id : ids) any = m->setPin (id, where) || any;
+    if (! any) return;
+    app.project.markDirty();
+    juce::Component::SafePointer<MixerComponent> safe (this);
+    juce::MessageManager::callAsync ([safe] { if (safe != nullptr) { safe->rebuild(); safe->resized(); } });      // (not from inside the strip's own mouse-up or menu: it is one of those rebuilt)
+}
+
+/** Where a strip being dragged is dropped to go to an area: the area itself, or - for a pinned area that is not there yet - a band at that edge. */
+juce::Rectangle<int> MixerComponent::zoneRect (int zone) const
+{
+    auto r = stripsArea;
+    if (topBar.isVisible()) r.removeFromRight (kTopBarW);
+    const auto left = leftView.isVisible() ? leftView.getBounds().getUnion (leftSplit->getBounds()) : r.withWidth (kPinBand);
+    const auto right = rightView.isVisible() ? rightView.getBounds().getUnion (rightSplit->getBounds()) : r.withTrimmedLeft (juce::jmax (0, r.getWidth() - kPinBand));
+    if (zone == 1) return left;
+    if (zone == 2) return right;
+    return r.withLeft (left.getRight()).withRight (juce::jmax (left.getRight(), right.getX()));
+}
+
+/** Every strip's sideways drag (its coloured bar; a bus's or a VCA's name too). Over another area than its own: that area lights up, and letting go
+    pins the strip there (or, over the middle, lets it go). Within its own area a bus or a VCA changes places, as since 3.58.0. */
+void MixerComponent::stripDrag (StripBase& s, const juce::MouseEvent& e, int phase)
+{
+    auto* m = mixer();
+    if (m == nullptr) return;
+    const auto id = s.getNodeId();
+    const int at = m->pinOf (id);
+    auto* own = at == 1 ? leftHolder.get() : at == 2 ? rightHolder.get() : holder.get();
+    const auto p = e.getEventRelativeTo (this).getPosition();
+    const int over = p.x < zoneRect (1).getRight() ? 1 : p.x >= zoneRect (2).getX() ? 2 : 0;
+    if (phase == 1)
+    {
+        if (over == at) { if (s.canMoveAmongStrips) own->moveDrag (s, e, 1); }
+        else own->cancelDrag();
+        const int hover = over == at ? -1 : over;
+        if (dragFrom != at || pinHover != hover) { dragFrom = at; pinHover = hover; repaint(); }
+        return;
+    }
+    dragFrom = pinHover = -1; repaint();
+    if (over == at) { if (s.canMoveAmongStrips) own->moveDrag (s, e, 2); else own->cancelDrag(); return; }
+    own->cancelDrag();
+    std::vector<juce::Uuid> ids { id };
+    if (holder->gang.isSelected (id) && holder->gang.selected.size() > 1) ids = holder->gang.selected;      // (selected audio strips go together)
+    pinStrips (ids, over);
+}
+
+void MixerComponent::paint (juce::Graphics& g)
+{
+    g.setColour (mixTheme().bg); g.fillRect (stripsArea);         // (4.2.14: behind the three areas, should one ever be smaller than its room)
+}
+
+/** While a strip is dragged: the areas it can be dropped on - faint, and the one under the mouse bright. */
+void MixerComponent::paintOverChildren (juce::Graphics& g)
+{
+    if (dragFrom < 0) return;
+    for (int z = 0; z <= 2; ++z)
+    {
+        if (z == dragFrom) continue;
+        const auto rc = zoneRect (z);
+        if (rc.isEmpty()) continue;
+        const bool on = z == pinHover;
+        if (z == 0 && ! on) continue;                             // (the middle only shows when a pinned strip is over it: "let it go here")
+        g.setColour (theme::accent.withAlpha (on ? 0.30f : 0.14f)); g.fillRect (rc);
+        g.setColour (theme::accent.withAlpha (on ? 1.0f : 0.5f)); g.drawRect (rc, on ? 2 : 1);
+        if (on && rc.getWidth() >= 70)
+        {
+            g.setColour (juce::Colours::white); g.setFont (juce::FontOptions (13.0f, juce::Font::bold));
+            g.drawFittedText (z == 0 ? "Let go: back among the strips" : "Pin here", rc.withHeight (40).translated (0, 8), juce::Justification::centred, 2);
+        }
+    }
+}
+
 void MixerComponent::moveCommand (const juce::Uuid& strip, int what)
 {
     auto* m = mixer();
     if (m == nullptr) return;
+    if (what == StripBase::kPinLeft || what == StripBase::kPinRight || what == StripBase::kUnpin)       // 4.2.14
+    {
+        std::vector<juce::Uuid> ids { strip };
+        if (holder->gang.isSelected (strip) && holder->gang.selected.size() > 1) ids = holder->gang.selected;
+        pinStrips (ids, what == StripBase::kPinLeft ? 1 : what == StripBase::kPinRight ? 2 : 0);
+        return;
+    }
     const auto items = striporder::itemsOf (app.project, *m);
     const int at = striporder::indexOf (items, strip);
     if (at < 0) return;
@@ -3714,19 +3964,23 @@ void MixerComponent::updateBars()
     const int bar = viewport.getScrollBarThickness();
     const int w = viewport.getWidth(), h = viewport.getHeight();
     const int nw = holder->getNaturalWidth(), nh = minContentH() - 30;
-    bool needV = h < nh, needH = (w - (needV ? bar : 0)) < nw;
-    needV = (h - (needH ? bar : 0)) < nh;
-    needH = (w - (needV ? bar : 0)) < nw;
-    viewport.setScrollBarsShown (needV, needH);
-    holder->setMinimumSize (w - (needV ? bar : 0), h - (needH ? bar : 0));
+    // 4.2.14: each area has its own horizontal bar when its strips do not fit; the room for it is left in all of them, so the strips stay in line
+    const bool leftH = leftView.isVisible() && leftHolder->getNaturalWidth() > leftView.getWidth();
+    const bool rightH = rightView.isVisible() && rightHolder->getNaturalWidth() > rightView.getWidth();
+    bool needV = h < nh, midH = (w - (needV ? bar : 0)) < nw;
+    needV = (h - ((midH || leftH || rightH) ? bar : 0)) < nh;
+    midH = (w - (needV ? bar : 0)) < nw;
+    viewport.setScrollBarsShown (needV, midH);
+    holder->setMinimumSize (w - (needV ? bar : 0), h - (midH ? bar : 0));
+    leftView.setScrollBarsShown (false, leftH);   leftHolder->setMinimumSize (leftView.getWidth(), h - (leftH ? bar : 0));
+    rightView.setScrollBarsShown (false, rightH); rightHolder->setMinimumSize (rightView.getWidth(), h - (rightH ? bar : 0));
 }
 
 void MixerComponent::changeListenerCallback (juce::ChangeBroadcaster* source)
 {
     if (source == &app.project)                                   // a colour, a level or a name changed somewhere: refresh what is drawn
     {
-        holder->refreshFromModel();
-        holder->repaint();
+        for (auto* hh : { holder.get(), leftHolder.get(), rightHolder.get() }) { hh->refreshFromModel(); hh->repaint(); }
         return;
     }
     rebuild(); updateAuditionButton(); resized();
@@ -3786,7 +4040,7 @@ void MixerComponent::updateFollow()
     const bool other = m != nullptr && ! app.isEngineerMixer (m->id) && m->editId.isNull();
     const bool on = other && m->followProcessing.get();
     followBox.setToggleState (on, juce::dontSendNotification);
-    if (on && followCover == nullptr) { followCover = std::make_unique<FollowCover>(); addAndMakeVisible (*followCover); followCover->setBounds (viewport.getBounds()); }
+    if (on && followCover == nullptr) { followCover = std::make_unique<FollowCover>(); addAndMakeVisible (*followCover); followCover->setBounds (stripsArea); }
     if (! on && followCover != nullptr) followCover.reset();      // (the engine reads the flag at every block: nothing else to do)
 }
 
@@ -3949,12 +4203,12 @@ void MixerComponent::timerCallback()
             }
             viewport.setViewPosition (juce::jmax (0, holder->getWidth() - viewport.getViewWidth() - rightGap), viewport.getViewPositionY());
         }
-        viewport.sendLookAndFeelChange();
+        viewport.sendLookAndFeelChange(); leftView.sendLookAndFeelChange(); rightView.sendLookAndFeelChange();
         repaint();
     }
     if (shownFaderGen != faderPrefGen()) { shownFaderGen = faderPrefGen(); layoutView(); }      // 3.26.0: the fader line was moved in another mixer
     if (viewport.getViewPositionY() != lastViewY) placeTopBar();
-    holder->tick();
+    holder->tick(); leftHolder->tick(); rightHolder->tick();
     const auto scan = app.plugins.scanStatus();
     if (statusFlash > 0) --statusFlash;
     else statusLabel.setText (app.plugins.isScanning() ? scan : atmosNote, juce::dontSendNotification);
@@ -3967,7 +4221,7 @@ void MixerComponent::timerCallback()
         app.engine.checkLatency();                          // a plug-in's delay changed (loaded, bypassed ...): line the paths up again
         if (slotsNeeded() != slotCount || lyPostRow != app.project.postFaderSlots) { rebuild(); resized(); }   // an insert was used (or removed): every strip gets the new number of slots (3.40.0: or the post-fader slots were switched on / off)
         else if (routeSignature() != routeSig) { rebuild(); resized(); }  // 3.23.0: a strip's output (or a Main out tick) changed: its send dials change with it
-        else holder->refreshFromModel();
+        else { holder->refreshFromModel(); leftHolder->refreshFromModel(); rightHolder->refreshFromModel(); }
     }
 }
 } // namespace td
