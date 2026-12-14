@@ -337,12 +337,24 @@ static void vcaGhostFor (AppContext& app, const MixerState& m, juce::uint32 mask
 
 /** A mixer strip that can be selected (click its name plate; Shift + click another for every strip in between, Ctrl + click one more or one less)
     and, while Shift + Alt are held, moved together with the other selected strips. */
+/** 4.2.15: what an audio strip and an Int Bus both have, by address - the things selected strips change on each other while Shift + Alt are held.
+    (StripState and BusState keep them under the same names and types; this is what lets a bus be selected and linked like a track.) A null
+    address: that strip has no such thing (a bus has one pan, its balance - 'pan' - and no panL / panR; a surround bus none at all). */
+struct GangFields
+{
+    Param* gain = nullptr; Param* pan = nullptr; Param* panL = nullptr; Param* panR = nullptr;
+    Flag* mute = nullptr; Flag* solo = nullptr; Flag* outOn = nullptr; juce::Uuid* outDest = nullptr;
+    LowCut* lowCut = nullptr; Flag* polarity = nullptr; InsertSlot* slots = nullptr;
+};
+
 class GangMember
 {
 public:
     virtual ~GangMember() = default;
     virtual juce::Uuid gangId() const = 0;
-    virtual StripState& gangState() = 0;
+    virtual GangFields gangFields() = 0;
+    virtual bool gangIsBus() const { return false; }  // 4.2.15: an Int Bus (asked for on 9 December 2026: "I should be able to click and select int busses in the same way I can select audio tracks, and control them by pressing shift and alt")
+    virtual int gangSurround() const { return 0; }    // 0: mono / stereo; else the surround format - a plug-in is only put on linked strips of the same one
     virtual int gangChannels() const = 0;
     virtual void gangRefresh() = 0;                   // show what the model now says (pans, M / S, sends, inserts)
     virtual juce::Component& gangComponent() = 0;
@@ -352,12 +364,13 @@ public:
     one of two or more selected. Faders, sends and pans then move by the same amount on every selected strip (each keeps its own offset); M, S, a
     send's MUTE / PRE / Follow mute are set the same; a plug-in inserted, removed or bypassed is on every one of them; 3.58.0: so are the output (OUT
     and where it goes), LC, polarity and the low cut's settings, a send to another track (+) and the colour. Let go of the keys and each strip is on
-    its own again (the selection stays). */
+    its own again (the selection stays). 4.2.15: an Int Bus is selected and linked the same way, with the audio strips or among buses (its balance is
+    its pan; a plug-in goes only onto linked strips of the same kind of sound - not from a stereo strip onto a surround bus). */
 struct StripGang
 {
     std::vector<juce::Uuid> selected;
     juce::Uuid anchor;
-    std::vector<GangMember*> members;                 // the audio-track strips, left to right
+    std::vector<GangMember*> members;                 // the audio-track strips (4.2.15: and the Int Bus strips), left to right
     bool shownLinked = false;
 
     bool isSelected (const juce::Uuid& id) const { return std::find (selected.begin(), selected.end(), id) != selected.end(); }
@@ -413,7 +426,7 @@ struct StripGang
         }
         repaintAll();
     }
-    void selectAll() { selected.clear(); for (auto* m : members) selected.push_back (m->gangId()); repaintAll(); }
+    void selectAll (bool buses = false) { selected.clear(); for (auto* m : members) if (m->gangIsBus() == buses) selected.push_back (m->gangId()); repaintAll(); }      // (every audio strip, or every Int Bus)
     void clear() { selected.clear(); repaintAll(); }
     void repaintAll() { for (auto* m : members) m->gangComponent().repaint(); }
     /** From the meter timer: the strips' outlines change when Shift + Alt go down or up. */
@@ -440,6 +453,57 @@ static void nudgeSend (AppContext& app, MixerState& m, const juce::Uuid& other, 
 
 /** Linked strips must not change how a slider drags: JUCE switches a slider to its velocity mode while Ctrl / Alt is held. */
 static void noModeSwap (juce::Slider& s) { s.setVelocityModeParameters (1.0, 1, 0.0, false); }
+
+/** 4.2.15: what a strip does to the strips linked to it - the same for an audio strip and an Int Bus (it was ChannelStrip's own).
+    The fader of 'id' moved from oldDb to newDb: every linked strip's fader moves by as many dB (each keeps its own level; -inf counts as the
+    bottom of the fader). Their faders follow on the next meter tick. */
+static void gangLinkFader (StripGang* gang, const juce::Uuid& id, float oldDb, float newDb)
+{
+    if (gang == nullptr) return;
+    auto fl = [] (float v) { return v <= -79.5f ? -80.0f : v; };
+    const float d = fl (newDb) - fl (oldDb);
+    if (std::abs (d) < 1.0e-4f) return;
+    gang->forOthers (id, [&] (GangMember& o)
+    {
+        const auto f = o.gangFields();
+        if (f.gain == nullptr) return;
+        const float nv = juce::jlimit (-80.0f, 12.0f, fl (f.gain->get()) + d);
+        f.gain->set (nv <= -79.5f ? -100.0f : nv);
+    });
+}
+/** A pan of 'id' moved by d - 'side' 0 / 1 of a stereo audio strip ('myChannels' 2), or the one pan of a mono strip or a bus (1): the linked strips'
+    pans move by as much - a stereo audio strip's same side, or both its sides when the strip moved has one pan; a mono strip's pan; a bus's balance. */
+static void gangLinkPan (StripGang* gang, const juce::Uuid& id, int myChannels, int side, float d)
+{
+    if (gang == nullptr || std::abs (d) < 1.0e-6f) return;
+    gang->forOthers (id, [&] (GangMember& o)
+    {
+        const auto f = o.gangFields();
+        auto move = [d] (Param* p) { if (p != nullptr) p->set (juce::jlimit (-1.0f, 1.0f, p->get() + d)); };
+        if (o.gangChannels() == 2 && f.panL != nullptr && f.panR != nullptr) { if (myChannels == 2) move (side == 0 ? f.panL : f.panR); else { move (f.panL); move (f.panR); } }
+        else move (f.pan);
+        o.gangRefresh();
+    });
+}
+/** fn on what each linked strip has (M, S ...), and each shows it. */
+static void gangLinkAll (StripGang* gang, const juce::Uuid& id, const std::function<void (const GangFields&)>& fn)
+{
+    if (gang == nullptr) return;
+    gang->forOthers (id, [&] (GangMember& o) { fn (o.gangFields()); o.gangRefresh(); });
+}
+/** The insert slots ('post': the post-fader slot) of the strips linked to 'id' right now - those of the same kind of sound (not a surround bus's
+    for a stereo strip, nor the other way round). */
+static std::vector<InsertSlot*> gangLinkedSlots (StripGang* gang, const juce::Uuid& id, int surroundKind, bool post)
+{
+    std::vector<InsertSlot*> v;
+    if (gang != nullptr)
+        gang->forOthers (id, [&] (GangMember& o)
+        {
+            const auto f = o.gangFields();
+            if (f.slots != nullptr && o.gangSurround() == surroundKind) v.push_back (f.slots + (post ? kPostSlot : 0));
+        });
+    return v;
+}
 
 class SlotButtons;
 
@@ -1393,6 +1457,7 @@ public:
         {   // 3.28.0: a bus's name plate - a double-click renames the bus, so a single click's colour picker waits until a second click can no longer
             // come (otherwise the picker would pop up under the first click of every double-click). The coloured bar at the top still opens it at once.
             if (e.getNumberOfClicks() >= 2) { plateTimer.stopTimer(); moveArmed = false; startPlateRename(); }
+            else if (plateSelects()) selectOnUp = true;                                   // 4.2.15: an Int Bus's name selects it (when let go without a drag); its colour is on the coloured bar
             else plateTimer.startTimer (juce::MouseEvent::getDoubleClickTimeout() + 20);
             return;
         }
@@ -1405,7 +1470,7 @@ public:
         if (! moving)
         {
             if (std::abs (e.getDistanceFromDragStartX()) < 6) return;
-            moving = true; pickOnUp = {}; plateTimer.stopTimer();
+            moving = true; pickOnUp = {}; selectOnUp = false; plateTimer.stopTimer();
             setMouseCursor (juce::MouseCursor::DraggingHandCursor);
             juce::Component::beginDragAutoRepeat (40);                                  // (the view goes on scrolling while the mouse rests at its edge)
         }
@@ -1413,15 +1478,16 @@ public:
     }
     void mouseUp (const juce::MouseEvent& e) override
     {
-        const bool wasMoving = moving;
+        const bool wasMoving = moving, select = selectOnUp;
         const auto pick = pickOnUp;
-        moveArmed = moving = false; pickOnUp = {};
+        moveArmed = moving = selectOnUp = false; pickOnUp = {};
         if (wasMoving)
         {
             setMouseCursor (juce::MouseCursor::NormalCursor);
             if (auto fn = onMoveDrag) fn (*this, e, 2);                                  // (the window is rebuilt afterwards, this strip with it)
             return;
         }
+        if (select) { plateSelect (e.mods); return; }
         if (! pick.isEmpty() && appPtr != nullptr && ! nodeId.isNull())
             showColourPickerAt (*appPtr, nodeId, pick.translated (getScreenX(), getScreenY()), colourAlso());
     }
@@ -1440,6 +1506,9 @@ protected:
     virtual bool plateClicked (const juce::MouseEvent&) { return false; }
     /** 3.28.0: true for a strip whose name plate renames it on a double-click (the Int and Ext Bus strips: nodeId is the bus). */
     virtual bool plateRenamable() const { return false; }
+    /** 4.2.15: true for a renamable plate that SELECTS the strip on a click (an Int Bus) instead of opening the colour picker; plateSelect does it. */
+    virtual bool plateSelects() const { return false; }
+    virtual void plateSelect (const juce::ModifierKeys&) {}
     /** 0: not selected; 1: selected; 2: selected and linked right now (Shift + Alt held). */
     virtual int gangLook() const { return 0; }
     /** 3.58.0: the other channels that take the colour chosen from this strip's coloured bar (the strips linked to it right now). */
@@ -1560,7 +1629,7 @@ private:
     juce::TextEditor plateEd;
     PlateTimer plateTimer;
     bool plateEditing = false;
-    bool moveArmed = false, moving = false;                     // 3.58.0: pressed on the bar or the plate of a strip that can move / dragging it
+    bool moveArmed = false, moving = false; bool selectOnUp = false;                     // 3.58.0: pressed on the bar or the plate of a strip that can move / dragging it
     juce::Rectangle<int> pickOnUp;                              // the colour picker to open as the button comes up (a click that did not move)
 protected:
     /** 3.58.0: the moves of a strip that can be moved, added to its name plate's menu (nothing for one that cannot). */
@@ -1750,32 +1819,22 @@ public:
         {
             gang->members.push_back (this);
             juce::Component::SafePointer<ChannelStrip> safe (this);
-            slots.gangSlots = [safe]
-            {
-                std::vector<InsertSlot*> v;
-                if (safe != nullptr && safe->gang != nullptr) safe->gang->forOthers (safe->trackId, [&] (GangMember& o) { v.push_back (o.gangState().slots); });
-                return v;
-            };
+            slots.gangSlots = [safe] { return safe != nullptr ? gangLinkedSlots (safe->gang, safe->trackId, 0, false) : std::vector<InsertSlot*>(); };
             slots.gangRefresh = [safe] { if (safe != nullptr && safe->gang != nullptr) for (auto* o : safe->gang->members) if (safe->gang->isSelected (o->gangId())) o->gangRefresh(); };
-            postSlot.gangSlots = [safe]                                         // 3.40.0: linked strips' post-fader slots (a plug-in put here goes into theirs)
-            {
-                std::vector<InsertSlot*> v;
-                if (safe != nullptr && safe->gang != nullptr) safe->gang->forOthers (safe->trackId, [&] (GangMember& o) { v.push_back (o.gangState().slots + kPostSlot); });
-                return v;
-            };
+            postSlot.gangSlots = [safe] { return safe != nullptr ? gangLinkedSlots (safe->gang, safe->trackId, 0, true) : std::vector<InsertSlot*>(); };      // 3.40.0: linked strips' post-fader slots (a plug-in put here goes into theirs)
             postSlot.gangRefresh = slots.gangRefresh;
             // 3.58.0: the output (OUT, and where it goes), LC, polarity and the low cut's settings are linked too
             outRow.linkHeld = [safe] { return safe != nullptr && safe->gang != nullptr && safe->gang->linked (safe->trackId); };
             outRow.linkApply = [safe] (const std::function<void (Flag&, juce::Uuid&)>& fn)
             {
                 if (safe == nullptr || safe->gang == nullptr) return;
-                safe->gang->forSelectedOthers (safe->trackId, [&fn] (GangMember& o) { auto& st = o.gangState(); fn (st.outOn, st.outDest); o.gangRefresh(); });
+                safe->gang->forSelectedOthers (safe->trackId, [&fn] (GangMember& o) { const auto f = o.gangFields(); if (f.outOn != nullptr && f.outDest != nullptr) { fn (*f.outOn, *f.outDest); o.gangRefresh(); } });
             };
             lcKey.linkedNow = [safe]
             {
                 std::vector<LowCutKey::Linked> v;
                 if (safe != nullptr && safe->gang != nullptr)
-                    safe->gang->forOthers (safe->trackId, [&v] (GangMember& o) { auto& st = o.gangState(); v.push_back ({ &st.lowCut, &st.polarity }); });
+                    safe->gang->forOthers (safe->trackId, [&v] (GangMember& o) { const auto f = o.gangFields(); if (f.lowCut != nullptr && f.polarity != nullptr) v.push_back ({ f.lowCut, f.polarity }); });
                 return v;
             };
             lcKey.linkedRefresh = slots.gangRefresh;
@@ -1865,8 +1924,8 @@ public:
         solo = makeToggle (*this, toggles, "S", juce::Colour (0xfff2c200));
         solo->setColour (juce::TextButton::textColourOnId, juce::Colours::black);
         mute->setTooltip ("Mute (this mixer only)"); solo->setTooltip ("Solo (this mixer only)");
-        mute->onClick = [this] { const bool on = mute->getToggleState(); strip.mute.set (on); linkAll ([on] (StripState& o) { o.mute.set (on); }); app.project.markDirty(); };
-        solo->onClick = [this] { const bool on = solo->getToggleState(); strip.solo.set (on); linkAll ([on] (StripState& o) { o.solo.set (on); }); app.project.markDirty(); };
+        mute->onClick = [this] { const bool on = mute->getToggleState(); strip.mute.set (on); linkAll ([on] (const GangFields& o) { if (o.mute != nullptr) o.mute->set (on); }); app.project.markDirty(); };
+        solo->onClick = [this] { const bool on = solo->getToggleState(); strip.solo.set (on); linkAll ([on] (const GangFields& o) { if (o.solo != nullptr) o.solo->set (on); }); app.project.markDirty(); };
         mute->setToggleState (strip.mute.get(), juce::dontSendNotification);
         solo->setToggleState (strip.solo.get(), juce::dontSendNotification);
         addAndMakeVisible (fader);
@@ -1880,7 +1939,7 @@ public:
 
     // ---- GangMember
     juce::Uuid gangId() const override { return trackId; }
-    StripState& gangState() override { return strip; }
+    GangFields gangFields() override { return { &strip.gainDb, &strip.pan, &strip.panL, &strip.panR, &strip.mute, &strip.solo, &strip.outOn, &strip.outDest, &strip.lowCut, &strip.polarity, strip.slots }; }
     int gangChannels() const override { return numCh; }
     juce::Component& gangComponent() override { return *this; }
     void gangRefresh() override
@@ -2128,39 +2187,10 @@ protected:
     }
 
 private:
-    /** The fader moved from oldDb to newDb: every linked strip's fader moves by as many dB (each keeps its own level; -inf counts as the bottom of the fader). */
-    void linkFader (float oldDb, float newDb)
-    {
-        if (gang == nullptr) return;
-        auto fl = [] (float v) { return v <= -79.5f ? -80.0f : v; };
-        const float d = fl (newDb) - fl (oldDb);
-        if (std::abs (d) < 1.0e-4f) return;
-        gang->forOthers (trackId, [&] (GangMember& o)
-        {
-            auto& st = o.gangState();
-            const float nv = juce::jlimit (-80.0f, 12.0f, fl (st.gainDb.get()) + d);
-            st.gainDb.set (nv <= -79.5f ? -100.0f : nv);
-        });                                                       // (their faders follow on the next meter tick)
-    }
-    /** Pan 'side' (0 / 1 of a stereo strip, 0 of a mono one) moved by d: the linked strips' pans move by as much - a stereo strip's same side, or both
-        sides when the strip moved is mono; a mono strip's one pan. */
-    void linkPan (int side, float d)
-    {
-        if (gang == nullptr || std::abs (d) < 1.0e-6f) return;
-        gang->forOthers (trackId, [&] (GangMember& o)
-        {
-            auto& st = o.gangState();
-            auto move = [d] (Param& p) { p.set (juce::jlimit (-1.0f, 1.0f, p.get() + d)); };
-            if (o.gangChannels() == 2) { if (numCh == 2) move (side == 0 ? st.panL : st.panR); else { move (st.panL); move (st.panR); } }
-            else move (st.pan);
-            o.gangRefresh();
-        });
-    }
-    void linkAll (const std::function<void (StripState&)>& fn)
-    {
-        if (gang == nullptr) return;
-        gang->forOthers (trackId, [&] (GangMember& o) { fn (o.gangState()); o.gangRefresh(); });
-    }
+    // (4.2.15: what these do is in gangLinkFader / gangLinkPan / gangLinkAll, shared with the Int Bus strips)
+    void linkFader (float oldDb, float newDb) { gangLinkFader (gang, trackId, oldDb, newDb); }
+    void linkPan (int side, float d) { gangLinkPan (gang, trackId, numCh == 2 ? 2 : 1, side, d); }
+    void linkAll (const std::function<void (const GangFields&)>& fn) { gangLinkAll (gang, trackId, fn); }
     /** Right-click on the name plate: colour, select, and hide strips from this mixer. */
     void plateMenu()
     {
@@ -2169,7 +2199,9 @@ private:
         const int n = sel ? (int) gang->selected.size() : 1;
         m.addItem (1, n > 1 ? "Colour of the " + juce::String (n) + " selected strips..." : juce::String ("Colour..."));
         m.addSeparator();
-        m.addItem (2, n > 1 ? "Hide the " + juce::String (n) + " selected strips from this mixer" : "Hide this strip from this mixer");
+        int nt = 0;                                                         // (4.2.15: the audio strips among them - a selected Int Bus is not hidden)
+        if (sel) for (auto& sid : gang->selected) if (app.project.findTrack (sid) != nullptr) ++nt;
+        m.addItem (2, nt > 1 ? "Hide the " + juce::String (nt) + " selected audio strips from this mixer" : "Hide this strip from this mixer");
         m.addSeparator();
         m.addItem (3, "Select every audio strip");
         m.addItem (4, "Select none", ! gang->selected.empty());
@@ -2193,7 +2225,8 @@ private:
             if (r == 2)
             {
                 std::vector<juce::Uuid> ids;
-                if (self.gang->isSelected (self.trackId)) ids = self.gang->selected; else ids.push_back (self.trackId);
+                if (self.gang->isSelected (self.trackId)) { for (auto& sid : self.gang->selected) if (self.app.project.findTrack (sid) != nullptr) ids.push_back (sid); }      // (4.2.15: a selected Int Bus is not hidden - only audio strips can be)
+                else ids.push_back (self.trackId);
                 hideStrips (self.app, self.mixer, ids);            // (the window is rebuilt: 'self' is gone after this)
             }
         });
@@ -2205,8 +2238,10 @@ public:
     {
         for (auto& id : ids)
         {
+            auto* st = m.stripFor (id);
+            if (st == nullptr) continue;                           // (not an audio strip)
             if (! m.isStripHidden (id)) m.hiddenStrips.push_back (id);
-            m.stripFor (id)->solo.set (false);
+            st->solo.set (false);
         }
         app.engine.rebuildPlan();
         app.project.markDirty();
@@ -2231,12 +2266,14 @@ private:
 
 /** An Int Bus (fed by dials on audio tracks and other buses; goes on through its own dials)
     or an Ext Bus (fed the same way; its only way out is a pair of driver outputs, or nowhere). */
-class BusStrip : public StripBase
+class BusStrip : public StripBase, public GangMember
 {
 public:
-    BusStrip (AppContext& a, MixerState& m, const BusDef& def, int slotCount)
+    /** 'g' (4.2.15): the mixer window's selection - given for an Int Bus, which can then be selected by its name plate and linked with the other
+        selected strips (audio strips and Int Buses alike) while Shift + Alt are held: fader, balance, M, S, sends, inserts, LC / polarity, output. */
+    BusStrip (AppContext& a, MixerState& m, const BusDef& def, int slotCount, StripGang* g = nullptr)
         : StripBase (&a, def.id), app (a), mixer (m), busId (def.id), st (*m.busFor (def.id)), external (def.external), slots (a, st.slots, slotCount),
-          fader ([this] (float db) { st.gainDb.set (db); app.project.markDirty(); }, st.gainDb.get()),
+          fader ([this] (float db) { const float old = st.gainDb.get(); st.gainDb.set (db); app.project.markDirty(); gangLinkFader (gang, busId, old, db); }, st.gainDb.get()),
           outRow (a, m, def.id, false, def.external, &st.outOn, &st.outDest, &st.outSend),
           postSlot (a, st.slots + kPostSlot, 1, true)
     {
@@ -2248,7 +2285,7 @@ public:
         mute = makeToggle (*this, toggles, "M", juce::Colour (0xffe0312b));
         mute->setToggleState (st.mute.get(), juce::dontSendNotification);
         mute->setTooltip ("Mute (this mixer only)");
-        mute->onClick = [this] { st.mute.set (mute->getToggleState()); app.project.markDirty(); };
+        mute->onClick = [this] { const bool on = mute->getToggleState(); st.mute.set (on); gangLinkAll (gang, busId, [on] (const GangFields& o) { if (o.mute != nullptr) o.mute->set (on); }); app.project.markDirty(); };
         if (! external)
         {
             lcKey = std::make_unique<LowCutKey> (a, st.lowCut, [this] { auto* b = app.project.findBus (busId); return b != nullptr ? b->name : juce::String(); }, &st.polarity);
@@ -2257,7 +2294,7 @@ public:
             solo->setColour (juce::TextButton::textColourOnId, juce::Colours::black);
             solo->setToggleState (st.solo.get(), juce::dontSendNotification);
             solo->setTooltip ("Solo this bus (this mixer only): everything that feeds it stays open, the rest is silenced");
-            solo->onClick = [this] { st.solo.set (solo->getToggleState()); app.project.markDirty(); };
+            solo->onClick = [this] { const bool on = solo->getToggleState(); st.solo.set (on); gangLinkAll (gang, busId, [on] (const GangFields& o) { if (o.solo != nullptr) o.solo->set (on); }); app.project.markDirty(); };
         }
         if (! external && ! surround::isSurround (format))                          // an Int Bus has a pan (balance of its stereo pair) like a track (3.39.0: a stereo one)
         {
@@ -2279,7 +2316,8 @@ public:
             panSlider.setValue (st.pan.get(), juce::dontSendNotification);
             panValue.setText (ChannelStrip::panText (st.pan.get()), juce::dontSendNotification);
             panSlider.setTooltip ("Balance of this bus's stereo pair: moving it turns the opposite side down. Double-click centres it; click the read-out beside it to type a position. Automatable.");
-            panSlider.onValueChange = [this] { st.pan.set ((float) panSlider.getValue()); panValue.setText (ChannelStrip::panText ((float) panSlider.getValue()), juce::dontSendNotification); app.project.markDirty(); };
+            noModeSwap (panSlider);                                                 // (4.2.15: Alt is held while strips are linked)
+            panSlider.onValueChange = [this] { const float oldPan = st.pan.get(); st.pan.set ((float) panSlider.getValue()); gangLinkPan (gang, busId, 1, 0, (float) panSlider.getValue() - oldPan); panValue.setText (ChannelStrip::panText ((float) panSlider.getValue()), juce::dontSendNotification); app.project.markDirty(); };
             addAndMakeVisible (panSlider);
         }
         if (external)
@@ -2328,7 +2366,61 @@ public:
             toTrackButton.onClick = [this] { chooseTrack(); };
             topContent.addAndMakeVisible (toTrackButton);
         }
+        // 4.2.15: an Int Bus is one of the strips that can be selected and linked (see StripGang; what is linked is what an audio strip links)
+        if (g != nullptr && ! external)
+        {
+            gang = g;
+            gang->members.push_back (this);
+            juce::Component::SafePointer<BusStrip> safe (this);
+            const int kind = gangSurround();
+            slots.gangSlots = [safe, kind] { return safe != nullptr ? gangLinkedSlots (safe->gang, safe->busId, kind, false) : std::vector<InsertSlot*>(); };
+            slots.gangRefresh = [safe] { if (safe != nullptr && safe->gang != nullptr) for (auto* o : safe->gang->members) if (safe->gang->isSelected (o->gangId())) o->gangRefresh(); };
+            postSlot.gangSlots = [safe, kind] { return safe != nullptr ? gangLinkedSlots (safe->gang, safe->busId, kind, true) : std::vector<InsertSlot*>(); };
+            postSlot.gangRefresh = slots.gangRefresh;
+            outRow.linkHeld = [safe] { return safe != nullptr && safe->gang != nullptr && safe->gang->linked (safe->busId); };
+            outRow.linkApply = [safe] (const std::function<void (Flag&, juce::Uuid&)>& fn)
+            {
+                if (safe == nullptr || safe->gang == nullptr) return;
+                safe->gang->forSelectedOthers (safe->busId, [&fn] (GangMember& o) { const auto f = o.gangFields(); if (f.outOn != nullptr && f.outDest != nullptr) { fn (*f.outOn, *f.outDest); o.gangRefresh(); } });
+            };
+            if (lcKey != nullptr)
+            {
+                lcKey->linkedNow = [safe]
+                {
+                    std::vector<LowCutKey::Linked> v;
+                    if (safe != nullptr && safe->gang != nullptr)
+                        safe->gang->forOthers (safe->busId, [&v] (GangMember& o) { const auto f = o.gangFields(); if (f.lowCut != nullptr && f.polarity != nullptr) v.push_back ({ f.lowCut, f.polarity }); });
+                    return v;
+                };
+                lcKey->linkedRefresh = slots.gangRefresh;
+            }
+            for (auto* d : dials)
+                d->forOthers = [safe] (const std::function<void (GangMember&)>& fn) { if (safe != nullptr && safe->gang != nullptr) safe->gang->forOthers (safe->busId, fn); };
+        }
         refreshFromModel();
+    }
+    ~BusStrip() override
+    {
+        if (gang != nullptr) gang->members.erase (std::remove (gang->members.begin(), gang->members.end(), static_cast<GangMember*> (this)), gang->members.end());
+    }
+    // ---- GangMember (4.2.15: an Int Bus)
+    juce::Uuid gangId() const override { return busId; }
+    bool gangIsBus() const override { return true; }
+    int gangSurround() const override { return surround::isSurround (format) ? 1 + (int) format : 0; }
+    int gangChannels() const override { return 1; }                           // (one pan: its balance)
+    juce::Component& gangComponent() override { return *this; }
+    GangFields gangFields() override
+    {
+        return { &st.gainDb, surround::isSurround (format) ? nullptr : &st.pan, nullptr, nullptr, &st.mute, &st.solo, &st.outOn, &st.outDest, &st.lowCut, &st.polarity, st.slots };
+    }
+    void gangRefresh() override
+    {
+        refreshFromModel();
+        if (panSlider.isVisible())
+        {
+            if (! panSlider.isMouseButtonDown()) panSlider.setValue (st.pan.get(), juce::dontSendNotification);
+            panValue.setText (ChannelStrip::panText (st.pan.get()), juce::dontSendNotification);
+        }
     }
     int dialCount() const { return dials.size(); }
     int shownLatency() const override { return st.lowCut.latencySamples() + slotsLatency (app, st.slots); }
@@ -2442,6 +2534,17 @@ protected:
     }
     juce::String plateText() const override { auto* b = app.project.findBus (busId); return b != nullptr ? b->name : juce::String(); }
     bool plateRenamable() const override { return true; }                    // 3.28.0: double-click the name plate to rename the bus
+    // 4.2.15: an Int Bus's name plate selects it, as an audio strip's does (a click; Shift + click: every strip from the last one clicked to this
+    // one; Ctrl + click: one more or one less). When the mouse is let go without having dragged - the plate also moves the bus.
+    bool plateSelects() const override { return gang != nullptr; }
+    void plateSelect (const juce::ModifierKeys& mods) override
+    {
+        if (gang == nullptr) return;
+        if (mods.isShiftDown() && mods.isAltDown() && gang->isSelected (busId) && gang->selected.size() > 1) return;      // (the link keys held: the selection stays, as on an audio strip)
+        gang->click (busId, mods);
+    }
+    int gangLook() const override { return gang == nullptr || ! gang->isSelected (busId) ? 0 : gang->linked (busId) ? 2 : 1; }
+    std::vector<juce::Uuid> colourAlso() const override { return gang != nullptr ? gang->othersNow (busId) : std::vector<juce::Uuid>(); }
     /** 3.39.0: right-click the name plate - the bus's channel format (stereo or a surround format). */
     bool plateClicked (const juce::MouseEvent& e) override
     {
@@ -2456,11 +2559,19 @@ protected:
         }
         m.addSectionHeader (plateText());
         m.addSubMenu ("Format", f);
+        if (gang != nullptr)                                                      // 4.2.15
+        {
+            m.addSeparator();
+            m.addItem (9101, "Select every Int Bus");
+            m.addItem (9102, "Select none", ! gang->selected.empty());
+        }
         addMoveItems (m, false);                                                  // 3.58.0
         auto* a = &app; const auto id = busId;                                    // (by id: the strip is rebuilt when the format changes)
         auto cmd = onMoveCommand;
-        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition(), [a, id, list, cmd] (int r)
+        juce::Component::SafePointer<BusStrip> safeMe (this);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition(), [a, id, list, cmd, safeMe] (int r)
         {
+            if (r == 9101 || r == 9102) { if (safeMe != nullptr && safeMe->gang != nullptr) { if (r == 9101) safeMe->gang->selectAll (true); else safeMe->gang->clear(); } return; }
             if (StripBase::isMoveCommand (r)) { if (cmd) cmd (r); return; }
             if (r < 1 || (size_t) r > list.size()) return;
             changeBusFormat (*a, id, list[(size_t) r - 1]);
@@ -2488,6 +2599,7 @@ private:
                 if (a->setSendLevel (*mx, bid, ids[(size_t) r - 1], 0.0f) != SendResult::Refused) a->project.structureChanged();
         });
     }
+    StripGang* gang = nullptr;                    // 4.2.15: the window's selection (an Int Bus only)
     AppContext& app; MixerState& mixer; juce::Uuid busId; BusState& st; bool external; SlotButtons slots; FaderBlock fader; StripOutputRow outRow;
     SlotButtons postSlot;                                                // 3.40.0: the post-fader slot, under the fader
     bool updating = false; int nSlots = kNumSlots;
@@ -3726,7 +3838,7 @@ void MixerComponent::rebuild()
         {
             auto* b = app.project.findBus (it.id);
             if (b == nullptr) continue;
-            auto* bs = new BusStrip (app, *m, *b, slotCount);
+            auto* bs = new BusStrip (app, *m, *b, slotCount, &holder->gang);       // (4.2.15: an Int Bus can be selected and linked)
             busStrips.add (bs); maxDials = juce::jmax (maxDials, bs->dialCount());
             area->add (bs, stripWidth() + FaderBlock::extraWidthFor (b->format));     // (3.39.0: a surround bus is wider: a meter per channel)
             made = bs;

@@ -3,6 +3,7 @@
 // in use, another program's entries kept). Nothing here needs a screen: the swapping of the key on its way into a window (the Translator) is
 // tried on the Linux build's screen.
 #include "../src/ui/KeyMap.h"
+#include "../src/ui/HelpPages.h"
 #include <cstdio>
 #include <cstdlib>
 
@@ -233,6 +234,57 @@ int main()
         km.setup();
         CHECK (km.changedCount() == changed && km.setName() == "Dave's keys" && km.label ("Everywhere", K ("M")) == "Ctrl+M");
         km.resetAll();
+    }
+
+    std::printf ("-- 4.2.15: the help window's pages (F12)\n");
+    {
+        using namespace td::help;
+        // every page has a title and a text, its own id, and sections that exist in fermata's list
+        juce::StringArray ids, onAPage;
+        for (auto& p : pages())
+        {
+            CHECK (juce::String (p.id).isNotEmpty() && juce::String (p.title).isNotEmpty() && juce::String (p.about).length() > 40);
+            CHECK (! ids.contains (p.id)); ids.add (p.id);
+            CHECK (! p.sections.empty());
+            for (auto* sec : p.sections)
+            {
+                if (linesOf (p, sec).empty()) { ++failures; std::printf ("  FAIL: the page \"%s\" names a section that is not in HotKeysLines.h: \"%s\"\n", p.title, sec); }
+                onAPage.addIfNotAlreadyThere (sec);
+            }
+            CHECK (indexOfPage (p.id) >= 0);
+        }
+        // every section of fermata's list is on a page (fermata:Live's are not fermata's)
+        for (auto& l : td::hotkeys::fermataLines())
+            if (! onAPage.contains (l.section)) { ++failures; std::printf ("  FAIL: no help page shows the section \"%s\"\n", l.section); onAPage.add (l.section); }
+        // the lists of keys the windows name themselves by (keymap::KeyMap::setSection) each have their page
+        CHECK (pageForSection ("Take window") == "take" && pageForSection ("Edit window") == "edit" && pageForSection ("Trim window") == "trim");
+        CHECK (pageForSection ("ReTouch, DeClick & Denoise (Spectral Repair)") == "repair" && pageForSection ("Noise mode") == "noise");
+        CHECK (pageForSection ("Pitch") == "pitch" && pageForSection ("ReHarmoniSer") == "reharmoniser" && pageForSection ("ReTimEr") == "retimer");
+        CHECK (pageForSection ("Mastering") == "mastering" && pageForSection ("Display Organiser") == "organiser" && pageForSection ("Take Display") == "takedisplay");
+        CHECK (pageForSection ("Take chart") == "take" && pageForSection ("Edit window: with the mouse") == "edit" && pageForSection ("Mixer") == "mixer");
+        CHECK (pageForSection ("Spectral Repair and Noise mode: with the mouse") == "repair");      // (on two pages: the first)
+        CHECK (pageForSection ("") == "" && pageForSection ("No such list") == "");
+        // a window known only by the name the program keeps it under
+        CHECK (pageForWindow ("mixer:1234") == "mixer" && pageForWindow ("take:99") == "take" && pageForWindow ("edit:7") == "edit" && pageForWindow ("trim:7") == "trim");
+        CHECK (pageForWindow ("pitchpipe") == "pipe" && pageForWindow ("click") == "pipe" && pageForWindow ("bridge") == "mixer" && pageForWindow ("specedit") == "mastering");
+        CHECK (pageForWindow ("takeversions:5") == "edit" && pageForWindow ("") == "main" && pageForWindow ("something new") == "main");
+        for (auto* k : { "mixer:1", "take:1", "edit:1", "trim:1", "pitchpipe", "hotkeys", "design", "organiser", "takedisplay", "" }) CHECK (indexOfPage (pageForWindow (k)) >= 0);
+        // the component with the keyboard decides before the window does: a tool inside an edit window has its own page
+        {
+            juce::Component window, tool, box;
+            window.addAndMakeVisible (tool); tool.addAndMakeVisible (box);
+            CHECK (pageFor (&box, "edit:7") == "edit" && pageFor (nullptr, "mixer:3") == "mixer" && pageFor (nullptr, "") == "main");
+            KeyMap::setSection (window, "Edit window");
+            CHECK (pageFor (&box, "mixer:3") == "edit");
+            KeyMap::setSection (tool, "ReHarmoniSer");
+            CHECK (pageFor (&box, "edit:7") == "reharmoniser" && pageFor (&window, "edit:7") == "edit");
+            KeyMap::setSection (tool, "A list no page shows");
+            CHECK (pageFor (&box, "edit:7") == "edit");                                           // (it goes on up to the window's)
+        }
+        // F12 is one of the keys of every window
+        bool f12 = false;
+        for (auto& l : td::hotkeys::fermataLines()) if (juce::String (l.section) == "Everywhere" && juce::String (l.keys) == "F12") f12 = true;
+        CHECK (f12 && keymap::parse ("F12").valid() && keymap::parse ("F12").code == juce::KeyPress::F12Key);
     }
 
     home.deleteRecursively();

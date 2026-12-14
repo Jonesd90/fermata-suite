@@ -276,6 +276,7 @@ struct AppContext : private juce::Timer, private juce::ChangeListener
     std::function<bool (const juce::Uuid& mixerId, const juce::Uuid& trackId)> isStripSelectedInMixer;
     std::function<void()> showSurfacePanel;              // the "Mixer controller" window (MIDI ports, what the buttons do, the MIDI monitor)
     std::function<void()> showPitchPipe, showClick;      // the Pitch pipe and Click windows (menu bar)
+    std::function<void()> showHelp;                      // 4.2.15: the help window (F12), at the page of the window in use
     std::function<void()> showHotKeys;                   // Project > HotKeys: every key and what it does (3.0.1)
     /** The Align window (spot-mic time alignment), measuring on a take window (isEdit false) or an edit. */
     std::function<void (bool isEdit, const juce::Uuid& id)> showAlign;

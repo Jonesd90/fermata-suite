@@ -156,6 +156,7 @@ public:
         }
         if (! mixer.isNull())
         {
+            add ("help", [this] { if (app.showHelp) app.showHelp(); });           // 4.2.15: the help window (F12), at the main window's page
             add ("mixer", [this, mixer] { if (app.showMixer) app.showMixer (mixer); });
             // 4.2.14: strips pinned at both sides - the first track and the first bus at the left, the last track and the last bus at the right
             add ("mixer-pinned", [this, mixer]

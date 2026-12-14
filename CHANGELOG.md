@@ -6,6 +6,49 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.2.15
+Built 9 December 2026 (the conversation for both programs), with Claude Fable. Int Buses selected and linked like audio strips; help on F12.
+
+Asked for on 9 December 2026: "I should be able to click and select int busses in the same way I can select audio tracks, and control them by
+pressing shift and alt to make changes to multiple selected strips" and "I'd like to add the feature that if the user presses f12 on their
+keyboard it will bring up the user manual in the program and have it open at the page of the thing that they are using. I.e they get stuck
+or don't know how to do something, the program see what they are using and they press the button and it pops up the relevant page" - and,
+the manual itself not being to hand ("Ill send thr pdf later. Please do everything else"), the help built from what the program knows.
+- **Mixer: an Int Bus is selected by a click on its name**, as an audio strip is: a click selects it (a click on the only selected strip
+  lets it go), Shift + click every strip from the last one clicked to this one, Ctrl + click one more or one less. Selected strips have the
+  blue outline. Audio strips and Int Buses can be selected together.
+  - **While Shift + Alt are held, a change to one selected strip is made on all of them** (the outline turns orange): the fader (each keeps
+    its own level), the pan - a bus's balance moves with the audio strips' pans - M, S, the sends (levels, MUTE, PRE), a plug-in inserted,
+    removed or bypassed, LC and polarity, the output. A plug-in goes only onto linked strips of the same kind of sound: not from a stereo
+    strip onto a surround bus, nor the other way.
+  - The bus's name is still the handle to move it by, and a double-click still renames it: it is selected when the mouse is let go without a
+    drag. Its colour is on the coloured bar at the top of the strip (a click on the name used to open the colour picker too).
+  - Right-click the bus's name: "Select every Int Bus", "Select none". An audio strip's "Select every audio strip" still means the audio
+    strips, and "Hide the selected strips" hides the audio strips among them (a bus cannot be hidden).
+  - Ext Buses and VCAs are as they were: not selected.
+- **Help on F12.** F12 opens a Help window at the page of the window you are using - a take window, an edit window, the Trim window, a
+  mixer, a repair or pitch tool open in the edit, the pitch pipe ... Pressed in the Help window itself (or Esc), it closes.
+  - **A page** says what the window is for, then lists every key and every mouse action it has. The lists are the ones the HotKeys window
+    shows, so they are never behind the program, and a key you have changed is shown as it is now.
+  - **Find** (top left): type a word or two - "fade", "pin", "bar" - and every key and action that has them is listed, page by page.
+  - The pages are listed at the left, to go to another one by hand. "Open the manual (PDF)" and "HotKeys..." are at the bottom.
+  - Also Help > "Help for the window you are using". F12 is in the HotKeys list (Everywhere), so it can be changed to another key.
+  - **Not yet:** the manual's own chapters as the pages' text. The pages' introductions are short ones written for this build; the manual
+    (written for 2.87.0) goes in when it has been brought up to date.
+- **Shared:** `src/ui/HotKeysLines.h` - F12 and the Int Bus selection, in the list of keys. fermata:Live 0.10.45 shows neither (its HotKeys
+  window shows its own sections).
+
+### Checked here
+- **The six checks, all passed** (first full run since 4.2.8): the shared-code check, fermata:Live's check, the Windows-code check, the
+  tool checks, the sandbox check (every test program, the core tests among them) and the syntax of every window file.
+- The key-map test, with new checks for the help pages: every section of fermata's list of keys is on a page, every page's sections exist,
+  each window's list of keys and each window's name lead to the right page, a tool inside an edit window gets its own page, F12 is a key
+  of every window.
+- Drawn off the screen at two sizes (0 problems): the Help window at the main window's page; the mixer, plain and with strips pinned.
+- **Not tried here:** anything with the mouse or the keyboard - selecting a bus, the linked changes with Shift + Alt held (the code that
+  makes them is the audio strips' own, now shared, but no bus has been seen following one here), F12 from each window, Find in the Help
+  window. The test project's mixer has no Int Bus, so no bus strip has been drawn at all in this build's pictures.
+
 ## 4.2.14
 Built 9 December 2026 (the conversation for both programs), with Claude Fable. Six things asked for together.
 

@@ -64,13 +64,14 @@ inline juce::String aboutFermataText (AppContext& app)
     return t;
 }
 
-/** The Help menu (3.14.0): the manual, the keys, the log, the crash reports and About. (3.73.0 to 3.77.1 it also had "Save the video
+/** The Help menu (3.14.0): the manual, the keys, the log, the crash reports and About. 4.2.15: and the help window (F12). (3.73.0 to 3.77.1 it also had "Save the video
     report", to find out why a build read no video: taken out on 28 November 2026 when video worked - the build still puts video-reader.txt
     beside Fermata.exe.) */
 inline void showHelpMenu (AppContext& app, juce::Component& target)
 {
     const auto reports = crashreport::allReports();
     juce::PopupMenu m;
+    m.addItem (6, "Help for the window you are using   [F12]");      // 4.2.15
     m.addItem (1, "Fermata manual (PDF)");
     m.addItem (2, "HotKeys: every key, and changing them");
     m.addSeparator();
@@ -80,7 +81,8 @@ inline void showHelpMenu (AppContext& app, juce::Component& target)
     m.addItem (5, "About Fermata");
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&target), [&app] (int r)
     {
-        if (r == 1) openFermataManual (app);
+        if (r == 6) { if (app.showHelp) app.showHelp(); }
+        else if (r == 1) openFermataManual (app);
         else if (r == 2) { if (app.showHotKeys) app.showHotKeys(); }
         else if (r == 3) fermataLogFolder().getChildFile ("fermata-log.txt").revealToUser();
         else if (r == 4) { const auto all = crashreport::allReports(); if (! all.isEmpty()) all.getFirst().revealToUser(); }

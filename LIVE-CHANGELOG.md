@@ -8,6 +8,12 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.45
+Built 9 December 2026 (the conversation for both programs), with fermata 4.2.15. Nothing of fermata:Live's own changed.
+- **Shared:** `src/ui/HotKeysLines.h` - two more lines in fermata's sections of the list of keys (F12 for its help window; selecting an Int
+  Bus in its mixer). fermata:Live's HotKeys window does not show those sections.
+- To test: fermata:Live opens, records and plays as before; its HotKeys window is as it was.
+
 ## 0.10.44
 Built 9 December 2026 (the conversation for both programs), with fermata 4.2.14. Nothing of fermata:Live's own changed.
 - **Shared:** `src/core/Edit.h` - `EditDef::setFadeLength` (new: a fade given a length, for fermata's trim editor); `src/core/Mixer.h`,

@@ -2620,6 +2620,30 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.2.15 - Int Buses in the selection; help on F12 (9 December 2026)
+
+- **Why a bus could not be selected before**: `GangMember::gangState()` returned a `StripState&`, and a bus has a `BusState`. The two keep
+  what is linked under the same names and types (gainDb, pan, mute, solo, outOn, outDest, lowCut, polarity, slots), so the gang now asks for
+  `GangFields gangFields()` - those things by address, null where a strip has none (a bus: no panL / panR; a surround bus: no pan at all).
+  What a strip does to the linked ones moved out of ChannelStrip into `gangLinkFader`, `gangLinkPan`, `gangLinkAll`, `gangLinkedSlots`
+  (MixerWindow.cpp), used by both strip classes. Sends were already by node id (`nudgeSend`, `Project::sendsOf`).
+- `BusStrip : GangMember` for an Int Bus only (`g != nullptr && ! external`); every strip is in `holder->gang`, whichever of the three areas
+  it is in. `gangSurround()` (0, or 1 + the format) keeps a plug-in off linked strips of another kind of sound.
+- The name plate: `StripBase::plateSelects()` / `plateSelect()`; a renamable plate that selects sets `selectOnUp` on the press and selects on
+  the release if there was no drag (the plate is also the bus's move handle, 3.58.0) - instead of starting `plateTimer` for the colour picker.
+- `hideStrips` skips an id that is not an audio strip (`stripFor` null): a mixed selection used to be impossible, now it is not.
+  `StripGang::selectAll (bool buses)`.
+- **Help**: `HelpPages.h` (the pages; `pageFor (focused component, window key)`: the nearest `keymap::KeyMap::kSectionProperty` up from the
+  component with the keyboard, else the key Main.cpp keeps the window under) and `HelpWindow.h` (`help::HelpComponent`: a ListBox of pages,
+  a read-only TextEditor filled in four voices, Find across every page). Main.cpp: F12 in `globalKeyHook` (before the "no project" return:
+  help works without one) -> `toggleHelp()`; `showHelp (page)` opens the window "help" or, when it is open, hands it the page through
+  `help::showInOpenWindow()`; `ctx->showHelp` for the Help menu.
+  - A page's lists come from `hotkeys::fermataLines()` by section name, the keys through `hotkeys::keysNow` (so changed keys show as they
+    are). tests/keymap_test.cpp fails if a page names a section that is not in HotKeysLines.h, or a section of fermata's list is on no page.
+  - TO DO when the manual's PDF arrives: its chapters become the pages' `about` (or a longer text per page); the manual was written for
+    2.87.0, so it is first brought up to date (the user asks for manual updates in batches). F12, the pages' ids and the finding stay.
+  - Not reached by F12: a plug-in's own window (the keyboard is the plug-in's), a message or a menu that is open.
+
 ## 4.2.14 - "In the edit now"; fade lengths typed; pinned mixer strips; the send dial's double-click (9 December 2026)
 
 - **VersionsWindow.h**: `NowRow` is a component of its own above the ListBox (not a row of `rows`, which `search()` clears and refills every

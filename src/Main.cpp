@@ -35,6 +35,8 @@
 #include "ui/CpuCoresPanel.h"
 #include "ui/PluginManager.h"
 #include "ui/HotKeysWindow.h"
+#include "ui/HelpWindow.h"
+#include "ui/HelpMenu.h"
 #include "ui/RecPrePanel.h"
 #include "ui/RxLink.h"
 #include "ui/WindowPlace.h"
@@ -272,6 +274,7 @@ public:
         }
         globalKeyHook() = [this] (const juce::KeyPress& k)
         {
+            if (k.getKeyCode() == juce::KeyPress::F12Key && ! k.getModifiers().isAnyModifierKeyDown()) { toggleHelp(); return true; }      // 4.2.15: help at the page of the window in use
             if (! ctx->hasProject()) return false;                                   // (the program's keys do nothing until a project exists)
             {   // Ctrl+Z undo, Ctrl+Y or Ctrl+Shift+Z redo (a text box that has the keyboard does its own)
                 const auto m = k.getModifiers();
@@ -346,6 +349,7 @@ public:
         };
         ctx->showSmartOrganiser = [this] { showWindow ("smartorganiser", "Smart Organiser", [this] { return new SmartOrganiserPanel (*ctx); }); };      // (4.2.6)
         ctx->showHotKeys = [this] { showWindow ("hotkeys", "HotKeys", [] { return new HotKeysComponent(); }); };
+        ctx->showHelp = [this] { showHelp (helpPageNow()); };                        // 4.2.15 (the Help menu; F12 is toggleHelp)
         ctx->showRecordMonitor = [this] { showRecordMonitor(); };
         // ---- the Stream Deck + XL: windows by name, the Loop button, "minimise all but the main window"
         ctx->deskWindowState = [this] (const juce::String& what) { return deskWindowState (what); };
@@ -1157,6 +1161,32 @@ private:
         auto it = key.isEmpty() ? windows.end() : windows.find (key);
         if (it == windows.end() || it->second == nullptr) return 0;
         return it->second->isVisible() && ! DockHub::get().contains (it->second.get()) ? 1 : 3;
+    }
+    /** 4.2.15: HELP (HelpWindow.h). The page for what the user is using right now: the list of keys the component with the keyboard uses (a take
+        window, an edit window, the tool open in it), else the window in front by the name it is kept under here; the main window otherwise. */
+    juce::String helpPageNow() const
+    {
+        juce::String key;
+        for (auto& kv : windows) if (kv.second != nullptr && kv.first != "help" && kv.second->isActiveWindow()) key = kv.first;
+        auto* focused = juce::Component::getCurrentlyFocusedComponent();
+        if (auto hw = windows.find ("help"); hw != windows.end() && hw->second != nullptr && focused != nullptr && hw->second->isParentOf (focused)) focused = nullptr;
+        return help::pageFor (focused, key);
+    }
+    void showHelp (const juce::String& page)
+    {
+        const bool open = windows.find ("help") != windows.end();
+        showWindow ("help", "Help", [this, page]
+        {
+            return new help::HelpComponent (page, [this] { openFermataManual (*ctx); }, [this] { if (ctx->showHotKeys) ctx->showHotKeys(); });
+        });
+        if (open) if (auto fn = help::showInOpenWindow()) fn (page);
+    }
+    /** F12: opens the help at the page of the window in use; pressed in the help window itself, closes it. */
+    void toggleHelp()
+    {
+        if (auto it = windows.find ("help"); it != windows.end() && it->second != nullptr && it->second->isActiveWindow() && ! DockHub::get().contains (it->second.get()))
+        { closeFromKey ("help"); return; }
+        showHelp (helpPageNow());
     }
     void deskWindowToggle (const juce::String& what)
     {
