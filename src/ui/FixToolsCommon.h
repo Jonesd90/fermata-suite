@@ -499,7 +499,7 @@ inline bool heardPart (const EditRegion& r, size_t fi, juce::int64 from, juce::i
         p.steps.push_back (st);
     }
     if (edit != nullptr)                                                  // 3.50.0: the edit's volume areas, as segmentsForEdit gives them to the player
-        for (auto g : edit->areaGainsFor (f.trackId, a, b)) { g.from -= from; g.to -= from; p.areas.push_back (g); }
+        for (auto g : edit->gainsOver (f.trackId, a, b, r)) { g.from -= from; g.to -= from; p.areas.push_back (g); }      // (4.2.17: and its long fades)
     return true;
 }
 /** The tracks of an edit between 'from' and 'to' and, for each, the pieces heard along that stretch (see TrackPart: with their fades, so a cross-fade has both).

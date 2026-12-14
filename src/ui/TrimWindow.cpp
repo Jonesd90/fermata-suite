@@ -741,11 +741,13 @@ void TrimComponent::describe()
     // 4.2.14: the two lengths (a box is left alone while a length is being typed into it)
     {
         const bool was = updatingControls; updatingControls = true;
-        auto show = [] (juce::Label& cap, juce::Label& box, const EditRegion* r, bool isOut)
+        const bool atEnd = rf.k >= (int) rf.e->regions.size(), atStart = rf.k <= 0;
+        auto show = [&] (juce::Label& cap, juce::Label& box, const EditRegion* r, bool isOut)
         {
             cap.setVisible (r != nullptr); box.setVisible (r != nullptr);
             if (r == nullptr || box.isBeingEdited()) return;
-            const double len = isOut ? r->outEnd - r->outStart : r->inEnd - r->inStart;
+            double len = isOut ? r->outEnd - r->outStart : r->inEnd - r->inStart;
+            if (isOut ? atEnd : atStart) len = rf.e->edgeFadeLength (isOut);                      // (4.2.17: the edit's long fade, when it has one there)
             box.setText (juce::String (juce::jmax (0.0, len) * 1000.0, 1) + " ms", juce::dontSendNotification);
         };
         show (outLenCap, outLenBox, rf.A, true); show (inLenCap, inLenBox, rf.B, false);
@@ -943,8 +945,8 @@ void TrimComponent::resetFades()
     const auto rf = refs();
     if (! rf.ok()) return;
     if (rf.A != nullptr && rf.B != nullptr) rf.e->setDefaultJoinFades (rf.k);
-    else if (rf.B != nullptr) { rf.B->inStart = 0.0; rf.B->inEnd = kDefaultEdgeFade; rf.e->clampFades (rf.k); }              // the start of the edit: the default short fade-in
-    else { rf.A->outStart = -kDefaultEdgeFade; rf.A->outEnd = 0.0; rf.e->clampFades (rf.k - 1); }                           // the end: the default short fade-out
+    else if (rf.B != nullptr) rf.e->setEdgeFadeLength (false, kDefaultEdgeFade);            // the start of the edit: the default short fade-in (4.2.17: a long fade there is gone)
+    else rf.e->setEdgeFadeLength (true, kDefaultEdgeFade);                                  // the end: the default short fade-out
     if (rf.A != nullptr) rf.A->setOutCurve (FadeCurve::EqualPower);
     if (rf.B != nullptr) rf.B->setInCurve (FadeCurve::EqualPower);
     app.project.changed();

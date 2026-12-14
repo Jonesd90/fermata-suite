@@ -2620,6 +2620,38 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.2.17 - long fades; a volume change's fades outside the marks (14 December 2026)
+
+- Why a long fade is NOT the piece's own fade made longer: the fields `outStart / outEnd` relative to one piece are read all over the
+  program on the understanding that a piece's fade-out begins after its fade-in has finished (the ReTimEr's clean cuts, the fix tools'
+  parts, the AAF, the Trim window's pictures, `clampFades`). A fade reaching before its own piece would have had to be taught to every
+  one of them. Instead it is an edit-level thing that multiplies on top, and the mechanism for that was already there and already goes
+  everywhere it must: the volume areas (3.50.0). So a long fade is a `VolumeArea` with `fade` set (kFadeOut / kFadeIn), no `db`, and
+  every rider that moves areas (rippleAfter, editversions::Riders, undo, the version windows' Base) moves it without knowing.
+- What the area does NOT keep: its curve and its exact end. `EditDef::longFadeSpan` reads both from the piece it belongs to - for a
+  fade-out the last piece that begins before `a.to`: it ends at that piece's end and is `a.to - a.from` long; curve = that piece's
+  `outCurveValue()`. So trimming the piece's end, or picking another curve in the Trim window, needs no code anywhere: nothing can leave
+  a long fade stranded short of the end with the music cut off at half level. `clampAll` writes the span back (`settleLongFades`).
+- Which pieces it is over (`EditDef::gainsOver`, used by `segmentsForEdit` and the fix tools' `heardPart`): a fade-out over every piece
+  (and overdub) that BEGINS before its end; silent after its end for those. A take added after it begins at its end, so it is not under
+  it - otherwise its lead-in (15 ms before the join) would be faded and then jump. For the same reason `rippleAfter` and the riders move
+  a fade-out's end with its LAST SAMPLE (`moved (to - 1) + 1`): what is put in exactly at the end does not carry the end along.
+- `gainFor` is false for a fade area, so the level lines, the teal boxes and the volume box do not see it (`areaGainsFor`,
+  `areaGainAt` are areas only). EditWindow skips `fade != 0` where it lists areas.
+- The piece keeps the default 25 ms end fade under the long fade (hardenEnds wants one). The two multiply; in the last 25 ms the long
+  fade is at 0.3 % and less, so nothing is heard of it.
+- The edit window's corner drag and the Trim window's length box both go through `setEdgeFadeLength` / `setFadeLength`: inside the
+  piece (beside its other fade) -> the piece's own fade and any long one removed; longer -> a long fade. One gesture, no mode.
+- NOT done: the Trim window's picture and its drag handles at the two ends of the edit still work on the piece's own short fade (a
+  drag there while a long fade exists changes the 25 ms fade under it). Long fades either side of a gap in the middle would work in the
+  model (`longFadeSpan` does not ask for the edit's end) but the edit window has no corner there to drag. AAF export does not write
+  areas at all, so not these either. Overdubs under a long fade ARE faded (areas are over everything that plays), unlike a piece's own
+  fade - right for a final fade-out, and noted in case it surprises.
+- Volume change: the model is unchanged (`from`, `to`, glides inside). `VolumeArea::setAround (flatFrom, flatTo, in, out, rate, limit)`
+  makes it from the marked part outwards, `flatPart` reads it back; the box keeps `flatFrom / flatTo` and shows those. An old area
+  therefore plays the same and reads as its full-level part. Nothing ever stopped an area at a crossfade - the user saw the glide begin
+  at mark 1 (inside) and took the crossfade before it for the cause.
+
 ## 4.2.16 - a version made to fit (14 December 2026)
 
 - `retime::makeFitPlan (edit, version, from, to, handleSeconds, folder, length, isLtc)`: on a copy, `replaceRangeRippled (version, from, to)`,

@@ -128,7 +128,8 @@ public:
         for (auto& a : e.areas)                                                // 3.50.0: each end of a volume area stays over its music (an area whose music is now
             if (const auto it = areas.find (a.id); it != areas.end())         //  the other way round - a shuffle took one end past the other - covers what lies between)
             {
-                a.from = smp (it->second.first); a.to = smp (it->second.second);
+                a.from = smp (it->second.first);
+                a.to = a.fade == VolumeArea::kFadeOut ? smp (it->second.second - 1) + 1 : smp (it->second.second);      // (4.2.17: a long fade-out ends with its last sample of music, not with what follows it)
                 if (a.to < a.from) std::swap (a.from, a.to);
             }
     }

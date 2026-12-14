@@ -4340,6 +4340,175 @@ int main()
         CHECK (! text.contains ("pinnedLeft") && ! text.contains ("pinnedRight") && ! text.contains ("pinLeftWidth") && ! text.contains ("pinRightWidth"));
     }
 
+    SECTION ("4.2.17 long fades: the fade at the end / the start of the edit across the joins; a volume change's glides outside the marked part");
+    {
+        const juce::int64 S = 48000;
+        Project q; q.setInputCount (2); q.setOutputCount (2); q.tracks.clear(); q.buses.clear();
+        const juce::Uuid tA = q.addTrack ("A", TrackFormat::Mono, 0).id, tB = q.addTrack ("B", TrackFormat::Mono, 1).id;
+        auto piece = [&] (juce::int64 len)
+        {
+            EditRegion r; r.id = juce::Uuid(); r.takeId = juce::Uuid(); r.takeName = "t"; r.sampleRate = 48000.0; r.srcIn = S * 30; r.srcOut = S * 30 + len; r.sourceLength = S * 600;
+            for (auto* t : { &tA, &tB }) { RegionFile f; f.trackId = *t; f.file = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("t.wav"); r.files.push_back (f); }
+            return r;
+        };
+        auto near = [] (double a, double b) { return std::abs (a - b) < 1.0e-6; };
+        auto& tw = q.addTakeWindow ("W");
+        const auto eid = q.addEdit ("E", tw.id).id;
+        auto E = [&] () -> EditDef& { return *q.findEdit (eid); };
+        E().insertRegion (piece (S * 10)); E().insertRegion (piece (S * 4)); E().insertRegion (piece (S * 2));      // 0 - 10 s, 10 - 14 s, 14 - 16 s
+        // what track A plays at t, as the player works it out: every piece heard there (a crossfade has two), each through its own fades,
+        // its own level and what the edit lays over it, added
+        auto heard = [&] (const EditDef& e, juce::int64 t)
+        {
+            float sum = 0.0f;
+            for (auto& sg : segmentsForEdit (q, e))
+            {
+                if (q.tracks[(size_t) sg.trackIndex].id != tA || t < sg.begin || t >= sg.end) continue;
+                float g = sg.gainAt (t);
+                if (sg.fadeInLen > 0)  g *= t < sg.fadeInStart ? 0.0f : t >= sg.fadeInStart + sg.fadeInLen ? 1.0f : fadeGain (sg.inCurve, (float) (t - sg.fadeInStart) / (float) sg.fadeInLen, true);
+                if (sg.fadeOutLen > 0) g *= t < sg.fadeOutStart ? 1.0f : t >= sg.fadeOutStart + sg.fadeOutLen ? 0.0f : fadeGain (sg.outCurve, (float) (t - sg.fadeOutStart) / (float) sg.fadeOutLen, false);
+                sum += g;
+            }
+            return sum;
+        };
+        // the same edit without its long fades: what they lie on top of
+        auto plain = [] (EditDef e) { e.areas.erase (std::remove_if (e.areas.begin(), e.areas.end(), [] (const VolumeArea& a) { return a.fade != 0; }), e.areas.end()); return e; };
+        // every sample asked about plays what the edit without the long fade plays there, times 'env'
+        auto lies = [&] (const EditDef& e, std::function<float (juce::int64)> env)
+        {
+            const auto base = plain (e); bool ok = true;
+            for (juce::int64 t = 0; t < e.lengthSamples() + S / 10; t += 997)
+                ok = ok && std::abs (heard (e, t) - heard (base, t) * env (t)) < 1.0e-5f;
+            for (auto& r : e.regions) for (juce::int64 d : { (juce::int64) -700, (juce::int64) -1, (juce::int64) 0, (juce::int64) 1, (juce::int64) 700 })      // (and through every join's crossfade)
+                { const auto t = juce::jmax ((juce::int64) 0, r.startSample + d); ok = ok && std::abs (heard (e, t) - heard (base, t) * env (t)) < 1.0e-5f; }
+            return ok;
+        };
+
+        // ---- the fade-out at the end: inside the last piece it is that piece's own fade, as it always was
+        {
+            CHECK (near (E().setEdgeFadeLength (true, 1.0), 1.0) && E().areas.empty() && near (E().regions[2].outStart, -1.0) && near (E().regions[2].outEnd, 0.0));
+            CHECK (near (E().edgeFadeLength (true), 1.0) && E().edgeLongFade (true) == -1);
+            CHECK (near (E().setEdgeFadeLength (true, 2.0 - 0.015), 2.0 - 0.015) && E().areas.empty());      // (as much as there is beside the piece's fade-in)
+        }
+        // ---- longer than the piece: a long fade of the edit, over the joins under it, on top of the pieces and their crossfades
+        {
+            CHECK (near (E().setEdgeFadeLength (true, 5.0), 5.0));
+            CHECK (E().areas.size() == 1 && E().areas[0].fade == VolumeArea::kFadeOut && E().areas[0].from == S * 11 && E().areas[0].to == S * 16 && ! E().areas[0].isEmpty());
+            CHECK (near (E().regions[2].outStart, -kDefaultEdgeFade) && near (E().regions[2].outEnd, 0.0));      // (the piece keeps the short fade every end has)
+            CHECK (E().edgeLongFade (true) == 0 && near (E().edgeFadeLength (true), 5.0) && E().edgeLongFade (false) == -1);
+            auto env = [&] (FadeCurve c, juce::int64 from, juce::int64 to) { return [=] (juce::int64 t) { return t < from ? 1.0f : t >= to ? 0.0f : EditRegion::fadeGainFor (c, (float) (t - from) / (float) (to - from), false); }; };
+            CHECK (lies (E(), env (FadeCurve::EqualPower, S * 11, S * 16)));
+            CHECK (heard (E(), S * 10 + S / 2) == 1.0f && std::abs (heard (E(), S * 13 + S / 2) - std::sqrt (0.5f)) < 1.0e-4f);     // full level before it; half way down its equal-power curve, a piece before the last
+            CHECK (heard (E(), S * 15) > 0.0f && heard (E(), S * 15) < heard (E(), S * 13) && heard (E(), S * 16 - 1) < 0.01f);
+            // its curve is the curve of the last piece's fade-out: choosing another there changes the whole fade
+            E().regions[2].setOutCurve (FadeCurve::Linear);
+            CHECK (lies (E(), env (FadeCurve::Linear, S * 11, S * 16)) && std::abs (heard (E(), S * 13 + S / 2) - 0.5f) < 1.0e-4f);
+            E().regions[2].setOutCurve (FadeCurve::EqualPower);
+            // only on the pieces: the area lists know nothing of it (no level line, no volume change to click on)
+            AreaGain g; CHECK (! E().areas[0].gainFor (tA, 48000.0, g) && E().areaGainAt (tA, S * 15) == 1.0f && E().areaGainsFor (tA, 0, S * 16).empty());
+            CHECK (E().gainsOver (tA, S * 10, S * 14, E().regions[1]).size() == 1 && E().gainsOver (tA, 0, S * 10, E().regions[0]).empty());      // (the first piece ends before it begins)
+            // no further than the start of the edit; and dragged back inside the piece it is the piece's own fade again
+            CHECK (near (E().setEdgeFadeLength (true, 100.0), 16.0) && E().areas.size() == 1 && E().areas[0].from == 0 && E().areas[0].to == S * 16);
+            CHECK (near (E().setEdgeFadeLength (true, 0.5), 0.5) && E().areas.empty() && near (E().regions[2].outStart, -0.5));
+            // the trim editor's length box does the same
+            CHECK (near (E().setFadeLength (3, true, 6.0), 6.0) && E().areas.size() == 1 && E().areas[0].from == S * 10 && near (E().edgeFadeLength (true), 6.0));
+            CHECK (near (E().setFadeLength (3, true, 0.2), 0.2) && E().areas.empty() && near (E().regions[2].outStart, -0.2));
+        }
+        // ---- it stays where its music is
+        {
+            E().setEdgeFadeLength (true, 5.0);
+            const auto id = E().areas[0].id;
+            // saved and read back; part of undo
+            Project back; CHECK (back.fromVar (q.toVar()));
+            auto* be = back.findEdit (eid);
+            CHECK (be != nullptr && be->areas.size() == 1 && be->areas[0].id == id && be->areas[0].fade == VolumeArea::kFadeOut && be->areas[0].from == S * 11 && be->areas[0].to == S * 16);
+            const auto h0 = Project::undoHash (E()); auto none = plain (E()); CHECK (Project::undoHash (none) != h0);
+            // a take added after it plays as it is: the fade stays over the music it was made on
+            {
+                auto e = E();
+                e.insertRegion (piece (S * 3));                                           // 16 - 19 s
+                CHECK (e.regions.size() == 4 && e.areas.size() == 1 && e.areas[0].from == S * 11 && e.areas[0].to == S * 16);
+                juce::int64 f = 0, t = 0; int k = -1; CHECK (e.longFadeSpan (e.areas[0], f, t, &k) && k == 2 && f == S * 11 && t == S * 16);
+                CHECK (e.edgeLongFade (true) == -1 && e.gainsOver (tA, S * 16 - 720, S * 19, e.regions[3]).empty());
+                CHECK (heard (e, S * 17) == 1.0f && heard (e, S * 16 + 2000) == 1.0f && heard (e, S * 13 + S / 2) < 0.8f);
+                bool ok = true;                                                           // (through the new join: the new take's own fade-in and nothing else - the faded music is silent)
+                for (juce::int64 t2 = S * 16; t2 < S * 16 + 1000; t2 += 37)                // (from the join on: before it the last of the faded music is still there, next to nothing)
+                    ok = ok && std::abs (heard (e, t2) - (t2 >= S * 16 + 720 ? 1.0f : EditRegion::fadeGainFor (FadeCurve::EqualPower, (float) (t2 - (S * 16 - 720)) / 1440.0f, true))) < 1.0e-5f;
+                for (auto& sg : segmentsForEdit (q, e)) if (sg.begin >= S * 16 - 1000 && q.tracks[(size_t) sg.trackIndex].id == tA) ok = ok && sg.areaGains.empty();
+                CHECK (ok);
+                e.regions.pop_back(); e.hardenEnds(); e.clampAll();                       // taken away again: it is the fade at the end once more
+                CHECK (e.edgeLongFade (true) == 0 && near (e.edgeFadeLength (true), 5.0));
+            }
+            // the end of the last piece trimmed: the fade ends where the piece ends now, as long as it was
+            {
+                auto e = E();
+                e.regions[2].srcOut -= S / 2;                                             // the edit ends at 15.5 s
+                juce::int64 f = 0, t = 0; CHECK (e.longFadeSpan (e.areas[0], f, t) && t == S * 15 + S / 2 && f == S * 10 + S / 2);
+                CHECK (heard (e, S * 10 + S / 4) == 1.0f && heard (e, S * 15 + S / 2 - 1) < 0.01f && std::abs (heard (e, S * 13) - std::sqrt (0.5f)) < 1.0e-4f);
+                e.clampAll();
+                CHECK (e.areas.size() == 1 && e.areas[0].to == S * 15 + S / 2 && e.areas[0].from == S * 10 + S / 2);
+                e.regions[2].srcOut += S;                                                 // ... and made longer: 16.5 s
+                CHECK (e.longFadeSpan (e.areas[0], f, t) && t == S * 16 + S / 2 && f == S * 11 + S / 2);
+            }
+            // music put in before it: it moves along with its music; the last piece taken away: it is the fade of what is now the end
+            {
+                auto e = E();
+                e.insertIndex = 0; e.insertRegion (piece (S * 3));
+                CHECK (e.areas.size() == 1 && e.areas[0].from == S * 14 && e.areas[0].to == S * 19 && e.edgeLongFade (true) == 0);
+                auto d = E();
+                d.regions.pop_back(); d.hardenEnds(); d.clampAll();
+                CHECK (d.areas.size() == 1 && d.areas[0].to == S * 14 && d.areas[0].from == S * 9 && d.edgeLongFade (true) == 0);
+                d.regions.clear(); d.clampAll(); CHECK (d.areas.empty());                 // (nothing left to fade)
+            }
+            // a part under it replaced by a longer version: the fade still covers the same music, and ends at the end
+            {
+                auto e = E();
+                e.replaceRangeRippled (piece (S * 3), S * 12, S * 13);                    // 1 s of the middle piece becomes 3 s: the edit ends at 18 s
+                CHECK (e.lengthSamples() == S * 18 && e.areas.size() == 1 && e.areas[0].from == S * 11 && e.areas[0].to == S * 18 && e.edgeLongFade (true) == 0);
+            }
+            E().setEdgeFadeLength (true, 0.025);
+            CHECK (E().areas.empty());
+        }
+        // ---- the fade-in at the start of the edit, the same the other way round
+        {
+            CHECK (near (E().setEdgeFadeLength (false, 3.0), 3.0) && E().areas.empty() && near (E().regions[0].inEnd, 3.0));
+            CHECK (near (E().setEdgeFadeLength (false, 12.0), 12.0) && E().areas.size() == 1 && E().areas[0].fade == VolumeArea::kFadeIn && E().areas[0].from == 0 && E().areas[0].to == S * 12);
+            CHECK (near (E().regions[0].inStart, 0.0) && near (E().regions[0].inEnd, kDefaultEdgeFade) && E().edgeLongFade (false) == 0 && near (E().edgeFadeLength (false), 12.0));
+            CHECK (lies (E(), [&] (juce::int64 t) { return t >= S * 12 ? 1.0f : EditRegion::fadeGainFor (FadeCurve::EqualPower, (float) t / (float) (S * 12), true); }));
+            CHECK (heard (E(), S * 13) == 1.0f && std::abs (heard (E(), S * 6) - std::sqrt (0.5f)) < 1.0e-4f && heard (E(), S * 11) < 1.0f && heard (E(), S * 11) > heard (E(), S * 6));
+            // both at once: they cross in the middle, and each does its part
+            E().setEdgeFadeLength (true, 8.0);
+            CHECK (E().areas.size() == 2 && E().edgeLongFade (true) >= 0 && E().edgeLongFade (false) >= 0);
+            CHECK (std::abs (heard (E(), S * 10 + 5000) - EditRegion::fadeGainFor (FadeCurve::EqualPower, (float) (S * 10 + 5000) / (float) (S * 12), true)
+                                                         * EditRegion::fadeGainFor (FadeCurve::EqualPower, (float) (S * 2 + 5000) / (float) (S * 8), false)) < 1.0e-4f);
+            CHECK (near (E().setFadeLength (0, false, 0.1), 0.1) && E().areas.size() == 1 && E().edgeLongFade (false) == -1 && near (E().regions[0].inEnd, 0.1));
+            E().setEdgeFadeLength (true, 0.025); CHECK (E().areas.empty());
+        }
+        // ---- a volume change: what is marked is the part at the full level, the glides lie outside it
+        {
+            VolumeArea a; a.setDb (tA, 4.0f);
+            a.setAround (S * 10, S * 15, 1.0, 1.0, 48000.0);                              // 5 s marked, 1 s each side: 7 s of changed audio
+            CHECK (a.from == S * 9 && a.to == S * 16 && near (a.fadeIn, 1.0) && near (a.fadeOut, 1.0));
+            AreaGain g; CHECK (a.gainFor (tA, 48000.0, g));
+            const float top = dbToLinear (4.0f), half = 1.0f + (top - 1.0f) * 0.5f;
+            CHECK (g.at (S * 9 - 1) == 1.0f && g.at (S * 9) == 1.0f && std::abs (g.at (S * 9 + S / 2) - half) < 1.0e-4f);
+            CHECK (g.at (S * 10) == top && g.at (S * 12) == top && g.at (S * 15 - 1) == top && std::abs (g.at (S * 15) - top) < 1.0e-6f);      // the whole of what was marked
+            CHECK (std::abs (g.at (S * 15 + S / 2) - half) < 1.0e-4f && g.at (S * 16) == 1.0f);
+            juce::int64 fa = 0, fb = 0; a.flatPart (48000.0, fa, fb); CHECK (fa == S * 10 && fb == S * 15);
+            // at the two ends of the edit a glide is as long as there is room for
+            a.setAround (S / 2, S * 3, 1.0, 0.0, 48000.0);                               CHECK (a.from == 0 && a.to == S * 3 && near (a.fadeIn, 0.5) && near (a.fadeOut, 0.0));
+            a.setAround (S * 10, S * 15, 1.0, 2.0, 48000.0, S * 16);                     CHECK (a.from == S * 9 && a.to == S * 16 && near (a.fadeOut, 1.0));
+            a.setAround (S * 10, S * 15, 1.0, 2.0, 48000.0, S * 14);                     CHECK (a.to == S * 15 && near (a.fadeOut, 0.0));      // (never shorter than what was marked)
+            a.setAround (S * 10, S * 15, 0.0, 0.0, 48000.0);                             CHECK (a.from == S * 10 && a.to == S * 15);
+            // an area from before (its glides inside its ends) is what it was, and reads as its full-level part
+            VolumeArea o; o.setDb (tA, -3.0f); o.from = S * 10; o.to = S * 20; o.fadeIn = 1.0; o.fadeOut = 2.0;
+            o.flatPart (48000.0, fa, fb); CHECK (fa == S * 11 && fb == S * 18);
+            VolumeArea n = o; n.setAround (fa, fb, 1.0, 2.0, 48000.0);                   CHECK (n.from == o.from && n.to == o.to && near (n.fadeIn, 1.0) && near (n.fadeOut, 2.0));
+            o.fadeIn = 30.0; o.fadeOut = 10.0;                                           // (two glides that had to share it: nothing at the full level)
+            o.flatPart (48000.0, fa, fb); CHECK (fa == fb && std::abs (fa - (S * 10 + S * 15 / 2)) <= 1);
+        }
+    }
+
     SECTION ("4.2.14 a fade given a length (the trim editor's boxes): centred at a join, its outer end kept at the edit's ends, kept inside the take's audio");
     {
         const double rate = 48000.0;

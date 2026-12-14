@@ -194,6 +194,18 @@ public:
             // cut the edit's longest piece in three.
             add ("editwindow-fx", [this, edit] { fxJoins (edit, true); if (app.showEdit) app.showEdit (edit); });
             add ("editwindow-fx-hidden", [this, edit] { fxJoins (edit, false); if (app.showEdit) app.showEdit (edit); });
+            // 4.2.17: long fades - the final fade-out over the last 60 % of the edit and the opening fade-in over its first fifth, across the fx
+            // joins made above (the white slopes over the banners, the tints down the tracks)
+            add ("editwindow-longfade", [this, edit]
+            {
+                fxJoins (edit, true);
+                if (auto* e = app.project.findEdit (edit); e != nullptr && e->sampleRate > 0.0)
+                {
+                    const double len = (double) e->lengthSamples() / e->sampleRate;
+                    e->setEdgeFadeLength (true, len * 0.6); e->setEdgeFadeLength (false, len * 0.2);
+                }
+                if (app.showEdit) app.showEdit (edit);
+            });
             // 3.87.0: the ReHarmoniSer's Section ReFinement with two made-up voices found - named by their tracks, the target said in full - and then
             // with the wide one ticked, so the warning and its button show (the Loop button is pressed only to have the window looked at again, once
             // the audio is in)

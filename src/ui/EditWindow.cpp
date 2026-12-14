@@ -1639,6 +1639,25 @@ public:
             g.drawText (juce::String (editNumber), badge, juce::Justification::centred);
         }
 
+        // 4.2.17: the edit's long fades (VolumeArea::fade) - the fade at its end or its start made longer than its piece. Tinted down the rows like a
+        // piece's fade (orange out, yellow in) and drawn as the same white slope, here across every piece's banner it lies over.
+        for (auto& a : e->areas)
+        {
+            juce::int64 f = 0, t = 0;
+            if (a.fade == 0 || ! e->longFadeSpan (a, f, t)) continue;
+            const bool out = a.fade == VolumeArea::kFadeOut;
+            const int xa = xOf ((double) f / rate), xb = xOf ((double) t / rate);
+            if (xb < clip.getX() - 2 || xa > clip.getRight() + 2) continue;
+            g.setColour (out ? juce::Colour (0x44ff9d2e) : juce::Colour (0x44ffd24a));
+            g.fillRect (juce::Rectangle<int> (xa, top, juce::jmax (2, xb - xa), rowsEnd - top));
+            if (lanesVisible)
+            {
+                const float y0 = (float) rulerH + 12.0f, y1 = (float) (rulerH + kLaneH) - 3.0f;      // (the banners' lane: full level at the top)
+                g.setColour (juce::Colours::black.withAlpha (0.35f)); g.drawLine ((float) xa, out ? y0 + 1.0f : y1 + 1.0f, (float) xb, out ? y1 + 1.0f : y0 + 1.0f, 1.0f);
+                g.setColour (juce::Colours::white.withAlpha (0.9f));  g.drawLine ((float) xa, out ? y0 : y1, (float) xb, out ? y1 : y0, 1.4f);
+            }
+        }
+
         // overdubs: narrower pieces in the middle of each track row, laid over the edit
         for (auto& r : e->overdubs)
         {
@@ -2156,6 +2175,7 @@ public:
                 if (app.isPlaying()) app.stopPlayback();
                 fadeDrag = isIn ? 1 : 2; fadeId = fr->id;
                 fadeBase = isIn ? juce::jmax (0.0, fr->inEnd) : juce::jmax (0.0, -fr->outStart);
+                if (ed->indexOf (fr->id) >= 0) fadeBase = ed->edgeFadeLength (! isIn);          // (4.2.17: the start / the end of the edit - its long fade, if it has one)
                 selectedRegion = fr->id; selectedRegions = { fr->id }; selectedJoin = -1;
                 repaint(); return;
             }
@@ -2384,10 +2404,17 @@ public:
             {
                 const double rt = juce::jmax (1.0, ed->sampleRate);
                 const double dx = e.getDistanceFromDragStartX() / pixelsPerSecond;
-                const double len = juce::jlimit (0.0, (double) r->length() / rt, fadeBase + (fadeDrag == 1 ? dx : -dx));
-                if (fadeDrag == 1) { r->inStart = 0.0; r->inEnd = len; } else { r->outStart = -len; r->outEnd = 0.0; }
                 const int idx = ed->indexOf (fadeId);
-                if (idx >= 0) ed->clampFades (idx);
+                if (idx >= 0)
+                    // 4.2.17 (asked for on 14 December 2026: "if I want to make the fade out start at 04:27 I can just drag it to that position"):
+                    // the fade at the start / the end of the edit is as long as it is dragged - past the piece's other end it goes on across the
+                    // joins, as a long fade of the edit (EditDef::setEdgeFadeLength). It used to stop at the length of its piece.
+                    ed->setEdgeFadeLength (fadeDrag == 2, juce::jmax (0.0, fadeBase + (fadeDrag == 1 ? dx : -dx)));
+                else
+                {
+                    const double len = juce::jlimit (0.0, (double) r->length() / rt, fadeBase + (fadeDrag == 1 ? dx : -dx));
+                    if (fadeDrag == 1) { r->inStart = 0.0; r->inEnd = len; } else { r->outStart = -len; r->outEnd = 0.0; }
+                }
                 app.project.markDirty(); repaint();
             }
             return;
@@ -3731,7 +3758,7 @@ private:
                 }
                 bool underArea = false;
                 for (auto& a : ed.areas)
-                    if (a.to > r.startSample && a.from < r.endSample())
+                    if (a.fade == 0 && a.to > r.startSample && a.from < r.endSample())           // (4.2.17: not a long fade - it has no level to write there)
                     {
                         juce::int64 fin = 0, fout = 0; a.fades (rate, fin, fout);
                         for (juce::int64 t : { a.from - 1, a.from, a.from + fin, a.to - fout, a.to - 1, a.to }) at.push_back (t - r.startSample);
@@ -3952,7 +3979,7 @@ private:
             if (! groupHasEnd[grp]) out[idx].x1 = juce::jmax (out[idx].x1, groupPieceEnd[grp]);
             out[idx].boxes = boxesFor (groupRows[grp], out[idx].x0, out[idx].x1);
         }
-        for (auto& a : ed.areas) { GainHit hit; hit.areaId = a.id; out.push_back (areaUnit (a, hit)); }      // 3.50.0: the volume areas
+        for (auto& a : ed.areas) { if (a.fade != 0) continue; GainHit hit; hit.areaId = a.id; out.push_back (areaUnit (a, hit)); }      // 3.50.0: the volume areas (4.2.17: not the long fades)
         return out;
     }
     /** 3.18.5 (3.45.0: the triangle, or the edge of the box round the tracks it moves): the volume change under 'p', if any. */
@@ -4020,6 +4047,18 @@ private:
         m.addItem (2, "Change volume between fades (this take only)...");
         m.addSeparator();
         m.addItem (3, "Remove all volume changes in this piece", hasGains);
+        // 4.2.17: a long fade of the edit over the place clicked can be taken off here - the way to it once a take has been added after it, when
+        // the corner at the end of the edit is the new take's
+        juce::Uuid longFadeId = juce::Uuid::null();
+        if (! isOver)
+            for (auto& a : ed.areas)
+            {
+                juce::int64 lf = 0, lt = 0; const juce::int64 at = piece->startSample + rel;
+                if (a.fade == 0 || ! ed.longFadeSpan (a, lf, lt) || at < lf || at >= lt) continue;
+                longFadeId = a.id;
+                m.addItem (14, a.fade == VolumeArea::kFadeOut ? "Remove the long fade-out over this music" : "Remove the long fade-in over this music");
+                break;
+            }
         m.addSeparator();
         m.addItem (9, "Find other versions of the part between the 1/2 marks...", haveRange && rangeFrom >= piece->startSample && rangeTo <= piece->endSample());
         if (isOver) { m.addSeparator(); m.addItem (4, "Delete this overdub"); }
@@ -4071,7 +4110,7 @@ private:
         auto* appPtr = &app;
         juce::Component::SafePointer<juce::Component> self (this);
         juce::Component::SafePointer<EditTimeline> me (this);
-        m.showMenuAsync (juce::PopupMenu::Options(), [appPtr, eid, rid, rel, self, rangeFrom, rangeTo, redrawFiles, hit, me, snipB, isOver] (int r)
+        m.showMenuAsync (juce::PopupMenu::Options(), [appPtr, eid, rid, rel, self, rangeFrom, rangeTo, redrawFiles, hit, me, snipB, isOver, longFadeId] (int r)
         {
             if (r == 50)
             {
@@ -4098,6 +4137,11 @@ private:
             }
             else if (r == 2) showVolumeChange (*appPtr, eid, rid, 0);
             else if (r == 3) { p2->gains.clear(); p2->normaliseIn = false; appPtr->project.changed(); }
+            else if (r == 14)                                                         // 4.2.17
+            {
+                ed2->areas.erase (std::remove_if (ed2->areas.begin(), ed2->areas.end(), [&] (const VolumeArea& a) { return a.fade != 0 && a.id == longFadeId; }), ed2->areas.end());
+                appPtr->project.changed();
+            }
             else if (r == 7) showNewVolumeArea (*appPtr, eid, rangeFrom, rangeTo, true);
             else if (r == 5) fixtools::relinkEdit (*appPtr, eid, rid, self.getComponent());
             else if (r == 6) { p2->waiting = WaitingPiece(); appPtr->project.changed(); }

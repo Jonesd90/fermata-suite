@@ -315,8 +315,12 @@ struct AreaGain
 {
     juce::int64 from = 0, to = 0, in = 0, out = 0;      // timeline samples; 'in' and 'out' are the lengths of the fades
     float gain = 1.0f;
+    int fade = 0;                                       // 4.2.17: a LONG FADE of the edit (VolumeArea::fade) over a piece - kFadeOut: full level before 'from', down to
+    FadeCurve curve = FadeCurve::EqualPower;            // silence at 'to' along 'curve', silent after; kFadeIn: silent before 'from', up to full level at 'to'
     float at (juce::int64 t) const noexcept
     {
+        if (fade == 1) return t < from ? 1.0f : t >= to ? 0.0f : EditRegion::fadeGainFor (curve, (float) (t - from) / (float) (to - from), false);
+        if (fade == 2) return t < from ? 0.0f : t >= to ? 1.0f : EditRegion::fadeGainFor (curve, (float) (t - from) / (float) (to - from), true);
         if (t < from || t >= to) return 1.0f;
         if (in > 0 && t < from + in)  return 1.0f + (gain - 1.0f) * (float) (t - from) / (float) in;
         if (out > 0 && t >= to - out) return 1.0f + (gain - 1.0f) * (float) (to - t) / (float) out;
@@ -339,6 +343,18 @@ struct VolumeArea
     double fadeIn = 0.0, fadeOut = 0.0;                 // seconds
     std::vector<std::pair<juce::Uuid, float>> db;       // track -> dB (kOff and below: silent). A track that is not listed is left alone.
     static constexpr float kOff = -100.0f;
+    /** 4.2.17 (asked for on 14 December 2026: "the final 'fade out' can exist across the fx fades? But also take fades (or any fades for that
+        matter). So ... if I want to make the fade out start at 04:27 I can just drag it to that position"): a LONG FADE of the edit - the fade
+        at its end (kFadeOut) or at its start (kFadeIn) made longer than the last / first piece, across whatever joins lie under it. Until now
+        a fade belonged to one piece and stopped at that piece's other end. A long fade is kept as one of these: from 'from' to 'to' of the
+        timeline, on every track (no 'db', no glides of its own), lying ON TOP of the pieces and of their crossfades, which stay as they are.
+        Being an area it rides with the music through every change, is part of undo and is saved with the others. What it does not keep is
+        its curve and exactly where it ends: both are read from the piece it ends at (EditDef::longFadeSpan) - a fade-out ends where that
+        piece ends and has that piece's fade-out curve, so trimming the end of the piece or choosing another curve for its fade carries the
+        long fade along. The piece itself keeps the short fade every end has (kDefaultEdgeFade). An older fermata reads an area without
+        'db' as empty: it plays without the long fade, with that short fade, and drops it when it saves. */
+    int fade = 0;
+    static constexpr int kFadeOut = 1, kFadeIn = 2;
 
     float dbOf (const juce::Uuid& track) const noexcept { for (auto& d : db) if (d.first == track) return d.second; return 0.0f; }
     bool touches (const juce::Uuid& track) const noexcept { return std::abs (dbOf (track)) >= 0.005f; }
@@ -350,7 +366,7 @@ struct VolumeArea
             if (db[i].first == track) { if (std::abs (v) < 0.005f) db.erase (db.begin() + (long) i); else db[i].second = v; return; }
         if (std::abs (v) >= 0.005f) db.push_back ({ track, v });
     }
-    bool isEmpty() const noexcept { return to <= from || db.empty(); }
+    bool isEmpty() const noexcept { return to <= from || (fade == 0 && db.empty()); }
     /** The two fades in samples. When they are longer than the area between them they share it in proportion. */
     void fades (double rate, juce::int64& in, juce::int64& out) const noexcept
     {
@@ -363,10 +379,34 @@ struct VolumeArea
             out = len - in;
         }
     }
+    /** 4.2.17 (asked for on 14 December 2026: "the time chosen by the user to fade in and out ... should be faded fully by the time it gets to
+        the 1/2 marker. E.g. if the user selects 5 seconds of audio with 1 second fade in and out, the total change results in 7 seconds of
+        changed audio: 5 seconds at the volume specified and 1 second either side getting to the volume amount"): the area made from its
+        FULL-LEVEL part [flatFrom, flatTo) - what the user marked - with its two glides OUTSIDE it: it begins 'in' seconds before flatFrom and
+        ends 'out' seconds after flatTo. (Until now the marks were the area's own ends and the glides lay inside them, so the level was only
+        reached after mark 1 and left again before mark 2.) A glide is as long as there is room for: not before 0:00, and not past 'limit'
+        (the end of the edit; 0 or less: no limit) - 'fadeIn' and 'fadeOut' say what they came to. What is kept is as before - the area's
+        ends and the lengths of its glides - so an area made by an older fermata plays as it did, and reads here as its full-level part. */
+    void setAround (juce::int64 flatFrom, juce::int64 flatTo, double in, double out, double rate) { setAround (flatFrom, flatTo, in, out, rate, 0); }
+    void setAround (juce::int64 flatFrom, juce::int64 flatTo, double in, double out, double rate, juce::int64 limit)
+    {
+        rate = juce::jmax (1.0, rate);
+        flatFrom = juce::jmax ((juce::int64) 0, flatFrom); flatTo = juce::jmax (flatFrom, flatTo);
+        from = juce::jmax ((juce::int64) 0, flatFrom - (juce::int64) std::llround (juce::jmax (0.0, in) * rate));
+        to = flatTo + (juce::int64) std::llround (juce::jmax (0.0, out) * rate);
+        if (limit > 0) to = juce::jmax (flatTo, juce::jmin (to, limit));
+        fadeIn = (double) (flatFrom - from) / rate; fadeOut = (double) (to - flatTo) / rate;
+    }
+    /** The part of it at its full level: after the fade in, before the fade out (setAround's flatFrom and flatTo). */
+    void flatPart (double rate, juce::int64& a, juce::int64& b) const noexcept
+    {
+        juce::int64 in = 0, out = 0; fades (rate, in, out);
+        a = from + in; b = juce::jmax (a, to - out);
+    }
     /** What it gives 'track' along the timeline; false when it does not touch the track. */
     bool gainFor (const juce::Uuid& track, double rate, AreaGain& g) const noexcept
     {
-        if (to <= from || ! touches (track)) return false;
+        if (fade != 0 || to <= from || ! touches (track)) return false;      // (a long fade is given to the pieces it lies over: EditDef::gainsOver)
         g.from = from; g.to = to; fades (rate, g.in, g.out); g.gain = dbToLinear (dbOf (track));
         return true;
     }
@@ -488,6 +528,103 @@ struct EditDef
         for (auto& a : areas)
             if (t >= a.from && t < a.to) { AreaGain x; if (a.gainFor (track, sampleRate, x)) g *= x.at (t); }
         return g;
+    }
+    // ---- 4.2.17: long fades (see VolumeArea::fade) ----
+    /** Where a long fade lies NOW, and the piece it belongs to. A fade-out belongs to the last piece that begins before its end: it ends where
+        that piece ends, whatever has been done to the piece's end since, and is as long as it was made. A fade-in belongs to the first piece
+        that ends after its start, and begins where that piece begins. Neither reaches past the other end of the edit. False: no such piece. */
+    bool longFadeSpan (const VolumeArea& a, juce::int64& from, juce::int64& to, int* owner = nullptr) const noexcept
+    {
+        if (a.fade == 0 || a.to <= a.from || regions.empty()) return false;
+        const juce::int64 len = a.to - a.from;
+        int k = -1;
+        if (a.fade == VolumeArea::kFadeOut)
+        {
+            for (int i = 0; i < (int) regions.size(); ++i) if (regions[(size_t) i].startSample < a.to) k = i;
+            if (k < 0) return false;
+            to = regions[(size_t) k].endSample(); from = juce::jmax (to - len, regions.front().startSample);
+        }
+        else
+        {
+            for (int i = 0; i < (int) regions.size() && k < 0; ++i) if (regions[(size_t) i].endSample() > a.from) k = i;
+            if (k < 0) return false;
+            from = regions[(size_t) k].startSample; to = juce::jmin (from + len, regions.back().endSample());
+        }
+        if (owner != nullptr) *owner = k;
+        return to > from;
+    }
+    /** What the edit lays over 'piece' (one of the pieces or an overdub) on 'track' between 'begin' and 'end' of the timeline, for a player:
+        the volume areas (areaGainsFor) and the long fades. A long fade-out is over every piece that begins before its end - not over a take
+        put in after it, which plays as it is - and a long fade-in over every piece that ends after its start. */
+    std::vector<AreaGain> gainsOver (const juce::Uuid& track, juce::int64 begin, juce::int64 end, const EditRegion& piece) const
+    {
+        auto v = areaGainsFor (track, begin, end);
+        for (auto& a : areas)
+        {
+            if (a.fade == 0) continue;
+            AreaGain g; int k = -1;
+            if (! longFadeSpan (a, g.from, g.to, &k)) continue;
+            const bool out = a.fade == VolumeArea::kFadeOut;
+            if (out ? (piece.startSample >= g.to || end <= g.from) : (piece.endSample() <= g.from || begin >= g.to)) continue;
+            g.fade = a.fade; g.curve = out ? regions[(size_t) k].outCurveValue() : regions[(size_t) k].curve;
+            v.push_back (g);
+        }
+        return v;
+    }
+    /** The long fade at the end (out) or at the start of the edit, if it has one: -1 or its place in 'areas'. */
+    int edgeLongFade (bool out) const noexcept
+    {
+        for (int i = 0; i < (int) areas.size(); ++i)
+        {
+            juce::int64 f = 0, t = 0; int k = -1;
+            if (areas[(size_t) i].fade == (out ? VolumeArea::kFadeOut : VolumeArea::kFadeIn) && longFadeSpan (areas[(size_t) i], f, t, &k)
+                && k == (out ? (int) regions.size() - 1 : 0)) return i;
+        }
+        return -1;
+    }
+    /** How long the fade at the end (out) / the start of the edit is, in seconds: the long fade when there is one, otherwise the piece's own. */
+    double edgeFadeLength (bool out) const noexcept
+    {
+        if (regions.empty() || sampleRate <= 0.0) return 0.0;
+        if (const int i = edgeLongFade (out); i >= 0) { juce::int64 f = 0, t = 0; longFadeSpan (areas[(size_t) i], f, t); return (double) (t - f) / sampleRate; }
+        const auto& r = out ? regions.back() : regions.front();
+        return out ? r.outEnd - r.outStart : r.inEnd - r.inStart;
+    }
+    /** Gives the fade at the end (out) / the start of the edit the length 'seconds' - the corner dragged in the edit window, or a length typed in
+        the trim editor. While it fits in the last / first piece beside that piece's other fade it is the piece's own fade, as it always was.
+        Longer than that it is a long fade (VolumeArea::fade) as far as the other end of the edit, and the piece keeps the short fade every
+        end has. Returns the length it has now. */
+    double setEdgeFadeLength (bool out, double seconds)
+    {
+        if (regions.empty() || sampleRate <= 0.0 || ! std::isfinite (seconds)) return 0.0;
+        const int n = (int) regions.size(), i = out ? n - 1 : 0;
+        clampFades (i);
+        auto& r = regions[(size_t) i];
+        const double rate = juce::jmax (1.0, r.sampleRate), len = (double) r.length() / rate;
+        const double room = out ? len - juce::jmax (0.0, r.inEnd) : len + juce::jmin (0.0, r.outStart);                  // (beside the piece's other fade)
+        const double whole = (double) (regions.back().endSample() - regions.front().startSample) / sampleRate;
+        seconds = juce::jlimit (0.0, juce::jmax (0.0, whole), seconds);
+        const int had = edgeLongFade (out);
+        if (seconds <= juce::jmax (0.0, room))
+        {
+            if (had >= 0) areas.erase (areas.begin() + had);
+            if (out) { r.outStart = -seconds; r.outEnd = 0.0; } else { r.inStart = 0.0; r.inEnd = seconds; }
+            clampFades (i);
+            return out ? r.outEnd - r.outStart : r.inEnd - r.inStart;
+        }
+        if (out) { r.outStart = -kDefaultEdgeFade; r.outEnd = 0.0; } else { r.inStart = 0.0; r.inEnd = kDefaultEdgeFade; }
+        clampFades (i);
+        if (had < 0) { VolumeArea a; a.id = juce::Uuid(); a.fade = out ? VolumeArea::kFadeOut : VolumeArea::kFadeIn; areas.push_back (a); }
+        auto& a = areas[(size_t) (had >= 0 ? had : (int) areas.size() - 1)];
+        const juce::int64 l = juce::jmax ((juce::int64) 1, (juce::int64) std::llround (seconds * sampleRate));
+        if (out) { a.to = r.endSample(); a.from = a.to - l; } else { a.from = r.startSample; a.to = a.from + l; }
+        return (double) l / sampleRate;
+    }
+    /** Each long fade's ends are written where it lies now (longFadeSpan); one that has no piece left to belong to is gone. (clampAll) */
+    void settleLongFades()
+    {
+        for (auto& a : areas) { juce::int64 f = 0, t = 0; if (a.fade != 0) { if (longFadeSpan (a, f, t)) { a.from = f; a.to = t; } else a.to = a.from; } }
+        areas.erase (std::remove_if (areas.begin(), areas.end(), [] (const VolumeArea& a) { return a.fade != 0 && a.to <= a.from; }), areas.end());
     }
     bool fixUses (const juce::Uuid& track) const { return fixTracks.empty() || std::find (fixTracks.begin(), fixTracks.end(), track) != fixTracks.end(); }
 
@@ -796,7 +933,8 @@ struct EditDef
         trim editor: 0 = the start of the edit, regions.size() = its end. At a join between two pieces the fade stays centred where it is and
         grows or shrinks equally both sides; at the start of the edit the fade-in keeps its start, at the end the fade-out keeps its end. Where
         that would take it past the take's own audio, or into the piece's other fade, it is moved along just enough; where there is no room for
-        the whole length it is as long as there is room for. Returns the length it has now (seconds); -1 when there is no such fade. */
+        the whole length it is as long as there is room for. Returns the length it has now (seconds); -1 when there is no such fade.
+        4.2.17: the fade-in at the start of the edit and the fade-out at its end can be longer than their piece (setEdgeFadeLength). */
     double setFadeLength (int k, bool outFade, double seconds)
     {
         const int n = (int) regions.size(), i = outFade ? k - 1 : k;
@@ -806,6 +944,12 @@ struct EditDef
         const double rate = juce::jmax (1.0, r.sampleRate), len = (double) r.length() / rate;
         const bool join = k >= 1 && k < n;
         seconds = juce::jmax (0.0, seconds);
+        if (outFade ? k == n : k == 0)                                                        // 4.2.17: the two ends of the edit - as long as wanted
+        {
+            const double room = outFade ? r.outEnd - (r.inEnd - len) : (len + r.outStart) - r.inStart;      // (what the piece has for it, as below)
+            if (seconds > room + 0.5 / rate) return setEdgeFadeLength (outFade, seconds);     // more than that: a long fade, across the joins
+            if (const int had = edgeLongFade (outFade); had >= 0) areas.erase (areas.begin() + had);
+        }
         if (outFade)
         {
             const double lo = r.inEnd - len;                                                  // not before the fade-in has finished
@@ -828,6 +972,7 @@ struct EditDef
     void clampAll()
     {
         for (int i = 0; i < (int) regions.size(); ++i) clampFades (i);
+        settleLongFades();                                                                                                // (4.2.17)
         if (insertIndex > (int) regions.size()) insertIndex = -1;
         if (insertSample >= 0 && (regions.empty() || insertSample >= regions.back().endSample())) insertSample = -1;      // (4.1.0: past the end is the end)
     }
@@ -1312,7 +1457,12 @@ struct EditDef
         // is gone) comes to where that music was; an area left with nothing under it is gone with it.
         const juce::int64 gone = delta < 0 ? from + delta : from;
         auto moved = [&] (juce::int64 t) { return t >= from ? t + delta : (t > gone ? gone : t); };
-        for (auto& a : areas) { a.from = juce::jmax ((juce::int64) 0, moved (a.from)); a.to = juce::jmax ((juce::int64) 0, moved (a.to)); }
+        // (4.2.17: a long fade-out ends WITH its last sample of music - what is put in exactly at its end, a take added after it, does not carry its end along)
+        for (auto& a : areas)
+        {
+            a.from = juce::jmax ((juce::int64) 0, moved (a.from));
+            a.to = juce::jmax ((juce::int64) 0, a.fade == VolumeArea::kFadeOut ? moved (a.to - 1) + 1 : moved (a.to));
+        }
         areas.erase (std::remove_if (areas.begin(), areas.end(), [] (const VolumeArea& a) { return a.to <= a.from; }), areas.end());
     }
 

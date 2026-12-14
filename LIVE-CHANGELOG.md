@@ -8,6 +8,13 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.47
+Built 14 December 2026 (the conversation for both programs), with fermata 4.2.17. Nothing of fermata:Live's own changed.
+
+- **Shared:** `src/core/Edit.h`, `src/core/EditVersions.h`, `src/core/Playback.cpp`, `src/core/Project.cpp` - fermata's long fades (the
+  fade at the end or the start of an edit, across its joins: a volume area with `fade` set) and a volume change made from its full-level
+  part with the fades outside it. fermata:Live makes neither, so nothing it records or plays changes.
+
 ## 0.10.46
 Built 14 December 2026 (the conversation for both programs), with fermata 4.2.16. Nothing of fermata:Live's own changed.
 - **Shared:** `src/core/Edit.h` - a piece put in place of a marked part (fermata's Find other versions) is joined with equal-power fades

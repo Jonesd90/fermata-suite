@@ -2090,6 +2090,7 @@ var Project::editToVarIn (const EditDef& eref, const juce::File& base, bool with
             juce::Array<var> ts;
             for (auto& d : a.db) { var t = obj(); put (t, "track", d.first.toString()); put (t, "db", (double) d.second); ts.add (t); }
             put (ao, "tracks", ts);
+            if (a.fade != 0) put (ao, "fade", a.fade);                                 // 4.2.17: a long fade of the edit (written only for one)
             as.add (ao);
         }
         put (o, "volumeAreas", as);
@@ -2693,6 +2694,7 @@ static std::unique_ptr<EditDef> editFromVarIn (const var& v, const juce::File& b
             a.fadeIn = juce::jmax (0.0, secondsFromVar (av["fadeIn"])); a.fadeOut = juce::jmax (0.0, secondsFromVar (av["fadeOut"]));
             if (auto* ts = av["tracks"].getArray())
                 for (auto& tv : *ts) if (const juce::Uuid t (tv["track"].toString()); ! t.isNull()) a.setDb (t, dbFromVar (tv["db"]));
+            if (const int f = (int) av["fade"]; f == VolumeArea::kFadeOut || f == VolumeArea::kFadeIn) { a.fade = f; a.db.clear(); a.fadeIn = a.fadeOut = 0.0; }      // (4.2.17)
             if (! a.isEmpty()) e->areas.push_back (a);
         }
     e->hardenEnds();                                    // older projects: the ends of the edit get their short fades too
@@ -3169,6 +3171,7 @@ juce::uint64 Project::undoHash (const EditDef& e)
         {
             h.add (a.id); h.add (a.from); h.add (a.to); h.add (a.fadeIn); h.add (a.fadeOut);
             h.count (a.db.size()); for (auto& d : a.db) { h.add (d.first); h.add (d.second); }
+            if (a.fade != 0) h.add (a.fade);                                           // (4.2.17: only for a long fade - the others hash as they did)
         }
     }
     for (auto& g : e.specGains)                                                        // 3.76.0 (only when there are any)

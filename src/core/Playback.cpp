@@ -752,12 +752,19 @@ AutoHoldResult holdAutomatedControls (Project& p, EditDef& e, bool canRestore, c
 std::vector<PlaySegment> segmentsForEdit (const Project& p, const EditDef& e)
 {
     std::vector<PlaySegment> v;
-    for (size_t i = 0; i < e.regions.size(); ++i) addRegionSegments (p, e.regions[i], v, i + 1 < e.regions.size() ? &e.regions[i + 1] : nullptr);
-    for (auto& r : e.overdubs) addRegionSegments (p, r, v, nullptr, true);      // overdubs are simply added: everything plays at the same time
-    if (! e.areas.empty())                                                     // 3.50.0: the volume areas, on top of each piece's own level (never the LTC: it is cut hard and plays as it is)
-        for (auto& s : v)
-            if (juce::isPositiveAndBelow (s.trackIndex, (int) p.tracks.size()) && ! p.tracks[(size_t) s.trackIndex].isLtc)
-                s.areaGains = e.areaGainsFor (p.tracks[(size_t) s.trackIndex].id, s.begin, s.end);
+    // 3.50.0: the volume areas, on top of each piece's own level (never the LTC: it is cut hard and plays as it is). 4.2.17: and the edit's long
+    // fades (VolumeArea::fade), which depend on the piece - a long fade-out is not over a take put in after it (EditDef::gainsOver).
+    auto add = [&] (const EditRegion& r, const EditRegion* next, bool overdub)
+    {
+        const size_t first = v.size();
+        addRegionSegments (p, r, v, next, overdub);
+        if (! e.areas.empty())
+            for (size_t i = first; i < v.size(); ++i)
+                if (auto& s = v[i]; juce::isPositiveAndBelow (s.trackIndex, (int) p.tracks.size()) && ! p.tracks[(size_t) s.trackIndex].isLtc)
+                    s.areaGains = e.gainsOver (p.tracks[(size_t) s.trackIndex].id, s.begin, s.end, r);
+    };
+    for (size_t i = 0; i < e.regions.size(); ++i) add (e.regions[i], i + 1 < e.regions.size() ? &e.regions[i + 1] : nullptr, false);
+    for (auto& r : e.overdubs) add (r, nullptr, true);                         // overdubs are simply added: everything plays at the same time
     return v;
 }
 

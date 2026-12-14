@@ -197,7 +197,8 @@ inline void showVolumeChange (AppContext& app, const juce::Uuid& editId, const j
 
 /** 3.50.0 (asked for on 10 November 2026): the one box for a volume change - a volume AREA of the edit (VolumeArea, Edit.h): so many dB for each
     track it is on, from a start to an end, with a fade in and a fade out. It says what the change does, and everything about it can be changed
-    here: the amounts (a fader for each track: 0 = that track is left alone), where it starts and ends, and both fades. It is heard as it is
+    here: the amounts (a fader for each track: 0 = that track is left alone), where it starts and ends, and both fades (4.2.17: From and To
+    are the part at the full level - the fade in lies before From and the fade out after To, VolumeArea::setAround). It is heard as it is
     changed (Play plays it, from 2 s before to 2 s after). While the box is open the undo history waits: Done is one undo step, Cancel leaves no
     trace.
 
@@ -243,8 +244,13 @@ public:
             else area = VolumeArea();
         }
         else if (const auto* live = e->findArea (st.areaId)) { area = *live; existing = true; }
-        else { area.id = juce::Uuid(); area.from = juce::jmax ((juce::int64) 0, st.from); area.to = juce::jmax (area.from, st.to); area.fadeIn = 0.3; area.fadeOut = st.markedOnly ? 0.3 : 0.0; }
+        // 4.2.17: what was marked is the part at the FULL level - the fade in comes before it and the fade out after it (VolumeArea::setAround).
+        // The marks used to be the area's own ends, with the fades inside them.
+        else { area.id = juce::Uuid(); area.setAround (st.from, juce::jmax (st.from, st.to), 0.3, st.markedOnly ? 0.3 : 0.0, rate, editEnd = e->lengthSamples()); }
         if (area.id.isNull()) area.id = juce::Uuid();
+        editEnd = juce::jmax (e->lengthSamples(), area.to);       // (an area that already reaches past the end of the edit keeps its end)
+        area.flatPart (rate, flatFrom, flatTo);
+        { juce::int64 in = 0, out = 0; area.fades (rate, in, out); area.fadeIn = (double) in / rate; area.fadeOut = (double) out / rate; }      // (the fades as they are: two that had to share the area say what each got)
         // the tracks offered: every track with audio under the area (a new area between the marks: of those, the marked ones), and any the area is on already
         for (auto& t : app.project.tracks)
         {
@@ -273,7 +279,7 @@ public:
     {
         auto r = getLocalBounds().reduced (10);
         title.setBounds (r.removeFromTop (20));
-        summary.setBounds (r.removeFromTop (36));
+        summary.setBounds (r.removeFromTop (52));        // (4.2.17: three lines - the second says more)
         if (info.getText().isNotEmpty()) info.setBounds (r.removeFromTop (58));
         auto bottom = r.removeFromBottom (32);                    // Done first, then Cancel (the "yes" on the left); Play and Remove at the other end
         done_.setBounds (bottom.removeFromLeft (100).reduced (2)); cancel.setBounds (bottom.removeFromLeft (100).reduced (2));
@@ -362,10 +368,10 @@ private:
             ed.onReturnKey = [this] { pending = true; }; ed.onFocusLost = [this] { pending = true; };
             addAndMakeVisible (ed);
         };
-        edit (fromEd, formatTimeShort ((double) area.from / rate, 2), "Where the adjustment begins on the edit's timeline (its fade in starts here). Type a time: 1:33.27");
-        edit (toEd, formatTimeShort ((double) area.to / rate, 2), "Where the adjustment ends (its fade out ends here). Type a time: 2:10.63");
-        edit (fadeInEd, juce::String (area.fadeIn, 2), "Seconds the level takes to glide to the new value at the start (0: it jumps)");
-        edit (fadeOutEd, juce::String (area.fadeOut, 2), "Seconds the level takes to glide back at the end (0: it jumps back)");
+        edit (fromEd, formatTimeShort ((double) flatFrom / rate, 2), "Where the full adjustment begins on the edit's timeline: the level has got there by this time (the fade in comes before it). Type a time: 1:33.27");
+        edit (toEd, formatTimeShort ((double) flatTo / rate, 2), "Where the full adjustment ends: the level starts back from here (the fade out comes after it). Type a time: 2:10.63");
+        edit (fadeInEd, juce::String (area.fadeIn, 2), "Seconds the level takes to glide to the new value, BEFORE 'From' (0: it jumps). At the very start of the edit it is as long as there is room for");
+        edit (fadeOutEd, juce::String (area.fadeOut, 2), "Seconds the level takes to glide back, AFTER 'To' (0: it jumps back). At the very end of the edit it is as long as there is room for");
         play.setButtonText ("Play"); play.setTooltip ("Plays the adjustment, from 2 seconds before it to 2 seconds after it (press again to stop)");
         play.onClick = [this] { togglePlay(); };
         done_.setButtonText ("Done"); cancel.setButtonText ("Cancel"); remove.setButtonText ("Remove this adjustment");
@@ -376,7 +382,7 @@ private:
         for (auto* b : { &play, &done_, &cancel }) addAndMakeVisible (b);
         addChildComponent (remove); remove.setVisible (existing);
         content.setSize (juce::jmax (1, n) * kColW, 330);
-        setSize (juce::jlimit (560, 1000, (n + 1) * kColW + 30), note.isNotEmpty() ? 600 : 540);
+        setSize (juce::jlimit (560, 1000, (n + 1) * kColW + 30), note.isNotEmpty() ? 616 : 556);
         describe();
         startTimerHz (10);                                       // (a fader being dragged is heard as it moves, ten times a second)
     }
@@ -401,19 +407,24 @@ private:
     {
         badField.clear();
         double s = 0.0;
-        juce::int64 from = area.from, to = area.to;
+        // 4.2.17: From and To are the part at the full level; the two fades lie outside it (VolumeArea::setAround)
+        juce::int64 from = flatFrom, to = flatTo;
         if (parseTimeText (fromEd.getText(), s)) from = (juce::int64) std::llround (s * rate); else badField = "From";
         if (parseTimeText (toEd.getText(), s))   to = (juce::int64) std::llround (s * rate);   else badField = "To";
-        if (to <= from + (juce::int64) (0.01 * rate)) { badField = "To (it must come after From)"; from = area.from; to = area.to; }
-        area.from = from; area.to = to;
+        if (to < from) { badField = "To (it must not come before From)"; from = flatFrom; to = flatTo; }
         auto secs = [this] (juce::TextEditor& ed, double& v, const char* name)
         {
             const auto t = ed.getText().trim().replaceCharacter (',', '.').upToFirstOccurrenceOf ("s", false, true).trim();
             if (t.isNotEmpty() && t.containsOnly ("0123456789.")) v = juce::jlimit (0.0, 600.0, t.getDoubleValue()); else badField = name;
         };
-        secs (fadeInEd, area.fadeIn, "Fade in"); secs (fadeOutEd, area.fadeOut, "Fade out");
-        if (! fromEd.hasKeyboardFocus (true)) fromEd.setText (formatTimeShort ((double) area.from / rate, 2), false);
-        if (! toEd.hasKeyboardFocus (true))   toEd.setText (formatTimeShort ((double) area.to / rate, 2), false);
+        double in = area.fadeIn, out = area.fadeOut;
+        secs (fadeInEd, in, "Fade in"); secs (fadeOutEd, out, "Fade out");
+        if (to - from + (juce::int64) std::llround ((in + out) * rate) < (juce::int64) (0.01 * rate))      // (nothing left of it)
+            { badField = "To (it must come after From)"; from = flatFrom; to = flatTo; in = area.fadeIn; out = area.fadeOut; }
+        flatFrom = from; flatTo = to;
+        area.setAround (flatFrom, flatTo, in, out, rate, juce::jmax (editEnd, flatTo));
+        if (! fromEd.hasKeyboardFocus (true)) fromEd.setText (formatTimeShort ((double) flatFrom / rate, 2), false);
+        if (! toEd.hasKeyboardFocus (true))   toEd.setText (formatTimeShort ((double) flatTo / rate, 2), false);
         if (! fadeInEd.hasKeyboardFocus (true))  fadeInEd.setText (juce::String (area.fadeIn, 2), false);
         if (! fadeOutEd.hasKeyboardFocus (true)) fadeOutEd.setText (juce::String (area.fadeOut, 2), false);
     }
@@ -454,9 +465,10 @@ private:
         int pieces = 0;
         if (auto* e = app.project.findEdit (editId)) for (auto& r : e->regions) if (r.endSample() > area.from && r.startSample < area.to) ++pieces;
         juce::int64 in = 0, out = 0; area.fades (rate, in, out);
-        text << "\nFrom " << formatTimeShort ((double) area.from / rate, 2) << " to " << formatTimeShort ((double) area.to / rate, 2)
-             << " (" << juce::String ((double) (area.to - area.from) / rate, 2) << " s), over " << pieces << (pieces == 1 ? " piece" : " pieces")
-             << ".  Fade in " << juce::String ((double) in / rate, 2) << " s, fade out " << juce::String ((double) out / rate, 2) << " s.";
+        text << "\nAt that level from " << formatTimeShort ((double) flatFrom / rate, 2) << " to " << formatTimeShort ((double) flatTo / rate, 2)
+             << " (" << juce::String ((double) (flatTo - flatFrom) / rate, 2) << " s)."
+             << "\nFade in " << juce::String ((double) in / rate, 2) << " s before that, fade out " << juce::String ((double) out / rate, 2) << " s after it: "
+             << juce::String ((double) (area.to - area.from) / rate, 2) << " s in all, over " << pieces << (pieces == 1 ? " piece." : " pieces.");
         if (badField.isNotEmpty()) text << "   (" << badField << " could not be read: it is as it was.)";
         summary.setText (text, juce::dontSendNotification);
     }
@@ -474,6 +486,7 @@ private:
 
     AppContext& app; juce::Uuid editId; double rate = 48000.0; std::function<void()> closeFn;
     VolumeArea area;                                           // the area as the box has it
+    juce::int64 flatFrom = 0, flatTo = 0, editEnd = 0;         // 4.2.17: its part at the full level (the From and To boxes), and the end of the edit (a fade out does not go past it)
     std::vector<EditRegion> beforeRegions; std::vector<VolumeArea> beforeAreas;
     bool begun = false, done = false, pending = false, playing = false, existing = false;
     juce::String badField;

@@ -6,6 +6,63 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.2.17
+Built 14 December 2026 (the conversation for both programs), with Claude Fable. Fades that cross joins; a volume change's fades outside the marks.
+
+Asked for on 14 December 2026, with a video of the final fade-out stopping at an fx join: "Can we please make it so that the fade at the end
+there (so the final 'fade out' can exist across the fx fades? But also take fades (or any fades for that matter). So in this example if I
+want to make the fade out start at 04:27 I can just drag it to that position?" And, with a picture of a volume change: "it isn't able to
+place the fade in until after the selection I chose because there is a fade before it. Can we make it so that those clip fades can go over
+a crossfade too? And the time chosen by the user to fade in and out when doing the right click change the volume should be faded fully by
+the time it gets to the 1/2 marker. E.g. if the user selects 5 seconds of audio with 1 second fade in and out, the total change results in
+7 seconds of changed audio: 5 seconds at the volume specified and 1 second either side getting to the volume amount".
+
+- **The final fade-out can be as long as you drag it.** The corner at the end of the last piece used to stop at the start of that piece
+  (the fx join in the video). Now it carries on to the left across any join - fx joins, takes' crossfades - as far as the start of the
+  edit. The joins under it stay exactly as they are: the long fade lies on top of them. It is drawn as one white slope across the banners
+  and tinted orange down the tracks, like a piece's fade.
+- **The opening fade-in the same**, from the corner at the start of the first piece, to the right.
+- **Its curve is the curve of that end's fade** (the last piece's fade-out, the first piece's fade-in): choose another in the Trim window
+  and the whole long fade has it.
+- **It stays with its music.** Music put in or taken out before it or under it moves or stretches it as it does a volume change; trimming
+  the end of the last piece moves it along; a take added after it plays at full level - the fade stays over the music it was made on. It
+  is part of undo and saved with the edit.
+- **To take a long fade off**: drag the corner back inside its piece, or right-click the music under it - Remove the long fade-out (the
+  way to it once a take has been added after it).
+- **The Trim window's fade-length box** at the start and the end of the edit shows the long fade's length, and a length typed there that
+  is longer than the piece makes one. Reset fades takes it off. (The Trim window's picture still shows only the piece's own short fade.)
+- **A volume change: what you mark is the part at the full level.** The fade in now comes BEFORE mark 1 and the fade out AFTER mark 2, so
+  5 seconds marked with 1 second fades is 7 seconds of changed audio, and the level is fully there from mark to mark. The fades lie over
+  whatever is there - a crossfade, the next piece. (They used to lie inside the marks: the level was only reached after mark 1. Nothing
+  stopped them at a crossfade - that is where they were put.) In the box, From and To are the full-level part, and the summary says how
+  long the whole change is. At the very start or end of the edit a fade is as long as there is room for.
+- **Volume changes made before sound exactly as they did**: what is kept has not changed (the ends of the change and the lengths of its
+  fades), only how the box describes it.
+- Not in this build: long fades in the middle of an edit (either side of a silence) - the edit window has no fade corners there to drag.
+  An exported AAF carries neither volume changes nor long fades (it never carried volume changes).
+- An older fermata opens a project with a long fade and plays it without one (with the short fade every end has); it drops it if it saves.
+- **Shared:** `src/core/Edit.h` - `VolumeArea::fade`, `VolumeArea::setAround` / `flatPart`, `AreaGain::fade` / `curve`,
+  `EditDef::longFadeSpan`, `gainsOver`, `edgeLongFade`, `edgeFadeLength`, `setEdgeFadeLength`, `settleLongFades` (in `clampAll`),
+  `setFadeLength` at the two ends, `rippleAfter`; `src/core/EditVersions.h` (riders), `src/core/Playback.cpp` (`segmentsForEdit`),
+  `src/core/Project.cpp` (saved as `"fade"` in `volumeAreas`). fermata:Live makes neither: it plays as before.
+
+### Checked here
+- The core tests, all of them, after a full rebuild: passed on the second run. (On the first, one check failed that has failed here
+  before when the machine was busy - a 96 kHz take played on a 48 kHz device, timed in real time; nothing of this build. Run again on
+  its own, everything passed.) New in them, 57 checks: a long fade-out and fade-in against the same edit without them at every sample
+  asked about and through every join (the pieces and their crossfades times the fade's curve, nothing else); the curve following the
+  piece's; the limits; back inside the piece; a take added after it left alone; the end trimmed and lengthened; music put in before
+  and under it; the last piece taken away; saved, read back and in the undo hash; the trim editor's box; and a volume change made
+  from its marked part, at the ends of the edit, and an old one read back unchanged.
+- The shared-code check, fermata:Live's tests and the key map tests: passed. The Windows-only code check: OK. The window code compiles
+  cleanly (the edit window, the Trim window, the fix tools, the main program).
+- Drawn off-screen at 1920x1040 and 1280x720: the edit window with a long fade-in and a long fade-out over fx joins (the slopes across
+  the banners, the tints down the tracks), the Change volume box (its three lines fit), the Trim window. At 1280x720 the edit window's
+  line "1 Take, 00:14 [1] ... [2] ..." is cut short - a label this build did not touch.
+- NOT checked here: anything heard; the drag itself and the right-click item (no mouse here); the Trim window's length box at the very
+  end of an edit with a long fade (the scene opens on a join in the middle). The six pre-delivery checks were not run as a set (last
+  run: 4.2.15).
+
 ## 4.2.16
 Built 14 December 2026 (the conversation for both programs), with Claude Fable. Find other versions: a version can be made to fit.
 
