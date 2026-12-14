@@ -6,6 +6,51 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.2.16
+Built 14 December 2026 (the conversation for both programs), with Claude Fable. Find other versions: a version can be made to fit.
+
+Asked for on 14 December 2026: "When in the edit window the user right clicks a 1/2 marker selection and hits find replacement audio (from
+other takes) the software correctly identifies the other takes and lists their tempo difference to aid the user make a good choice. Could we
+have fermata have an option there to 'make the selection fit' tempo wise. So e.g. if the new version is +10% faster then it will use the
+ReTimer engine to stretch it a little. I think we need to add time either side so that the user then has enough space to make the edits. The
+default will be 2 seconds before and after the selection but the user can make it up to 30 seconds each side if they like". And, while
+it was being built: "The crossfades that using this method defaults to should be Equal Power (Sine) fades, at the moment, original fades out
+as a liner and the new fades in as a sine. They should both be the latter".
+- **"Make it fit"**, a tick box in the Find other versions window (not ticked when the window opens). Ticked, Audition and Use this one
+  stretch a version that is faster or slower than the marked part - by the ReTimEr: every track together, the pitch as it was - to last
+  exactly as long as the marked part. **Nothing after it in the edit moves**, to the sample: the pieces, the markers, the bar marks, the
+  feedback, the automation and the volume areas are where they were.
+- **"Extra each side"**: 2 s unless changed, 0 to 30 s (double-click: 2 s). That much of the version's take before and after the marked
+  part is stretched with it, as far as the take goes, so both new edit points can still be trimmed or moved over music at the fitted tempo.
+- **The first Audition of a version waits** while its fitted audio is made (the status line counts the per cent; Stop cancels). After that
+  it plays at once, for as long as the window is open. Changing "Extra each side" makes it again.
+- The rows say "(will be made to fit)" beside the tempo; the status line and the notice say by how much it was slowed or made faster.
+- The stretch is even over the whole part: it makes the length the same, it does not follow the timing inside the part bar by bar.
+- More than double or less than half the length is refused with a reason (the ReTimEr's own limits).
+- The fitted audio is new files in the project's Fixes folder; the take is not touched. What was made and not used is deleted when the
+  window closes. Ctrl+Z after Use this one puts the edit back.
+- Not ticked: as before - the version goes in at its own tempo and everything after it moves to fit.
+- **Both new crossfades are equal power (sine) on both sides.** A version put in from Find other versions - fitted or not - is joined to
+  the edit by two crossfades; the piece going out used to keep its own curve (linear) while the version came in as a sine. Now the
+  fade-out and the fade-in of both joins are equal power. Only those two joins: the other ends of the pieces round them keep their curves.
+- **Put right on the way: the volume areas after the marked part.** Auditioning a version longer or shorter than the marked part moved
+  them along with the music, and they stayed moved when the version came out again (and after Ctrl+Z of Use this one). They are now put
+  back with everything else.
+- **Shared:** `src/core/Edit.h` - `EditDef::replaceRangeRippled` gives both new joins equal-power fades; `src/core/Retime.h`,
+  `src/core/Retime.cpp` - `retime::makeFitPlan`, `retime::applyFit`, and `Request::handle` (the seconds
+  made again beyond a whole piece's edit points: 20, as before, when it is not given). fermata:Live 0.10.46 does not use the ReTimEr.
+
+### Checked here
+- The core tests, all of them, after a full rebuild: passed. New in them: a version made to fit (slower and faster, 2 s / 30 s / no extra,
+  odd lengths to the sample, the refused cases, and that markers, bar marks, marks, the playhead and the volume areas stay where they
+  were) and the four equal-power curves of the two new joins, fitted and not.
+- The shared-code check and fermata:Live's tests: passed. The Windows-only code check: OK. The window code compiles cleanly.
+- The Find other versions window drawn off-screen at 1920x1040 and 1280x720: the new row fits (the tick box's text was cut short at
+  first - widened).
+- NOT checked here: anything heard (how a fitted version sounds, the crossfades), the mouse and keys, and a real fit from start to
+  finish in the window - the test project's take window has no other versions to offer. The six pre-delivery checks were not run as a
+  set (last run: 4.2.15).
+
 ## 4.2.15
 Built 9 December 2026 (the conversation for both programs), with Claude Fable. Int Buses selected and linked like audio strips; help on F12.
 

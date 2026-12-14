@@ -11123,6 +11123,97 @@ int main()
                 CHECK (p.regions[1].inStart == e.regions[1].inStart && p.regions[1].outEnd == e.regions[1].outEnd);   // both edit points keep their crossfades
             }
         }
+        // 4.2.16 - a version made to fit (Find other versions' "Make it fit"): it takes the marked part's place, retimed as a whole piece to exactly the
+        // marked part's length - so nothing after it moves - with the asked-for seconds of its take made again either side
+        {
+            auto e = editOf ({ piece ("A", 0, 5, 10), piece ("B", 10, 20, 20), piece ("C", 30, 2, 10) });
+            e.markers.push_back ({ juce::Uuid(), "inside", 16.0 }); e.markers.push_back ({ juce::Uuid(), "after", 25.0 });
+            td::addBarMark (e.barMarks, 12.0, 4); td::addBarMark (e.barMarks, 33.0, 40);
+            e.fixIn = 14.0; e.fixOut = 19.0; e.playheadSeconds = 27.0;
+            e.areas.push_back ({}); e.areas.back().from = sec (22); e.areas.back().to = sec (26);
+            for (auto& r : e.regions) { r.curve = FadeCurve::Linear; r.setOutCurve (FadeCurve::SCurve); }      // (the pieces' own curves: linear in, S-curve out)
+            const auto before = e;
+            const juce::int64 from = sec (14), to = sec (19);
+            // a slower version: 6 s of take V (which has 8 s of audio before it) for the 5 s that are marked
+            const auto v = piece ("V", 0, 8, 6);
+            const auto p = makeFitPlan (e, v, from, to, 2.0, dir, len60, isLtc);
+            CHECK (p.ok() && p.wholePiece && p.streams.size() == 1 && p.retimed.size() == 1);
+            CHECK (p.delta == -sec (1) && std::abs (p.map.S - 5.0 / 6.0) < 1.0e-12);
+            if (p.ok() && p.streams.size() == 1)
+            {
+                const auto& st = p.streams[0];
+                CHECK (st.audio.uniform && st.tracks.size() == 2);                                  // (the two tracks of sound; the LTC is never stretched)
+                CHECK (st.a <= from - sec (2) && st.a >= from - sec (2.1));                         // 2 s of the take before the edit point (and its crossfade's own reach)
+                CHECK (st.b >= from + sec (6) + sec (2) && st.b <= from + sec (6) + sec (2.1));     // ... and 2 s after the other (in the version's own time)
+                auto x = e;
+                applyFit (x, v, from, to, p);
+                CHECK (x.regions.size() == 5);
+                if (x.regions.size() == 5)
+                {
+                    CHECK (x.regions[0].id == e.regions[0].id && x.regions[0].endSample() == sec (10));
+                    CHECK (x.regions[1].startSample == sec (10) && x.regions[1].endSample() == from && x.regions[1].srcIn == sec (20));            // B up to mark 1
+                    CHECK (x.regions[2].startSample == from && x.regions[2].endSample() == to && x.regions[2].id == p.retimed[0]);                // the version: exactly the marked length
+                    CHECK (x.regions[3].startSample == to && x.regions[3].srcIn == sec (29) && x.regions[3].endSample() == sec (30));             // B from mark 2 on: where it was, the same music
+                    CHECK (x.regions[4].startSample == sec (30) && x.regions[4].id == e.regions[2].id);                                           // C has not moved
+                    CHECK (x.regions[2].files.size() == 2 && x.regions[2].files[0].file.getParentDirectory() == dir && x.regions[2].files[0].file != v.files[0].file);
+                }
+                // 4.2.16: both sides of both new joins are equal-power fades (the piece going out too - it was an S-curve here); the far ends keep their own
+                if (x.regions.size() == 5)
+                {
+                    CHECK (x.regions[1].outCurveValue() == FadeCurve::EqualPower && x.regions[2].curve == FadeCurve::EqualPower);
+                    CHECK (x.regions[2].outCurveValue() == FadeCurve::EqualPower && x.regions[3].curve == FadeCurve::EqualPower);
+                    CHECK (x.regions[1].curve == FadeCurve::Linear && x.regions[3].outCurveValue() == FadeCurve::SCurve);
+                    CHECK (x.regions[0].curve == FadeCurve::Linear && x.regions[0].outCurveValue() == FadeCurve::SCurve && x.regions[4].curve == FadeCurve::Linear);
+                    CHECK (x.regions[2].inEnd > x.regions[2].inStart && x.regions[1].outEnd > x.regions[1].outStart);      // (and they are crossfades)
+                }
+                // what does not belong to the replaced music is exactly where it was
+                CHECK (x.markers.size() == 2 && x.markers[0].seconds == 16.0 && x.markers[1].seconds == 25.0);
+                CHECK (x.barMarks == before.barMarks && x.fixIn == 14.0 && x.fixOut == 19.0 && x.playheadSeconds == 27.0);
+                CHECK (x.areas.size() == 1 && x.areas[0].from == sec (22) && x.areas[0].to == sec (26));
+                // (without the fit the same version moves everything after it a second later)
+                auto y = e; y.replaceRangeRippled (v, from, to);
+                CHECK (y.regions.size() == 5 && y.regions[4].startSample == sec (31) && y.markers[1].seconds == 26.0);
+                CHECK (y.regions[1].outCurveValue() == FadeCurve::EqualPower && y.regions[2].curve == FadeCurve::EqualPower             // ... with the same equal-power joins
+                       && y.regions[2].outCurveValue() == FadeCurve::EqualPower && y.regions[3].curve == FadeCurve::EqualPower
+                       && y.regions[1].curve == FadeCurve::Linear && y.regions[3].outCurveValue() == FadeCurve::SCurve);
+            }
+            // a faster version (4 s for the 5 s), and all the room asked for: 30 s either side, as far as the take goes (8 s before it; 60 - 12 after)
+            {
+                const auto f = piece ("F", 0, 8, 4);
+                const auto pf = makeFitPlan (e, f, from, to, 30.0, dir, len60, isLtc);
+                CHECK (pf.ok() && pf.delta == sec (1) && std::abs (pf.map.S - 1.25) < 1.0e-12);
+                if (pf.ok() && pf.streams.size() == 1)
+                {
+                    CHECK (pf.streams[0].a == from - sec (8));                                      // (the take starts there)
+                    CHECK (pf.streams[0].b >= from + sec (4) + sec (30) && pf.streams[0].b <= from + sec (4) + sec (30.1));
+                    auto x = e; applyFit (x, f, from, to, pf);
+                    CHECK (x.regions.size() == 5 && x.regions[2].startSample == from && x.regions[2].endSample() == to && x.regions[4].startSample == sec (30));
+                }
+                // no room at all: only the crossfades' own reach is made
+                const auto p0 = makeFitPlan (e, f, from, to, 0.0, dir, len60, isLtc);
+                CHECK (p0.ok() && p0.streams.size() == 1);
+                if (p0.ok() && p0.streams.size() == 1) CHECK (p0.streams[0].a > from - sec (0.2) && p0.streams[0].a <= from);
+            }
+            // the same length already: a plan that changes nothing's length (the version is still made again; the window does not ask for this)
+            {
+                const auto same = makeFitPlan (e, piece ("S", 0, 8, 5), from, to, 2.0, dir, len60, isLtc);
+                CHECK (same.ok() && same.delta == 0);
+            }
+            // lengths that do not divide evenly: still exact to the sample
+            {
+                const juce::int64 f2 = sec (14) + 7, t2 = sec (19) + 1234;
+                auto odd = piece ("O", 0, 8, 5.4321); odd.srcOut += 3;
+                const auto po = makeFitPlan (e, odd, f2, t2, 2.0, dir, len60, isLtc);
+                CHECK (po.ok());
+                if (po.ok()) { auto x = e; applyFit (x, odd, f2, t2, po); CHECK (x.regions.size() == 5 && x.regions[2].startSample == f2 && x.regions[2].endSample() == t2 && x.regions[3].startSample == t2 && x.regions[4].startSample == sec (30)); }
+            }
+            // too far apart to stretch cleanly (more than double, less than half), nothing marked: refused with a reason, the edit untouched
+            CHECK (! makeFitPlan (e, piece ("L", 0, 8, 11), from, to, 2.0, dir, len60, isLtc).ok());
+            CHECK (! makeFitPlan (e, piece ("T", 0, 8, 2), from, to, 2.0, dir, len60, isLtc).ok());
+            CHECK (makeFitPlan (e, piece ("L", 0, 8, 11), from, to, 2.0, dir, len60, isLtc).error.contains ("too far"));
+            CHECK (! makeFitPlan (e, v, to, to, 2.0, dir, len60, isLtc).ok());
+            CHECK (e.regions.size() == 3 && e.regions[2].startSample == sec (30) && e.markers[1].seconds == 25.0);
+        }
         // a fix join inside: the two sides are made again TOGETHER (read through the fix's own crossfade), so no copy of the same sound meets another
         {
             auto e = editOf ({ piece ("A", 0, 5, 10), piece ("B", 10, 20, 20), piece ("C", 30, 2, 10) });

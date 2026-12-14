@@ -8,6 +8,14 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.46
+Built 14 December 2026 (the conversation for both programs), with fermata 4.2.16. Nothing of fermata:Live's own changed.
+- **Shared:** `src/core/Edit.h` - a piece put in place of a marked part (fermata's Find other versions) is joined with equal-power fades
+  on both sides of both joins; `src/core/Retime.h`, `src/core/Retime.cpp` - two functions for fermata's Find other versions (a version made to fit the
+  marked part's length) and one more setting of a retime request, which leaves a request that does not give it exactly as it was.
+  fermata:Live does not use the ReTimEr.
+- To test: fermata:Live opens, records and plays as before.
+
 ## 0.10.45
 Built 9 December 2026 (the conversation for both programs), with fermata 4.2.15. Nothing of fermata:Live's own changed.
 - **Shared:** `src/ui/HotKeysLines.h` - two more lines in fermata's sections of the list of keys (F12 for its help window; selecting an Int

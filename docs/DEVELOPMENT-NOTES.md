@@ -2620,6 +2620,33 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.2.16 - a version made to fit (14 December 2026)
+
+- `retime::makeFitPlan (edit, version, from, to, handleSeconds, folder, length, isLtc)`: on a copy, `replaceRangeRippled (version, from, to)`,
+  then the ReTimEr's WHOLE-PIECE plan for the piece just put in, with `S = (to - from) / piece.length()` and `Request::handle`. A whole
+  piece is stretched evenly with handles beyond both edit points - exactly "time either side so the user has space to make the edits".
+  The plan's delta is `(to - from) - length` to the sample (checked: the plan is refused if it is not), so the retime undoes the
+  replacement's ripple and everything after is back in place.
+- `retime::applyFit`: the same replacement on the real edit, `applyPlan`, then the markers, bar marks, feedback, marks 1 - 2, the playhead
+  and the volume areas are set back to what they were. They have to be: `applyPlan` moves the pieces, overdubs and automation, NOT the
+  markers, bar marks or feedback - so after the replacement's ripple they would be left a version's difference away.
+  - That is also how the ReTimEr itself behaves when used on its own (RetimerWindow: `base.restore` + `applyPlan`): markers, bar marks and
+    feedback after a retimed part do not move with the music. NOT changed here - noticed while reading; it goes against the rule that
+    everything stays with its music (3.47.0). Asked the user.
+- VersionsWindow.h: `fits` (key: take, srcIn, srcOut, the room each side) holds `{ version, plan }` for what has been made; `putIn` uses
+  `applyFit` when a fit is wanted and there (`heldFitted`, `heldKey`), else `replaceRangeRippled` as before. `startFit` runs
+  `makeFitPlan` + `renderStreams` on an `AudioJob` (as RetimerWindow does) and comes back through `fitDone` into `audition` / `use`.
+  While it runs, Audition and Use this one only say so; Stop asks the job to stop. `usedKey` keeps the used fit's files when the rest
+  are dropped (`discardFits`, with their saved waveforms, as RetimerWindow's `discardMade`).
+- `Base` and `restore` now carry `EditDef::areas`: `rippleAfter` has moved the volume areas since 3.50.0, and neither the audition's
+  take-out nor the undo of Use this one put them back.
+- Curves: `replaceRangeRippled` sets EqualPower on the out-fade of the piece before, both fades of the new piece and the in-fade of the
+  piece after (`setOutCurve` / `setInCurve`, which leave the piece's other fade alone). Before, only `setDefaultJoinFades` ran - lengths,
+  no curves - so the piece going out kept whatever it had. The other ways into the edit (To edit, To head: the functions with the same
+  two `setDefaultJoinFades` lines) are NOT changed: "this method" was Find other versions. Asked the user whether they should be.
+- The row's own identity is used when the job comes back (`rowOf`): `search()` refills `rows` every two seconds while takes are still
+  being analysed, so an index kept across the job could point at another row.
+
 ## 4.2.15 - Int Buses in the selection; help on F12 (9 December 2026)
 
 - **Why a bus could not be selected before**: `GangMember::gangState()` returned a `StripState&`, and a bus has a `BusState`. The two keep

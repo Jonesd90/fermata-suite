@@ -98,6 +98,7 @@ struct Request
     double S = 1.0;                        // the stretch of the held part (new / old)
     double rampIn = 0.0, rampOut = 0.0;    // seconds of the original (marks only)
     juce::String label;                    // what the new pieces and files are called after, e.g. "105.0%"
+    double handle = -1.0;                  // 4.2.16, whole piece: seconds of the take made again beyond each edit point (below 0: kHandleWhole)
 };
 
 /** One file a stream reads: one piece's audio on one track. Virtual time t reads take sample srcIn + (t - start). A piece joined to its neighbour
@@ -167,6 +168,20 @@ using Quietest = std::function<juce::int64 (const EditRegion& r, juce::int64 fro
 
 /** Works out everything (any thread): what is cut where, what is made again, where everything goes. The new files are named in 'folder' (not made). */
 Plan makePlan (const EditDef& e, const Request& q, const juce::File& folder, const FileLength& length, const IsLtc& isLtc, const Quietest& quietest = {});
+/** 4.2.16 - A VERSION MADE TO FIT (asked for on 14 December 2026, of Find other versions: "have an option there to 'make the selection fit' tempo
+    wise. So e.g. if the new version is +10% faster then it will use the ReTimer engine to stretch it a little. I think we need to add time either
+    side so that the user then has enough space to make the edits. The default will be 2 seconds before and after the selection but the user can
+    make it up to 30 seconds each side").
+    The version (a piece of another take, 'version') takes the place of timeline samples [from, to) and is retimed as a whole piece - evenly, every
+    track through one stretcher, the pitch as it was - to last exactly to - from: nothing after it moves. 'handleSeconds' of its take either side
+    are made again with it (as far as the take goes), so both new edit points can still be trimmed or moved over music at the fitted tempo.
+    makeFitPlan works it all out on a copy (any thread; the files are named, not made: renderStreams makes them); applyFit puts it into the edit. */
+Plan makeFitPlan (const EditDef& e, const EditRegion& version, juce::int64 from, juce::int64 to, double handleSeconds, const juce::File& folder,
+                  const FileLength& length, const IsLtc& isLtc);
+/** Puts a fit plan (made from this same edit, version, from and to) into the edit. What does not belong to the replaced music is exactly where it
+    was: the markers, the bar marks, the feedback, marks 1 - 2, the playhead, the volume areas (the pieces, overdubs and automation after the part
+    come back to their places by the plan itself). */
+void applyFit (EditDef& e, const EditRegion& version, juce::int64 from, juce::int64 to, const Plan& p);
 /** Puts a plan (made from this same edit) into the edit: its pieces and overdubs, the automation points (each stays on its music), the insert point (by the
     piece it was before). Marks 1 - 2 are not moved (they stay what the person marked, also after an Undo). */
 void applyPlan (EditDef& e, const Plan& p);

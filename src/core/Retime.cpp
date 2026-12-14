@@ -407,8 +407,9 @@ Plan makePlan (const EditDef& e0, const Request& q, const juce::File& folder, co
         juce::int64 aLo = 0, aHi = 0;
         if (! availFrom (P1, true, aLo) || ! availFrom (Pk, false, aHi)) return false;
         const juce::int64 needLo = juce::jmin (P1.fadeInBegin(), P1.startSample), needHi = juce::jmax (Pk.fadeOutFinish(), Pk.endSample());
-        const juce::int64 hLo = openStart.count (P1.id) > 0 ? sm (0.1) : sm (q.wholePiece ? kHandleWhole : kHandleInner);
-        const juce::int64 hHi = openEnd.count (Pk.id) > 0 ? sm (0.1) : sm (q.wholePiece ? kHandleWhole : kHandleInner);
+        const double whole = q.handle >= 0.0 ? q.handle : kHandleWhole;                     // (4.2.16: a version made to fit names its own)
+        const juce::int64 hLo = openStart.count (P1.id) > 0 ? sm (0.1) : sm (q.wholePiece ? whole : kHandleInner);
+        const juce::int64 hHi = openEnd.count (Pk.id) > 0 ? sm (0.1) : sm (q.wholePiece ? whole : kHandleInner);
         s.a = juce::jmax (needLo - hLo, juce::jmin (aLo, needLo));
         s.b = juce::jmin (needHi + hHi, juce::jmax (aHi, needHi));
         s.outA = (juce::int64) std::floor (s.audio.map ((double) s.a) + 1.0e-6);           // (the tiny margins keep rounding noise from adding a sample)
@@ -488,6 +489,44 @@ Plan makePlan (const EditDef& e0, const Request& q, const juce::File& folder, co
     }
     if (p.streams.empty()) { p.error = "There is no audio in this part to retime."; return p; }
     return p;
+}
+
+Plan makeFitPlan (const EditDef& e, const EditRegion& version, juce::int64 from, juce::int64 to, double handleSeconds, const juce::File& folder,
+                  const FileLength& length, const IsLtc& isLtc)
+{
+    Plan bad;
+    from = juce::jmax ((juce::int64) 0, from);
+    if (to <= from) { bad.error = "Nothing is marked."; return bad; }
+    EditDef x = e;
+    const int at = x.replaceRangeRippled (version, from, to);
+    if (! juce::isPositiveAndBelow (at, (int) x.regions.size())) { bad.error = "The version could not be put into the edit."; return bad; }
+    const juce::int64 have = x.regions[(size_t) at].length(), want = to - from;
+    if (have <= 0) { bad.error = "The version has no audio."; return bad; }
+    Request q;
+    q.wholePiece = true; q.piece = x.regions[(size_t) at].id;
+    q.S = (double) want / (double) have;
+    q.handle = juce::jlimit (0.0, 30.0, handleSeconds);
+    q.label = "fit " + juce::String (100.0 * q.S, 1) + "%";
+    if (q.S < kStretchMin || q.S > kStretchMax)
+    {
+        bad.error = "This version is too far from the marked part's length to be made to fit: it is " + juce::String ((double) have / x.sampleRate, 2)
+                  + " s and the marked part " + juce::String ((double) want / x.sampleRate, 2) + " s (half to double is the most the ReTimEr does cleanly).";
+        return bad;
+    }
+    auto p = makePlan (x, q, folder, length, isLtc);
+    if (p.ok() && p.delta != want - have) p.error = "The version could not be fitted exactly (" + juce::String (p.delta - (want - have)) + " samples out).";
+    return p;
+}
+
+void applyFit (EditDef& e, const EditRegion& version, juce::int64 from, juce::int64 to, const Plan& p)
+{
+    const auto markers = e.markers; const auto barMarks = e.barMarks; const auto feedback = e.feedback; const auto areas = e.areas;
+    const double fixIn = e.fixIn, fixOut = e.fixOut, playhead = e.playheadSeconds;
+    e.replaceRangeRippled (version, from, to);
+    applyPlan (e, p);
+    e.markers = markers; e.barMarks = barMarks; e.feedback = feedback; e.areas = areas;
+    e.fixIn = fixIn; e.fixOut = fixOut; e.playheadSeconds = playhead;
+    e.insertSample = -1;
 }
 
 void applyPlan (EditDef& e, const Plan& p)

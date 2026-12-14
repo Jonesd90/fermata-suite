@@ -1318,7 +1318,7 @@ struct EditDef
 
     /** Takes the audio between 'from' and 'to' off the main track and puts 'r' in its place, moving everything after 'to' by the difference in length
         (rippleAfter): the music stays whole, so a version of a passage that is longer or shorter still fits. Pieces cut by the range are trimmed, pieces
-        inside it go, and the two new joins get the default crossfade. Returns the index of the new piece. (3.5.0: "Use this one" in Find other versions.) */
+        inside it go, and the two new joins get the default crossfade, equal power on both sides (4.2.16). Returns the index of the new piece. (3.5.0: "Use this one" in Find other versions.) */
     int replaceRangeRippled (EditRegion r, juce::int64 from, juce::int64 to)
     {
         if (isEmpty()) sampleRate = r.sampleRate;
@@ -1345,6 +1345,12 @@ struct EditDef
         insertIndex = -1; insertSample = -1;
         setDefaultJoinFades (at);
         setDefaultJoinFades (at + 1);
+        // 4.2.16 (asked for on 14 December 2026: "The crossfades that using this method defaults to should be Equal Power (Sine) fades, at the
+        // moment, original fades out as a liner and the new fades in as a sine. They should both be the latter"): both sides of both new joins
+        // are equal-power fades, whatever curve the pieces round them had. (Only these two joins: the far ends of those pieces keep theirs.)
+        if (at > 0) regions[(size_t) at - 1].setOutCurve (FadeCurve::EqualPower);
+        regions[(size_t) at].setInCurve (FadeCurve::EqualPower); regions[(size_t) at].setOutCurve (FadeCurve::EqualPower);
+        if (at + 1 < (int) regions.size()) regions[(size_t) at + 1].setInCurve (FadeCurve::EqualPower);
         hardenEnds();
         settleGapFades();
         clampAll();

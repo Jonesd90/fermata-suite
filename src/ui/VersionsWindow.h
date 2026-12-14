@@ -6,6 +6,10 @@
 #include "../core/TakeMatch.h"
 #include "../core/AudioFormats.h"
 #include "../core/TimeFormat.h"
+#include "../core/Retime.h"
+#include "../core/AudioOps.h"
+#include "WaveStore.h"
+#include <set>
 
 namespace td
 {
@@ -71,7 +75,13 @@ inline VersionsSource versionsSourceFor (Project& p, const juce::Uuid& editId, c
     4.2.14 (asked for on 9 December 2026: "the top option should be the original (ie the one that's in the edit window now) so that the user cna
     quickly compare what they have now against what the other options are"): a line above the list, always in sight, for what is in the edit
     now - Audition plays the edit as it is over the same stretch as the versions (the marked part with the same time before and after), Keep
-    this closes the window with the edit as it was. */
+    this closes the window with the edit as it was.
+    4.2.16 (asked for on 14 December 2026): MAKE IT FIT. With the box ticked, a version that is faster or slower than the marked part is retimed
+    (retime::makeFitPlan: the ReTimEr's whole-piece stretch - every track through one stretcher, the pitch as it was) to last exactly as long as
+    the marked part, so nothing after it in the edit moves; "Extra each side" seconds of its take (2 unless changed, up to 30) are made again with
+    it, so both new edit points can still be trimmed. The fitted audio is new files in the project's Fixes folder, made on a job thread the first
+    time a version is auditioned or used (kept while the window is open: a second Audition plays at once); what was made and not used is deleted
+    when the window closes. */
 class VersionsComponent : public juce::Component, private juce::ListBoxModel, private juce::Timer
 {
 public:
@@ -85,6 +95,7 @@ public:
         from = (juce::int64) std::llround (e->fixIn * rate); to = (juce::int64) std::llround (e->fixOut * rate);
         base.regions = e->regions; base.overdubs = e->overdubs; base.lanes = e->lanes; base.fixIn = e->fixIn; base.fixOut = e->fixOut; base.insertIndex = e->insertIndex;
         base.markers = e->markers; base.barMarks = e->barMarks; base.feedback = e->feedback; base.guide = e->guide; base.playheadSeconds = e->playheadSeconds;
+        base.areas = e->areas;
         // the piece the marked part lies in, and where that part is in its take
         for (auto& r : e->regions)
             if (from >= r.startSample && to <= r.endSample()) { piece = r; break; }
@@ -108,17 +119,38 @@ public:
         roll.setRange (0.1, 5.0, 0.05); roll.setValue (0.5, juce::dontSendNotification); roll.setTextValueSuffix (" s");
         roll.setSliderStyle (juce::Slider::LinearBar); roll.setTextBoxStyle (juce::Slider::TextBoxRight, false, 64, grid::btnH);
         roll.setTooltip ("How much of the edit plays before the version and after it, so the joins can be heard in their place.");
+        // 4.2.16: make it fit
+        addAndMakeVisible (fitToggle);
+        fitToggle.setTooltip ("Ticked: a version that is faster or slower than the marked part is stretched (by the ReTimEr: every track together, the pitch as it was) to last exactly as "
+                              "long as the marked part, so nothing after it in the edit moves. Not ticked: the version goes in at its own tempo and everything after it moves to fit. "
+                              "The stretch is even over the whole part: it does not follow the timing inside it bar by bar.");
+        fitToggle.onClick = [this] { stopAudition(); handle.setEnabled (fitToggle.getToggleState()); handleCaption.setEnabled (fitToggle.getToggleState()); list.updateContent(); list.repaint(); };
+        cap (handleCaption, "Extra each side:", 13.0f);
+        handleCaption.setJustificationType (juce::Justification::centredRight);
+        addAndMakeVisible (handle);
+        handle.setRange (0.0, 30.0, 0.5); handle.setValue (2.0, juce::dontSendNotification); handle.setTextValueSuffix (" s");
+        handle.setSliderStyle (juce::Slider::LinearBar); handle.setTextBoxStyle (juce::Slider::TextBoxRight, false, 64, grid::btnH);
+        handle.setDoubleClickReturnValue (true, 2.0);
+        handle.setTooltip ("How much of the version's take is stretched with it before and after the marked part (as far as the take goes), so that the two new edit points can "
+                           "still be trimmed or moved over music at the fitted tempo. 2 seconds unless you change it; up to 30. Double-click: 2 s.");
+        handle.setEnabled (false); handleCaption.setEnabled (false);
         addAndMakeVisible (nowRow);
         addAndMakeVisible (list); list.setModel (this); list.setRowHeight (30); list.setColour (juce::ListBox::backgroundColourId, theme::field);
         addAndMakeVisible (stop); stop.onClick = [this] { stopAudition(); };
         addAndMakeVisible (close); close.onClick = [this] { closeMe(); };
         addAndMakeVisible (status); status.setJustificationType (juce::Justification::centredLeft); status.setMinimumHorizontalScale (1.0f); status.setFont (juce::FontOptions (12.5f));
-        setSize (760, 498);                     // (4.2.14: 38 more, for the line of what is in the edit now)
+        setSize (760, 528);                     // (4.2.14: 38 more, for the line of what is in the edit now; 4.2.16: 30 more, for Make it fit)
         app.undoHold += 1;                      // 3.18.3: auditions are not undo steps (they were: Ctrl+Z after Close put the last audition back in). Use this one is one step, made when the hold is let go
         search();
         startTimer (200);
     }
-    ~VersionsComponent() override { if (hold || playingNow) { app.stopPlayback(); takeOut(); } app.undoHold -= 1; }
+    ~VersionsComponent() override
+    {
+        if (hold || playingNow) { app.stopPlayback(); takeOut(); }
+        if (job != nullptr) job->release();                                  // (asks it to stop; it tidies itself away - and the files of a run that is cut short)
+        discardFits();
+        app.undoHold -= 1;
+    }
 
     void resized() override
     {
@@ -128,6 +160,9 @@ public:
         r.removeFromTop (4);
         auto row = r.removeFromTop (grid::btnH);
         rollCaption.setBounds (row.removeFromLeft (200)); roll.setBounds (row.removeFromLeft (220));
+        r.removeFromTop (6);
+        auto fitRow = r.removeFromTop (grid::btnH);
+        fitToggle.setBounds (fitRow.removeFromLeft (386)); handleCaption.setBounds (fitRow.removeFromLeft (112)); fitRow.removeFromLeft (8); handle.setBounds (fitRow.removeFromLeft (200));
         r.removeFromTop (8);
         nowRow.setBounds (r.removeFromTop (34)); r.removeFromTop (4);
         auto bottom = r.removeFromBottom (grid::btnH);
@@ -254,7 +289,7 @@ private:
         else if (r.passes > 1) t += "   (" + juce::String (r.pass) + (r.pass == 1 ? "st" : r.pass == 2 ? "nd" : r.pass == 3 ? "rd" : "th") + " of " + juce::String (r.passes) + ")";
         t += "   match " + juce::String (juce::roundToInt (100.0 * juce::jlimit (0.0, 1.0, 1.0 - r.v.cost))) + " %";
         const int tempo = juce::roundToInt (100.0 * (1.0 / juce::jmax (0.01, r.v.stretch) - 1.0));
-        if (tempo != 0) t += "   tempo " + juce::String (tempo > 0 ? "+" : "") + juce::String (tempo) + " %";
+        if (tempo != 0) t += "   tempo " + juce::String (tempo > 0 ? "+" : "") + juce::String (tempo) + " %" + (fitOn() ? "  (will be made to fit)" : "");
         if (r.dud) t += "   (marked dud)";
         return t;
     }
@@ -476,9 +511,132 @@ private:
         auto& r = rows[(size_t) rowIndex];
         if (! refine (r)) { status.setText ("The version's audio could not be read.", juce::dontSendNotification); return; }
         restore (*e);
-        e->replaceRangeRippled (regionOf (r), from, to);
+        heldFitted = false;
+        if (const auto* f = fitFor (r)) { retime::applyFit (*e, f->version, from, to, *f->plan); heldFitted = true; heldKey = fitKey (r); }      // 4.2.16: made to fit
+        else e->replaceRangeRippled (regionOf (r), from, to);
         hold = true; playingRow = rowIndex;
         app.project.changed();
+    }
+    // ---- 4.2.16: MAKE IT FIT
+    struct Fit { EditRegion version; std::shared_ptr<retime::Plan> plan; };
+    bool fitOn() const { return fitToggle.getToggleState(); }
+    juce::String fitKey (const Row& r) const { return r.takeId.toString() + "|" + juce::String (r.srcIn) + "|" + juce::String (r.srcOut) + "|" + juce::String (handle.getValue(), 1); }
+    /** True when this version is to be stretched: the box is ticked and it is not already as long as the marked part. */
+    bool fitWanted (const Row& r) const { return fitOn() && r.refined && regionOf (r).length() != to - from; }
+    /** The fitted audio of this version, if it is wanted and has been made (for the room each side asked for now). */
+    const Fit* fitFor (const Row& r) const
+    {
+        if (! fitWanted (r)) return nullptr;
+        const auto it = fits.find (fitKey (r));
+        return it != fits.end() ? &it->second : nullptr;
+    }
+    static std::vector<juce::File> filesOf (const retime::Plan& plan)
+    {
+        std::vector<juce::File> v;
+        for (auto& st : plan.streams) for (auto& t : st.tracks) v.push_back (t.dest);
+        return v;
+    }
+    /** Deletes files that were only tried, with their saved waveforms. On Windows a file that is still open cannot be deleted (the edit window may
+        still be reading it for its waveform a moment after it was listened to): what could not go is tried again every half second for half a minute. */
+    static void deleteTried (std::vector<juce::File> files, int triesLeft = 60)
+    {
+        std::vector<juce::File> left;
+        for (auto& f : files) if (f.exists() && ! f.deleteFile()) left.push_back (f);
+        if (left.empty()) return;
+        if (triesLeft <= 0) { for (auto& f : left) juce::Logger::writeToLog ("Find other versions: could not delete " + f.getFullPathName() + " (still in use)"); return; }
+        juce::Timer::callAfterDelay (500, [left, triesLeft] { deleteTried (left, triesLeft - 1); });
+    }
+    void dropFiles (const retime::Plan& plan)
+    {
+        auto files = filesOf (plan);
+        const auto waves = app.project.projectFolder().getChildFile ("Waveforms");      // (their saved waveforms are named after the file's size and date: while it is still there)
+        for (auto& f : files) if (f.existsAsFile()) for (auto* ext : { ".fwave2", ".fwcol" }) wavestore::fileFor (waves, f, ext).deleteFile();
+        deleteTried (std::move (files));
+    }
+    /** The fitted audio that was made and not used goes (the one that was used - 'usedKey' - is the edit's now). */
+    void discardFits()
+    {
+        for (auto& kv : fits) if (kv.first != usedKey && kv.second.plan != nullptr) dropFiles (*kv.second.plan);
+        fits.clear();
+    }
+    int rowOf (const juce::Uuid& take, juce::int64 srcIn, juce::int64 srcOut) const
+    {
+        for (int i = 0; i < (int) rows.size(); ++i) if (rows[(size_t) i].takeId == take && rows[(size_t) i].refined && rows[(size_t) i].srcIn == srcIn && rows[(size_t) i].srcOut == srcOut) return i;
+        return -1;
+    }
+    /** Makes the fitted audio of a version on the job thread; when it is there, the version is auditioned ('thenUse' false) or used. */
+    void startFit (int rowIndex, bool thenUse)
+    {
+        auto* e = app.project.findEdit (editId);
+        if (e == nullptr || ! juce::isPositiveAndBelow (rowIndex, (int) rows.size())) return;
+        auto& r = rows[(size_t) rowIndex];
+        if (! refine (r)) { status.setText ("The version's audio could not be read.", juce::dontSendNotification); return; }
+        auto snapshot = std::make_shared<EditDef> (*e);
+        restore (*snapshot);
+        const auto version = regionOf (r);
+        const auto key = fitKey (r);
+        const auto folder = app.project.audioFolder().getChildFile ("Fixes");
+        const double room = handle.getValue();
+        std::set<juce::Uuid> ltc;
+        for (auto& t : app.project.tracks) if (t.isLtc) ltc.insert (t.id);
+        auto result = std::make_shared<retime::Plan>();
+        if (job == nullptr) job = new AudioJob();
+        fitting = true; fitTake = r.takeId; fitIn = r.srcIn; fitOut = r.srcOut; fitThenUse = thenUse;
+        status.setText ("Making " + r.takeName + "'s version fit: the audio of every track...", juce::dontSendNotification);
+        juce::Component::SafePointer<VersionsComponent> self (this);
+        const auto f0 = from, t0 = to;
+        job->start ([snapshot, version, f0, t0, room, folder, ltc, result] (AudioJob& j) -> juce::String
+        {
+            juce::AudioFormatManager fm; td::registerAudioFormats (fm);
+            std::map<juce::String, juce::int64> lengths;
+            auto fileLen = [&] (const juce::File& f) -> juce::int64
+            {
+                const auto k = f.getFullPathName();
+                if (auto it = lengths.find (k); it != lengths.end()) return it->second;
+                auto rd = audioops::openReader (fm, f);
+                const juce::int64 n = rd != nullptr ? rd->lengthInSamples : -1;
+                lengths[k] = n;
+                return n;
+            };
+            auto isLtc = [&ltc] (const juce::Uuid& t) { return ltc.count (t) > 0; };
+            *result = retime::makeFitPlan (*snapshot, version, f0, t0, room, folder, fileLen, isLtc);
+            if (! result->ok()) return result->error;
+            folder.createDirectory();
+            const int threads = juce::jlimit (1, 4, (int) std::thread::hardware_concurrency() - 1);
+            return retime::renderStreams (*result, [&j] { return j.cancelled(); }, [&j] (float f) { j.setProgress (f); }, threads);
+        },
+        [self, result, version, key] (const juce::String& err)
+        {
+            if (self == nullptr) { deleteTried (filesOf (*result)); return; }        // (the window was closed meanwhile: nobody wants these files)
+            self->fitDone (key, version, result, err);
+        });
+    }
+    void fitDone (const juce::String& key, const EditRegion& version, std::shared_ptr<retime::Plan> result, const juce::String& err)
+    {
+        fitting = false;
+        if (err.isNotEmpty())
+        {
+            dropFiles (*result);                                                // (a stop that came after the last file was finished still leaves nothing behind)
+            status.setText (err == "Cancelled." ? "Stopped: nothing was made." : err, juce::dontSendNotification);
+            return;
+        }
+        if (auto old = fits.find (key); old != fits.end() && old->second.plan != nullptr) dropFiles (*old->second.plan);
+        fits[key] = { version, result };
+        const int row = rowOf (fitTake, fitIn, fitOut);                         // (the list may have been filled again meanwhile)
+        if (row < 0 || ! fitOn() || fitKey (rows[(size_t) row]) != key) { status.setText ("The fitted audio is made. Press Audition again.", juce::dontSendNotification); return; }
+        if (fitThenUse) use (row); else audition (row);
+    }
+    /** Audition and Use while fitted audio is being made: it is waited for (Stop cancels it). */
+    bool busyFitting()
+    {
+        if (! fitting) return false;
+        status.setText ("The fitted audio is still being made: wait for it, or press Stop to cancel it.", juce::dontSendNotification);
+        return true;
+    }
+    static juce::String tempoWords (double S)          // S = new length / old: above 1 is slower
+    {
+        const double pc = 100.0 * std::abs (1.0 / juce::jmax (0.01, S) - 1.0);
+        return (S > 1.0 ? "slowed by " : "made faster by ") + juce::String (pc, 1) + " %";
     }
     void takeOut()
     {
@@ -491,28 +649,50 @@ private:
     {
         e.regions = base.regions; e.overdubs = base.overdubs; e.lanes = base.lanes; e.fixIn = base.fixIn; e.fixOut = base.fixOut; e.insertIndex = base.insertIndex; e.insertSample = -1;
         e.markers = base.markers; e.barMarks = base.barMarks; e.feedback = base.feedback; e.guide = base.guide; e.playheadSeconds = base.playheadSeconds;
+        e.areas = base.areas;                                                 // (4.2.16: the volume areas too - a version of another length moved them, and they stayed moved)
     }
     void audition (int rowIndex)
     {
+        if (busyFitting() || ! juce::isPositiveAndBelow (rowIndex, (int) rows.size())) return;
         app.stopPlayback(); takeOut();
         playingNow = false; nowRow.setPlaying (false);
+        if (fitOn() && refine (rows[(size_t) rowIndex]) && fitWanted (rows[(size_t) rowIndex]) && fitFor (rows[(size_t) rowIndex]) == nullptr) { startFit (rowIndex, false); return; }      // 4.2.16: made first; it comes back here
         putIn (rowIndex);
         if (! hold) return;
         const auto& r = rows[(size_t) rowIndex];
+        if (heldFitted)
+        {
+            const double pre = roll.getValue(), len = (double) (to - from) / rate;
+            const auto err = app.playEdit (editId, juce::jmax (0.0, (double) from / rate - pre), (double) to / rate + pre);
+            if (err.isNotEmpty()) { status.setText (err, juce::dontSendNotification); takeOut(); return; }
+            list.updateContent();
+            const auto* f = fitFor (r);
+            status.setText ("Playing " + r.takeName + "'s version made to fit (" + (f != nullptr ? tempoWords (f->plan->map.S) + ": " : juce::String()) + juce::String (len, 2) + " s, as the marked part; nothing after it moves).", juce::dontSendNotification);
+            return;
+        }
         const double pre = roll.getValue(), len = (double) (r.srcOut - r.srcIn) / rate;
         const auto err = app.playEdit (editId, juce::jmax (0.0, (double) from / rate - pre), (double) from / rate + len + pre);
         if (err.isNotEmpty()) { status.setText (err, juce::dontSendNotification); takeOut(); return; }
         list.updateContent();
         status.setText ("Playing " + r.takeName + "'s version in place (" + juce::String (len, 2) + " s; the marked part was " + juce::String ((double) (to - from) / rate, 2) + " s).", juce::dontSendNotification);
     }
-    void stopAudition() { app.stopPlayback(); takeOut(); playingNow = false; nowRow.setPlaying (false); }
+    void stopAudition() { if (fitting && job != nullptr) job->requestCancel(); app.stopPlayback(); takeOut(); playingNow = false; nowRow.setPlaying (false); }
     void use (int rowIndex)
     {
+        if (busyFitting() || ! juce::isPositiveAndBelow (rowIndex, (int) rows.size())) return;
         app.stopPlayback();
-        if (! (hold && playingRow == rowIndex)) { takeOut(); putIn (rowIndex); }
+        {
+            auto& want = rows[(size_t) rowIndex];
+            const bool fitNow = fitOn() && refine (want) && fitWanted (want);
+            if (fitNow && fitFor (want) == nullptr) { takeOut(); startFit (rowIndex, true); return; }      // 4.2.16: made first; it comes back here
+            if (! (hold && playingRow == rowIndex && heldFitted == fitNow && (! fitNow || heldKey == fitKey (want)))) { takeOut(); putIn (rowIndex); }
+        }
         if (! hold) return;
         const auto& r = rows[(size_t) rowIndex];
-        const double delta = (double) (r.srcOut - r.srcIn - (to - from)) / rate;
+        const bool fitted = heldFitted;
+        const double fitS = fitted && fitFor (r) != nullptr ? fitFor (r)->plan->map.S : 1.0;
+        if (fitted) usedKey = heldKey;                                      // (its files are the edit's now: they stay)
+        const double delta = fitted ? 0.0 : (double) (r.srcOut - r.srcIn - (to - from)) / rate;
         hold = false; playingRow = -1;                                      // (it is the edit now: the automatic save may write it)
         app.armFixUndo ("Find other versions", [a = &app, id = editId, old = base]
         {
@@ -520,11 +700,13 @@ private:
             {
                 e->regions = old.regions; e->overdubs = old.overdubs; e->lanes = old.lanes; e->fixIn = old.fixIn; e->fixOut = old.fixOut; e->insertIndex = old.insertIndex; e->insertSample = -1;
                 e->markers = old.markers; e->barMarks = old.barMarks; e->feedback = old.feedback; e->guide = old.guide; e->playheadSeconds = old.playheadSeconds;
+                e->areas = old.areas;
                 a->project.changed();
             }
         }, true, editId);
         app.project.changed();
-        app.setNotice (r.takeName + "'s version is in" + (std::abs (delta) >= 0.005 ? "; everything after it moved " + juce::String (std::abs (delta), 2) + " s " + (delta > 0 ? "later" : "earlier") : juce::String()) + ". Ctrl+Z takes it out.");
+        if (fitted) app.setNotice (r.takeName + "'s version is in, made to fit (" + tempoWords (fitS) + "): nothing after it moved. Ctrl+Z takes it out.");
+        else app.setNotice (r.takeName + "'s version is in" + (std::abs (delta) >= 0.005 ? "; everything after it moved " + juce::String (std::abs (delta), 2) + " s " + (delta > 0 ? "later" : "earlier") : juce::String()) + ". Ctrl+Z takes it out.");
         closeMe();
     }
     void closeMe()
@@ -536,6 +718,8 @@ private:
     void timerCallback() override
     {
         if (hold && ! app.isPlaying()) takeOut();                            // (it finished playing by itself)
+        if (fitting && job != nullptr)                                       // 4.2.16: how far the fitted audio has got
+            status.setText ("Making the version fit: the audio of every track... " + juce::String (juce::roundToInt (100.0f * job->progress())) + " %   (Stop cancels)", juce::dontSendNotification);
         if (playingNow && ! app.isPlaying()) { playingNow = false; nowRow.setPlaying (false); }
         if (stillWaiting && ! hold && ++ticks % 10 == 0) search();           // every two seconds, while takes are still being analysed
     }
@@ -544,6 +728,7 @@ private:
     {
         std::vector<EditRegion> regions, overdubs; std::vector<AutoLane> lanes; double fixIn = -1.0, fixOut = -1.0; int insertIndex = -1;
         std::vector<Marker> markers; std::vector<BarMark> barMarks; std::vector<FeedbackNote> feedback; EditGuide guide; double playheadSeconds = 0.0;
+        std::vector<VolumeArea> areas;
     };
 
     AppContext& app;
@@ -567,6 +752,14 @@ private:
     bool stillWaiting = false;
     juce::Label title, what, rollCaption, status;
     juce::Slider roll;
+    // 4.2.16: make it fit
+    juce::ToggleButton fitToggle { "Make it fit: stretch a version to the marked part's length" };
+    juce::Label handleCaption; juce::Slider handle;
+    std::map<juce::String, Fit> fits;                                        // the fitted audio made so far, by fitKey
+    juce::String usedKey, heldKey;                                           // the one that was used (its files stay); the one in the edit now
+    bool heldFitted = false, fitting = false, fitThenUse = false;
+    juce::Uuid fitTake; juce::int64 fitIn = 0, fitOut = 0;                   // the version being made
+    AudioJob* job = nullptr;                                                 // (handed back with release(): it may outlive the window)
     juce::ListBox list;
     juce::TextButton stop { "Stop" }, close { "Close" };
 };
