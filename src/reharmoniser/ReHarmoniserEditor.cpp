@@ -1307,13 +1307,21 @@ void ReHarmoniserEditor::setStatus (const juce::String& m, bool error)
 
 void ReHarmoniserEditor::startJob (const juce::String& stage, std::function<juce::String (Worker&)> work, std::function<void (const juce::String&)> done)
 {
-    setParallelThreads (td::workers::threadsFor (1 << 20));                    // 3.37.0: every core fermata may use (those not kept for its audio) - it stopped at 8
-    busy = true; progressValue = 0.0; bar.setVisible (true); setStatus (stage); updateButtons();
+    // 3.37.0: every core fermata may use (those not kept for its audio) - it stopped at 8. 4.2.18: asked afresh for every job, so it follows the
+    // cores as they are kept and given back (CoreReservationSettings::when - with no track armed that is every core of the PC but one); the helper
+    // threads run a step below the windows; and how long each job took, on how many threads, goes to the log.
+    const int threads = td::workers::threadsFor (1 << 20);
+    setParallelThreads (threads);
+    setParallelThreadStart ([] { td::CoreReservation::lowerThisThread(); });
+    busy = true; progressValue = 0.0; bar.setVisible (true); setStatus (stage + "  (" + td::workers::coresLine() + ")"); updateButtons();
     juce::Component::SafePointer<ReHarmoniserEditor> self (this);
     auto* previous = worker;
-    worker = Worker::launch (std::move (work), [self, done] (const juce::String& err)
+    const auto began = juce::Time::getHighResolutionTicks();
+    worker = Worker::launch (std::move (work), [self, done, stage, threads, began] (const juce::String& err)
     {
         if (self == nullptr) return;
+        if (self->host.log) self->host.log ("Fix timing: ReHarmoniSer - " + stage + ", on up to " + juce::String (threads) + (threads == 1 ? " thread: " : " threads: ") + td::workers::secondsSince (began)
+                                            + (err.isNotEmpty() ? "  (" + err + ")" : juce::String()));
         self->busy = false; self->bar.setVisible (false);
         if (done) done (err);
         self->updateButtons();

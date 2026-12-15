@@ -10,12 +10,17 @@ namespace td::workers
 {
 /** 3.30.0: how many threads a heavy offline job may use for 'items' independent pieces of work (the tracks of a ReTouch, the files of a write-back):
     the machine's logical processors, less those reserved for the audio engine, less one for the windows - never fewer than 1, never more than there are
-    items, and no more than 16 (past that the memory bandwidth, not the cores, is the limit). So it scales itself: a four-core laptop gets 3 (2 when a
-    core is reserved), the 12-core / 24-thread studio PC with 6 cores (12 logical processors) reserved gets 11. */
+    items, and no more than kMostThreads. So it scales itself: a four-core laptop gets 3 (2 when a core is reserved), the 12-core / 24-thread studio PC
+    with 6 cores (12 logical processors) reserved gets 11.
+    4.2.18 (asked for on 15 December 2026, of the fix tools on 48 tracks: "I'm happy for that to use all the cores"): the most was 16 ("past that the
+    memory bandwidth, not the cores, is the limit" - a guess that was never measured); it is 32, so that a 24-thread PC whose cores are not kept for
+    the audio just now (CoreReservationSettings::when: they stand by until a track is armed) gives the work 23. What is "reserved" is what is IN
+    FORCE at this moment (CoreReservation::reservedLogicalProcessors): 0 while the cores stand by. */
+constexpr int kMostThreads = 32;
 inline int threadsFor (int items, int hardwareThreads, int reservedForAudio)
 {
     int n = hardwareThreads - std::max (0, reservedForAudio) - 1;
-    n = std::max (1, std::min (n, 16));
+    n = std::max (1, std::min (n, kMostThreads));
     return std::max (1, std::min (std::max (0, items), n));
 }
 inline int threadsFor (int items)
@@ -64,15 +69,46 @@ inline juce::String forEach (int items, Fn fn, Cancelled cancelled, int threads 
             if (err.isNotEmpty()) fail (err);
         }
     };
+    // 4.2.18: the helpers run a step below the rest of the program (CoreReservation::lowerThisThread). With every core of the PC theirs while no
+    // track is armed, the windows, the playback's reader and whatever else wants a core now and then must get it at once; nothing is lost when
+    // nobody else wants it. (The calling thread - the job's own - stays as it is.)
     std::vector<std::thread> pool;
     for (int k = 1; k < nT; ++k)
     {
-        try { pool.emplace_back (worker); }
+        try { pool.emplace_back ([&worker] { CoreReservation::lowerThisThread(); worker(); }); }
         catch (...) { break; }                                               // (a thread that cannot be made: the ones made, and this thread, do the work)
     }
     worker();
     for (auto& th : pool) th.join();
     if (firstError.isEmpty() && cancelled()) return "Cancelled.";
     return firstError;
+}
+
+/** 4.2.18: a line for the log that says how long a piece of offline work took, and on how many threads - "Fix timing: ReTouch (48 tracks x 61.2 s)
+    on 23 threads: mend 0.41 s, picture 0.03 s". With these the next log says which part of a slow fix is the slow one. Any thread. */
+inline void logTiming (const juce::String& what, int threads, const juce::String& parts)
+{
+    juce::Logger::writeToLog ("Fix timing: " + what + " on " + juce::String (threads) + (threads == 1 ? " thread: " : " threads: ") + parts);
+}
+/** 4.2.18: what the offline work has at this moment, for a status line: "on 23 of this PC's 24 processors" - and, when some are kept for the
+    audio engine just now, why, and what gives them back: "on 11 of this PC's 24 processors: 12 are kept for the audio while a track is armed -
+    Arm None gives them to this". So a fix that is slower than it could be says so itself. */
+inline juce::String coresLine()
+{
+    const int hw = std::max (1, (int) std::thread::hardware_concurrency()), kept = CoreReservation::get().reservedLogicalProcessors();
+    juce::String t = "on " + juce::String (threadsFor (1 << 20)) + " of this PC's " + juce::String (hw) + " processors";
+    if (kept > 0)
+    {
+        const int when = CoreReservation::get().when();
+        t << ": " << kept << (kept == 1 ? " is" : " are") << " kept for the audio"
+          << (when == CoreReservationSettings::kArmed ? " while a track is armed - Arm None gives them to this"
+            : when == CoreReservationSettings::kRecMode ? " while Rec mode is on" : " (Audio settings > CPU cores: they can be kept only while a track is armed)");
+    }
+    return t;
+}
+/** Seconds since 'ticks' (juce::Time::getHighResolutionTicks), as "0.41 s". */
+inline juce::String secondsSince (juce::int64 ticks)
+{
+    return juce::String (juce::Time::highResolutionTicksToSeconds (juce::Time::getHighResolutionTicks() - ticks), 2) + " s";
 }
 } // namespace td::workers

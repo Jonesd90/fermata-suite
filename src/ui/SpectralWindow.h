@@ -2049,6 +2049,15 @@ private:
 class RepairDialog : public JobDialogBase
 {
 public:
+    /** For the small-screen check (tools/fit-check, 4.2.18): "fix" makes a ReTouch fix on a box in the middle of the picture, so that a fix's own
+        path - the mend on every track, the part of the overview picture made again, its line in the log - is run and the window looked at after it. */
+    void checkStep (const juce::String& what)
+    {
+        if (what != "fix" || ! scanned || running) return;
+        FixSpec fx; fx.kind = FixSpec::Kind::Patch; fx.f0 = 800.0; fx.f1 = 3000.0;
+        const auto len = (juce::int64) std::llround (seconds() * ctx.rate);
+        startFix (fx, len * 2 / 5, len * 3 / 5);
+    }
     explicit RepairDialog (RepairContext c) : ctx (std::move (c))
     {
         keymap::KeyMap::setSection (*this, "ReTouch, DeClick & Denoise (Spectral Repair)");      // 3.69.0: its keys are the "ReTouch, DeClick & Denoise (Spectral Repair)" list's (HotKeysLines.h, KeyMap.h)
@@ -2199,7 +2208,7 @@ public:
         setWantsKeyboardFocus (true);                                              // Space plays / stops, whatever was clicked last
         for (auto* ch : getChildren()) if (dynamic_cast<juce::Button*> (ch) != nullptr || dynamic_cast<juce::ComboBox*> (ch) != nullptr) ch->setWantsKeyboardFocus (false);
         juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<RepairDialog> (this)] { if (safe != nullptr) safe->grabKeyboardFocus(); });
-        status.setText ("Scanning all the tracks...", juce::dontSendNotification);
+        status.setText ("Scanning all the tracks...  (" + workers::coresLine() + ")", juce::dontSendNotification);      // (4.2.18: how many processors the work has, and why not more)
         auto load = ctx.load; double rate = ctx.rate; double secs = (double) ctx.length / ctx.rate;
         juce::Component::SafePointer<RepairDialog> self (this);
         auto spec = std::make_shared<MergedSpectrogram>();
@@ -2208,10 +2217,14 @@ public:
         const int detailN = detailSize();
         runJob ([load, rate, spec, keep, detailN] (AudioJob& j) -> juce::String
                 {
+                    const auto tRead = juce::Time::getHighResolutionTicks();
                     auto tracks = load (j);
                     if (j.cancelled()) return "Cancelled.";
                     if (tracks.empty()) return "There is no audio here.";
+                    const auto readText = workers::secondsSince (tRead); const auto tPic = juce::Time::getHighResolutionTicks();
                     *spec = SpectralRepair::spectrogram (tracks, rate, 1600, detailN);
+                    workers::logTiming ("the picture window opened (" + juce::String ((int) tracks.size()) + " tracks x " + juce::String ((double) tracks[0].size() / rate, 1) + " s)",      // (4.2.18)
+                                        workers::threadsFor (juce::jmax (1, spec->frames)), "the audio read in " + readText + ", the picture " + workers::secondsSince (tPic));
                     *keep = std::move (tracks);
                     return spec->frames > 0 ? juce::String() : juce::String ("The marked area is too short to show (it needs at least about 0.05 s).");
                 },
@@ -2874,15 +2887,20 @@ private:
         const auto trackIds = ctx.trackIds;
         struct Out { MergedSpectrogram spec; std::shared_ptr<std::vector<std::vector<float>>> tracks; std::vector<RepairOp> ops; SpectralRepair::DeclickReport rep { 0, 0, 0, 0 }; };
         auto out = std::make_shared<Out>();
-        status.setText (spec.kind == FixSpec::Kind::Denoise ? "Denoising the box..." : spec.kind == FixSpec::Kind::Paste ? "Pasting the consonant..." : spec.kind == FixSpec::Kind::Dehum ? "Taking the hums out..." : "Fixing...", juce::dontSendNotification);
+        status.setText (juce::String (spec.kind == FixSpec::Kind::Denoise ? "Denoising the box..." : spec.kind == FixSpec::Kind::Paste ? "Pasting the consonant..." : spec.kind == FixSpec::Kind::Dehum ? "Taking the hums out..." : "Fixing...")
+                        + "  (" + workers::coresLine() + ")", juce::dontSendNotification);      // (4.2.18)
         previewBtn.setEnabled (false); declickBtn.setEnabled (false); denoiseBtn.setEnabled (false); dehumBtn.setEnabled (false); finishBtn.setEnabled (false); revertBtn.setEnabled (false); compareBtn.setEnabled (false);
         juce::Component::SafePointer<RepairDialog> self (this);
         const int detailN = detailSize();
         auto roomMono = std::make_shared<std::vector<denoise::Profile>> (ctx.roomMono);
         auto firstTracks = history.empty() ? origTracks : history.front().tracks;   // the sound as it was loaded, before any of these fixes
-        runJob ([src, firstTracks, out, group, spec, rate, detailN, roomMono, trackIds] (AudioJob& j) -> juce::String
+        std::shared_ptr<const MergedSpectrogram> before = origSpec;                 // 4.2.18: the picture of 'src' - what the fix leaves alone is copied from it
+        runJob ([src, before, firstTracks, out, group, spec, rate, detailN, roomMono, trackIds] (AudioJob& j) -> juce::String
                 {
+                    const auto tAll = juce::Time::getHighResolutionTicks();                      // 4.2.18: how long each part takes goes to the log
+                    int usedThreads = 1;
                     auto tracks = std::make_shared<std::vector<std::vector<float>>> (*src);       // from the last accepted state
+                    const auto copyText = workers::secondsSince (tAll); const auto tMend = juce::Time::getHighResolutionTicks();
                     // a denoise: each picture track's room tone - the box of this picture, learned from the track as it was loaded (as the files are, when they are
                     // written: once a fix had denoised the room tone itself, the picture learned a profile far too low from it), or the project's for that track
                     std::vector<std::shared_ptr<const std::vector<denoise::Profile>>> dnProf;
@@ -2931,6 +2949,7 @@ private:
                         // 3.30.0: the tracks side by side, on as many threads as the machine has to spare (each track's audio, settings and declick report are its own)
                         std::atomic<int> doneTracks { 0 }; std::mutex repLock;
                         const int threads = workers::threadsForMemory ((int) tracks->size(), (t1 - t0 + (juce::int64) (20.0 * rate)) * 40);     // (3.30.1: within the memory)
+                        usedThreads = juce::jmax (usedThreads, threads);
                         const auto err = workers::forEach ((int) tracks->size(), [&] (int ti) -> juce::String
                         {
                             const size_t i = (size_t) ti;
@@ -2948,8 +2967,43 @@ private:
                         fix.pasteChannels = nullptr;                                                  // (nor is the one track's part of a pasted consonant: each file gets its own)
                         out->ops[gi].spec = fix;
                     }
-                    out->spec = SpectralRepair::spectrogram (*tracks, rate, 1600, detailN);
+                    const auto mendText = workers::secondsSince (tMend); const auto tPic = juce::Time::getHighResolutionTicks();
+                    // 4.2.18 (asked for on 15 December 2026: the fix tools "really slow" on 48 tracks - "The fix itself is the longest"): the overview
+                    // picture used to be made again whole after every fix, on one thread - on 48 tracks that, not the mend, was the wait. Now only the
+                    // columns the fix can have changed are made again (SpectralRepair::spectrogram): which samples differ from the sound it was made
+                    // on is LOOKED AT, track by track - not worked out from the box - so the picture is exactly the one a whole new one would be.
+                    juce::int64 changedFrom = std::numeric_limits<juce::int64>::max(), changedTo = -1;
+                    {
+                        std::mutex lock;
+                        const auto err = workers::forEach ((int) tracks->size(), [&] (int ti) -> juce::String
+                        {
+                            const auto& a = (*src)[(size_t) ti]; const auto& b = (*tracks)[(size_t) ti];
+                            juce::int64 from = 0, to = (juce::int64) juce::jmax (a.size(), b.size());      // (another length: all of it)
+                            if (a.size() == b.size())
+                            {
+                                const size_t n = a.size(); size_t lo = 0, hi = n;
+                                while (lo < n && a[lo] == b[lo]) ++lo;
+                                if (lo == n) return {};                                                    // (this track is as it was)
+                                while (hi > lo && a[hi - 1] == b[hi - 1]) --hi;
+                                from = (juce::int64) lo; to = (juce::int64) hi;
+                            }
+                            std::lock_guard<std::mutex> g (lock);
+                            changedFrom = juce::jmin (changedFrom, from); changedTo = juce::jmax (changedTo, to);
+                            return {};
+                        }, [&j] { return j.cancelled(); });
+                        if (err.isNotEmpty()) return err;
+                    }
+                    out->spec = SpectralRepair::spectrogram (*tracks, rate, 1600, detailN, before.get(), changedFrom, changedTo);
                     out->tracks = tracks;
+                    {
+                        const char* kinds[] = { "Pitch", "ReTouch", "De-click", "ReHarmonise", "Denoise", "Paste", "De-hum" };
+                        const int k = juce::jlimit (0, 6, (int) spec.kind);
+                        workers::logTiming (juce::String (kinds[k]) + " (" + juce::String ((int) tracks->size()) + " tracks x " + juce::String (tracks->empty() ? 0.0 : (double) (*tracks)[0].size() / rate, 1) + " s, "
+                                            + juce::String ((int) group.size()) + (group.size() == 1 ? " box)" : " boxes)"), usedThreads,
+                                            "the tracks copied " + copyText + ", the mend " + mendText + ", the picture " + workers::secondsSince (tPic)
+                                            + (changedTo > changedFrom ? " (the sound changed from " + juce::String ((double) changedFrom / rate, 3) + " to " + juce::String ((double) changedTo / rate, 3) + " s)" : juce::String (" (nothing changed)"))
+                                            + "; " + workers::secondsSince (tAll) + " in all");
+                    }
                     return {};
                 },
                 [self, out] (const juce::String& err)

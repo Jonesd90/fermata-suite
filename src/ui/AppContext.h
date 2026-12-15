@@ -357,6 +357,11 @@ public:
         take records. */
     bool recMode() const { return recModeOn; }
     void setRecMode (bool on);
+    /** 4.2.18: tells the core reservation whether the audio engine needs its cores now (coresNeededNow: a track is armed, Rec mode is on - whichever
+        the CPU cores box says - or a take records), and writes a line to the log when what is in force changes. The watcher asks ten times a second,
+        so arming a track puts the cores into force within a tenth of a second; setRecMode and the start of a take ask at once ('aboutToRecord': the
+        cores are in force before the engine starts the take, whatever else is the case). */
+    void updateCoreHold (bool aboutToRecord = false);
     /** Heavy work about to start: false when Rec mode is off (go ahead now). While it is on, true - and the person is asked whether to switch Rec off
         and start it ('startAgain' then runs, with Rec off) or leave it; while a take records it is simply refused. 'what' names it ("The bounce"). */
     bool recModeHolds (const juce::String& what, std::function<void()> startAgain);

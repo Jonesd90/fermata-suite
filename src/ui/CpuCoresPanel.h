@@ -11,6 +11,9 @@ inline CoreReservationSettings loadCoreReservationSettings (juce::PropertiesFile
     s.enabled = f.getBoolValue ("cpuReserveOn", false);
     s.keepOthersOff = f.getBoolValue ("cpuReserveOthers", false);
     s.setReservedText (f.getValue ("cpuReserveCores", {}));
+    // 4.2.18: when they are kept. Not chosen yet (every PC until now): only while a track is armed - asked for on 15 December 2026 ("when any track
+    // is armed makes more sense"), so that the fix tools have the whole PC while editing. "All the time" is one choice away in the CPU cores box.
+    s.when = juce::jlimit (0, 2, f.getIntValue ("cpuReserveWhen", CoreReservationSettings::kArmed));
     return s;
 }
 
@@ -19,6 +22,7 @@ inline void saveCoreReservationSettings (juce::PropertiesFile& f, const CoreRese
     f.setValue ("cpuReserveOn", s.enabled);
     f.setValue ("cpuReserveOthers", s.keepOthersOff);
     f.setValue ("cpuReserveCores", s.reservedText());
+    f.setValue ("cpuReserveWhen", s.when);
     f.saveIfNeeded();
 }
 
@@ -44,6 +48,19 @@ public:
                               "They are set free again when you untick this or close Fermata - and, if Fermata crashed or was ended from the Task Manager, the next time Fermata starts. "
                               "Best left off on a laptop: its few fast cores are needed by everything else.");
         for (auto* b : { static_cast<juce::Button*> (&enableBox), static_cast<juce::Button*> (&othersBox) }) { b->onClick = [this] { commit(); }; addAndMakeVisible (b); }
+        // 4.2.18: when the cores are kept (CoreReservationSettings::when)
+        whenLabel.setText ("Keep them", juce::dontSendNotification);
+        whenLabel.setFont (juce::FontOptions (13.5f)); whenLabel.setColour (juce::Label::textColourId, theme::text);
+        whenBox.addItem ("only while a track is armed (or a take records)", 1 + CoreReservationSettings::kArmed);
+        whenBox.addItem ("only while Rec mode is on (or a take records)", 1 + CoreReservationSettings::kRecMode);
+        whenBox.addItem ("all the time", 1 + CoreReservationSettings::kAlways);
+        whenBox.setSelectedId (1 + cur.when, juce::dontSendNotification);
+        whenBox.setTooltip ("While the cores are kept, nothing else in Fermata may use them - so ReTouch, the ReHarmoniSer, bounces and exports have only the other cores. "
+                            "Kept only while a track is armed (or only in Rec mode), the cores are the audio engine's whenever something can be recorded, and the rest of the time "
+                            "the whole PC works on a fix. The switch is made as you arm the first track (or switch Rec on) - before a take, never during one - and a take that is "
+                            "recording keeps its cores whatever is disarmed. Tracks stay armed when a project is saved: Arm None when you edit.");
+        whenBox.onChange = [this] { commit(); };
+        addAndMakeVisible (whenLabel); addAndMakeVisible (whenBox);
 
         for (auto& c : cr.cores())
         {
@@ -66,7 +83,7 @@ public:
         status.setFont (juce::FontOptions (12.5f)); status.setJustificationType (juce::Justification::topLeft);
         addAndMakeVisible (status);
         refreshStatus();
-        setSize (620, kIntroHeight + 40 + rowsNeeded() * 46 + 150 + 56);
+        setSize (620, kIntroHeight + 40 + rowsNeeded() * 46 + 150 + 56 + 34);
     }
 
     void resized() override
@@ -86,6 +103,8 @@ public:
         r.removeFromTop (rowsNeeded() * 46 + 4);
         othersBox.setBounds (r.removeFromTop (28));
         r.removeFromTop (6);
+        { auto w2 = r.removeFromTop (26); whenLabel.setBounds (w2.removeFromLeft (84)); whenBox.setBounds (w2.removeFromLeft (360)); }
+        r.removeFromTop (8);
         auto bottom = r.removeFromBottom (grid::rowH);
         closeButton.setBounds (bottom.removeFromRight (grid::btnW));
         measureButton.setBounds (bottom.removeFromLeft (grid::btnW + 80));
@@ -103,6 +122,7 @@ private:
         CoreReservationSettings s;
         s.enabled = enableBox.getToggleState();
         s.keepOthersOff = othersBox.getToggleState();
+        s.when = juce::jlimit (0, 2, whenBox.getSelectedId() - 1);
         for (int i = 0; i < coreButtons.size(); ++i) if (coreButtons[i]->getToggleState()) s.reserved.push_back (CoreReservation::get().cores()[(size_t) i].number);
         return s;
     }
@@ -112,6 +132,7 @@ private:
         const auto s = fromControls();
         saveCoreReservationSettings (*app.props.getUserSettings(), s);
         CoreReservation::get().configure (s);
+        app.updateCoreHold();                                                  // (4.2.18: whether they are needed at this moment, for the choice just made)
         refreshStatus();
     }
 
@@ -119,9 +140,9 @@ private:
     {
         auto& cr = CoreReservation::get();
         status.setText (cr.statusText(), juce::dontSendNotification);
-        status.setColour (juce::Label::textColourId, cr.active() ? theme::text : theme::dimText);
+        status.setColour (juce::Label::textColourId, cr.active() || cr.standingBy() ? theme::text : theme::dimText);
         const bool ok = cr.supported();
-        enableBox.setEnabled (ok); othersBox.setEnabled (ok); measureButton.setEnabled (ok);
+        enableBox.setEnabled (ok); othersBox.setEnabled (ok); measureButton.setEnabled (ok); whenBox.setEnabled (ok);
         for (auto* c : coreButtons) c->setEnabled (ok);
     }
 
@@ -161,6 +182,7 @@ private:
     AppContext& app;
     juce::Label intro, status;
     juce::ToggleButton enableBox, othersBox;
+    juce::Label whenLabel; juce::ComboBox whenBox;
     juce::OwnedArray<juce::ToggleButton> coreButtons;
     juce::OwnedArray<juce::Label> loadLabels;
     juce::TextButton measureButton, closeButton;

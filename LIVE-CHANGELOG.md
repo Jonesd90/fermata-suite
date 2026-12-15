@@ -8,6 +8,14 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.48
+Built 15 December 2026 (the conversation for both programs), with fermata 4.2.18. Nothing of fermata:Live's own changed.
+
+- **Shared:** `src/core/CoreReservation.h`, `.cpp` - the cores kept for fermata's audio can be kept only while they are needed
+  (`CoreReservationSettings::when`, `CoreReservation::setNeeded`); fermata:Live keeps none, and nobody tells it otherwise.
+  `src/core/Workers.h` - offline work on up to 32 threads (it was 16), its helper threads a step below normal priority, and timing lines
+  for the log; `src/core/SpectralRepair.h` - fermata's ReTouch picture on several threads; `src/core/AudioOps.cpp` - a timing line.
+
 ## 0.10.47
 Built 14 December 2026 (the conversation for both programs), with fermata 4.2.17. Nothing of fermata:Live's own changed.
 

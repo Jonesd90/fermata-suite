@@ -4340,6 +4340,148 @@ int main()
         CHECK (! text.contains ("pinnedLeft") && ! text.contains ("pinnedRight") && ! text.contains ("pinLeftWidth") && ! text.contains ("pinRightWidth"));
     }
 
+    SECTION ("4.2.18 the cores kept for the audio only while they are needed; the ReTouch picture on every core, and after a fix only the columns that changed - the same to the last bit");
+    {
+        // ---- when the engine needs its cores
+        {
+            const int always = CoreReservationSettings::kAlways, armed = CoreReservationSettings::kArmed, recm = CoreReservationSettings::kRecMode;
+            CHECK (coresNeededNow (always, false, false, false) && coresNeededNow (always, true, true, true));           // as it always was
+            CHECK (! coresNeededNow (armed, false, false, false) && coresNeededNow (armed, true, false, false));         // a track is armed: live input runs through the engine
+            CHECK (! coresNeededNow (armed, false, true, false));                                                        // (Rec mode alone, nothing armed: nothing can be recorded)
+            CHECK (! coresNeededNow (recm, false, false, false) && ! coresNeededNow (recm, true, false, false) && coresNeededNow (recm, false, true, false));
+            CHECK (coresNeededNow (armed, false, false, true) && coresNeededNow (recm, false, false, true));             // a take records: never given away under it, whatever was disarmed or switched off
+            CHECK (coresInForce (always, false) && coresInForce (always, true) && ! coresInForce (armed, false) && coresInForce (armed, true) && ! coresInForce (recm, false) && coresInForce (recm, true));
+            CoreReservationSettings a, b; CHECK (a.when == always && a == b);                                             // (settings made in code keep them all the time, as before)
+            b.when = armed; CHECK (! (a == b));
+            // here (no Windows) nothing is ever in force: saying what is needed changes nothing, and is remembered
+            auto& cr = CoreReservation::get();
+            const bool was = cr.needed();
+            CHECK (! cr.setNeeded (! was) && cr.needed() == ! was && ! cr.setNeeded (! was));
+            CHECK (! cr.active() && ! cr.standingBy() && cr.reservedLogicalProcessors() == 0 && cr.plannedLogicalProcessors() == 0);
+            cr.setNeeded (was);
+            CHECK (workers::coresLine().startsWith ("on ") && workers::coresLine().contains (" of this PC's ") && ! workers::coresLine().contains ("kept"));
+        }
+        // ---- the picture: the code as it was until 4.2.17 (one thread, every column of every track), to compare with
+        auto oldSpectrogram = [] (const std::vector<std::vector<float>>& tracks, double sr, int maxFrames, int bassMode)
+        {
+            MergedSpectrogram s; s.sampleRate = sr;
+            const int N = 2048;
+            s.fftSize = N; s.bins = N / 2 + 1;
+            const size_t L = tracks.empty() ? 0 : tracks[0].size();
+            if (L < (size_t) N) { s.frames = 0; return s; }
+            const double hop = juce::jmax (512.0, std::ceil ((double) L / (double) maxFrames));
+            s.hopSamples = hop;
+            s.frames = (int) ((double) (L - (size_t) N) / hop) + 1;
+            s.db.assign ((size_t) s.frames * (size_t) s.bins, -120.0f);
+            const dsp::FastFFT fft (N); const auto win = dsp::hann (N);
+            std::vector<std::complex<double>> buf ((size_t) N);
+            // the bass layer: the sound is thinned out (D times fewer samples, with a low-pass first) and a window of the same N points then spans D times longer
+            const int D = bassMode == 2 ? 16 : 8;
+            const bool bass = bassMode != 1;
+            std::vector<double> taps;
+            if (bass)
+            {
+                const int nt = D * 8 + 1; const double fc = 0.45 / (double) D;
+                for (int k = 0; k < nt; ++k)
+                {
+                    const double x = (double) (k - nt / 2);
+                    const double sinc = x == 0.0 ? 2.0 * fc : std::sin (2.0 * dsp::kPi * fc * x) / (dsp::kPi * x);
+                    taps.push_back (sinc * (0.54 - 0.46 * std::cos (2.0 * dsp::kPi * (double) k / (double) (nt - 1))));
+                }
+                s.lowBinHz = (sr / (double) D) / (double) N;
+                s.crossLo = bassMode == 2 ? 150.0 : 250.0; s.crossHi = bassMode == 2 ? 800.0 : 1500.0;
+                s.lowBins = juce::jmin (N / 2, (int) std::ceil (s.crossHi * 1.15 / s.lowBinHz) + 2);
+                s.lowGainDb = 10.0 * std::log10 ((double) D) * 0.5;               // noise reads lower in a longer window: half the difference is made up, so there is no visible step
+                s.lowDb.assign ((size_t) s.frames * (size_t) s.lowBins, -120.0f);
+            }
+            std::vector<double> dec ((size_t) N);
+            const long span = (long) N * D;
+            for (auto& t : tracks)
+                for (int f = 0; f < s.frames; ++f)
+                {
+                    const size_t o = (size_t) std::llround ((double) f * hop);
+                    if (o + (size_t) N > t.size()) break;
+                    for (int i = 0; i < N; ++i) buf[(size_t) i] = (double) t[o + (size_t) i] * win[(size_t) i];
+                    fft.forward (buf);
+                    for (int b = 0; b < s.bins; ++b)
+                    {
+                        const float d = (float) (20.0 * std::log10 (std::abs (buf[(size_t) b]) * 4.0 / (double) N + 1.0e-9));   // ~ dBFS of a sine
+                        auto& dst = s.db[(size_t) f * (size_t) s.bins + (size_t) b];
+                        if (d > dst) dst = d;
+                    }
+                    if (! bass) continue;
+                    // the long window is centred on the same moment as the short one
+                    const long centre = (long) o + N / 2, start = centre - span / 2, nt = (long) taps.size(), L2 = (long) t.size();
+                    for (int k = 0; k < N; ++k)
+                    {
+                        const long c = start + (long) k * D; double a = 0.0;
+                        for (long j = 0; j < nt; ++j) { const long q = c + j - nt / 2; if (q >= 0 && q < L2) a += taps[(size_t) j] * (double) t[(size_t) q]; }
+                        dec[(size_t) k] = a;
+                    }
+                    for (int i = 0; i < N; ++i) buf[(size_t) i] = dec[(size_t) i] * win[(size_t) i];
+                    fft.forward (buf);
+                    for (int b = 0; b < s.lowBins; ++b)
+                    {
+                        const float d = (float) (20.0 * std::log10 (std::abs (buf[(size_t) b]) * 4.0 / (double) N + 1.0e-9));
+                        auto& dst = s.lowDb[(size_t) f * (size_t) s.lowBins + (size_t) b];
+                        if (d > dst) dst = d;
+                    }
+                }
+            return s;
+        };
+        auto same = [] (const MergedSpectrogram& a, const MergedSpectrogram& b)
+        {
+            return a.frames == b.frames && a.bins == b.bins && a.lowBins == b.lowBins && a.sampleRate == b.sampleRate && a.hopSamples == b.hopSamples && a.fftSize == b.fftSize
+                && a.lowBinHz == b.lowBinHz && a.crossLo == b.crossLo && a.crossHi == b.crossHi && a.lowGainDb == b.lowGainDb && a.db.size() == b.db.size() && a.lowDb.size() == b.lowDb.size()
+                && std::memcmp (a.db.data(), b.db.data(), a.db.size() * sizeof (float)) == 0
+                && (a.lowDb.empty() || std::memcmp (a.lowDb.data(), b.lowDb.data(), a.lowDb.size() * sizeof (float)) == 0);
+        };
+        const double sr = 48000.0; const size_t L = (size_t) (6.0 * sr);
+        std::vector<std::vector<float>> tracks (5);
+        unsigned seed = 4218;
+        for (size_t t = 0; t < tracks.size(); ++t)
+        {
+            tracks[t].resize (L);
+            for (size_t i = 0; i < L; ++i)
+            {
+                seed = seed * 1664525u + 1013904223u;
+                tracks[t][i] = 0.2f * (float) std::sin (0.013 * (double) i * (1.0 + 0.17 * (double) t)) + 0.05f * (float) std::sin (0.0007 * (double) i * (double) (t + 1))
+                             + 0.01f * ((float) (seed >> 8) / 8388608.0f - 1.0f);
+            }
+        }
+        for (int mode = 0; mode < 3; ++mode)
+        {
+            const auto ref = oldSpectrogram (tracks, sr, 400, mode);
+            CHECK (ref.frames > 100 && (mode == 1) == ref.lowDb.empty());
+            for (int threads : { 1, 2, 7 }) CHECK (same (ref, SpectralRepair::spectrogram (tracks, sr, 400, mode, nullptr, 0, -1, threads)));
+            CHECK (same (ref, SpectralRepair::spectrogram (tracks, sr, 400, mode)));                                      // (as the window asks for it: the machine's own count)
+            // a change on some of the tracks, somewhere in the middle; at the very start; at the very end; one sample; all of it
+            struct Change { juce::int64 from, to; };
+            for (auto ch : { Change { (juce::int64) (2.0 * sr), (juce::int64) (2.3 * sr) }, Change { 0, 700 }, Change { (juce::int64) L - 900, (juce::int64) L },
+                             Change { (juce::int64) (4.1 * sr), (juce::int64) (4.1 * sr) + 1 }, Change { 0, (juce::int64) L } })
+            {
+                auto fixed = tracks;
+                for (size_t t : { (size_t) 1, (size_t) 3 }) for (juce::int64 i = ch.from; i < ch.to; ++i) fixed[t][(size_t) i] = 0.3f * (float) std::sin (0.21 * (double) i) + (ch.to - ch.from == 1 ? 0.9f : 0.0f);
+                const auto whole = oldSpectrogram (fixed, sr, 400, mode);
+                CHECK (! same (whole, ref));                                                                              // (the change shows in the picture)
+                for (int threads : { 1, 3 }) CHECK (same (whole, SpectralRepair::spectrogram (fixed, sr, 400, mode, &ref, ch.from, ch.to, threads)));
+                // a wider range than what really changed costs time, never the picture
+                CHECK (same (whole, SpectralRepair::spectrogram (fixed, sr, 400, mode, &ref, ch.from - 5000, ch.to + 123456789, 2)));
+            }
+            // nothing changed: the picture it was given
+            CHECK (same (ref, SpectralRepair::spectrogram (tracks, sr, 400, mode, &ref, 0, -1, 2)) && same (ref, SpectralRepair::spectrogram (tracks, sr, 400, mode, &ref, 5000, 5000, 2)));
+            // a picture laid out differently (another low-end detail, another length) is not used: the whole picture is made
+            const auto other = oldSpectrogram (tracks, sr, 400, (mode + 1) % 3);
+            CHECK (same (ref, SpectralRepair::spectrogram (tracks, sr, 400, mode, &other, 5000, 5001, 2)));
+            auto shorter = tracks; for (auto& t : shorter) t.resize (L - 4800);
+            const auto shortPic = oldSpectrogram (shorter, sr, 400, mode);
+            CHECK (same (ref, SpectralRepair::spectrogram (tracks, sr, 400, mode, &shortPic, 5000, 5001, 2)));
+        }
+        // too short for a picture, as before; one track
+        { std::vector<std::vector<float>> tiny (2, std::vector<float> (1000, 0.1f)); CHECK (SpectralRepair::spectrogram (tiny, sr).frames == 0); }
+        { std::vector<std::vector<float>> one (1, tracks[0]); CHECK (same (oldSpectrogram (one, sr, 1600, 0), SpectralRepair::spectrogram (one, sr, 1600, 0, nullptr, 0, -1, 4))); }
+    }
+
     SECTION ("4.2.17 long fades: the fade at the end / the start of the edit across the joins; a volume change's glides outside the marked part");
     {
         const juce::int64 S = 48000;
@@ -16069,8 +16211,9 @@ int main()
     SECTION ("3.30.0 the offline jobs' threads scale with the machine: the processors less the audio's less one, never more than the items; every item done once, an error or a cancel stops the rest");
     {
         using workers::threadsFor;
-        CHECK (threadsFor (12, 24, 6) == 12 && threadsFor (40, 24, 6) == 16 && threadsFor (12, 14, 6) == 7);     // the studio PC: 24 threads, 6 reserved, one for the windows -> 17, so all 12 tracks at once (never past 16); a 14-thread one: 7
-        CHECK (threadsFor (12, 24, 0) == 12 && threadsFor (40, 24, 0) == 16);        // nothing reserved: 23, but never past the items or 16
+        CHECK (threadsFor (12, 24, 6) == 12 && threadsFor (40, 24, 6) == 17 && threadsFor (12, 14, 6) == 7);     // the studio PC: 24 threads, 6 reserved, one for the windows -> 17, so all 12 tracks at once (4.2.18: 40 tracks get all 17 - it stopped at 16); a 14-thread one: 7
+        CHECK (threadsFor (12, 24, 0) == 12 && threadsFor (40, 24, 0) == 23);        // nothing reserved: 23, but never past the items (4.2.18: all 23 - it stopped at 16)
+        CHECK (threadsFor (100, 64, 0) == 32 && threadsFor (100, 64, 40) == 23 && workers::kMostThreads == 32);     // 4.2.18: never past 32
         CHECK (threadsFor (12, 4, 0) == 3 && threadsFor (12, 4, 2) == 1 && threadsFor (12, 2, 0) == 1 && threadsFor (12, 1, 0) == 1);     // a laptop; a reservation that leaves nothing
         CHECK (threadsFor (1, 24, 0) == 1 && threadsFor (0, 24, 0) == 1 && threadsFor (3, 24, -5) == 3);
         CHECK (threadsFor (8) >= 1 && threadsFor (8) <= 8);                           // the real machine: something sensible

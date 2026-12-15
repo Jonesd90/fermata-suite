@@ -440,6 +440,8 @@ CVec lowpassFlat (const CVec& z, double sr, double flatHz, double rollHz)
 
 static std::atomic<int> gParallelThreads { 0 };
 void setParallelThreads (int n) { gParallelThreads.store (std::max (0, n)); }
+static std::atomic<void (*)()> gThreadStart { nullptr };
+void setParallelThreadStart (void (*fn)()) { gThreadStart.store (fn); }
 
 void parallelFor (size_t count, const std::function<void (size_t)>& fn)
 {
@@ -460,7 +462,8 @@ void parallelFor (size_t count, const std::function<void (size_t)>& fn)
         }
     };
     std::vector<std::thread> ts;
-    for (size_t w = 1; w < workers; ++w) ts.emplace_back (work);
+    const auto atStart = gThreadStart.load();
+    for (size_t w = 1; w < workers; ++w) ts.emplace_back ([&work, atStart] { if (atStart != nullptr) atStart(); work(); });
     work();
     for (auto& t : ts) t.join();
     if (error) std::rethrow_exception (error);

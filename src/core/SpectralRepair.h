@@ -2,6 +2,7 @@
 #include "LostSamples.h"
 #include <cstdlib>
 #include "Dsp.h"
+#include "Workers.h"
 #include <functional>
 #include <numeric>
 #include <juce_core/juce_core.h>
@@ -71,8 +72,21 @@ class SpectralRepair
 {
 public:
     /** The merged spectrogram of all the tracks (each a mono vector of the same length).
-        bassMode: 0 = blended (a long window for the bass, a short one above: the default), 1 = short window only (sharpest for clicks), 2 = extra fine bass. */
-    static MergedSpectrogram spectrogram (const std::vector<std::vector<float>>& tracks, double sr, int maxFrames = 1600, int bassMode = 0)
+        bassMode: 0 = blended (a long window for the bass, a short one above: the default), 1 = short window only (sharpest for clicks), 2 = extra fine bass.
+
+        4.2.18 (asked for on 15 December 2026: "I'm working on a track now with 48 or so audio tracks. The retouch module ... really slow" -
+        "The fix itself is the longest"). Measured: this picture WAS the wait. It was made on one thread, for every track and every column,
+        after every fix - about 0.2 ms a column a track, so 1600 columns of 48 tracks took the better part of a quarter of a minute, while
+        the mend itself (0.3 s of one band) took 15 ms a track. Two things, and the picture is the same to the last bit:
+          - the columns are shared between the cores the offline work may use ('threads': -1 = workers::threadsFor). A column is the loudest
+            of the tracks at each pitch, worked out for the tracks in the same order as before, and no two threads have the same column;
+          - 'before' + [changedFrom, changedTo): the picture of the same tracks as they were, and the samples that have changed since (a
+            fix). Only the columns whose analysis reaches a changed sample are made again - for every track, since a column is the loudest of
+            them - and the others are copied: their sound has not changed on any track, so neither have they. A box of half a second in a
+            minute of sound is some twenty columns instead of 1600. 'before' is used only when it is laid out exactly as this picture will be
+            (length, low-end detail); otherwise, or without it, the whole picture is made. changedTo <= changedFrom: nothing changed. */
+    static MergedSpectrogram spectrogram (const std::vector<std::vector<float>>& tracks, double sr, int maxFrames = 1600, int bassMode = 0,
+                                          const MergedSpectrogram* before = nullptr, juce::int64 changedFrom = 0, juce::int64 changedTo = -1, int threads = -1)
     {
         MergedSpectrogram s; s.sampleRate = sr;
         const int N = 2048;
@@ -82,9 +96,7 @@ public:
         const double hop = juce::jmax (512.0, std::ceil ((double) L / (double) maxFrames));
         s.hopSamples = hop;
         s.frames = (int) ((double) (L - (size_t) N) / hop) + 1;
-        s.db.assign ((size_t) s.frames * (size_t) s.bins, -120.0f);
         const dsp::FastFFT fft (N); const auto win = dsp::hann (N);
-        std::vector<std::complex<double>> buf ((size_t) N);
         // the bass layer: the sound is thinned out (D times fewer samples, with a low-pass first) and a window of the same N points then spans D times longer
         const int D = bassMode == 2 ? 16 : 8;
         const bool bass = bassMode != 1;
@@ -102,41 +114,93 @@ public:
             s.crossLo = bassMode == 2 ? 150.0 : 250.0; s.crossHi = bassMode == 2 ? 800.0 : 1500.0;
             s.lowBins = juce::jmin (N / 2, (int) std::ceil (s.crossHi * 1.15 / s.lowBinHz) + 2);
             s.lowGainDb = 10.0 * std::log10 ((double) D) * 0.5;               // noise reads lower in a longer window: half the difference is made up, so there is no visible step
-            s.lowDb.assign ((size_t) s.frames * (size_t) s.lowBins, -120.0f);
         }
-        std::vector<double> dec ((size_t) N);
-        const long span = (long) N * D;
-        for (auto& t : tracks)
-            for (int f = 0; f < s.frames; ++f)
+        const long span = (long) N * D, nt = (long) taps.size();
+        // which columns: all of them, or - from a picture of the same tracks before a change - the ones whose analysis reaches a changed sample.
+        // A column that starts at sample o reads [o, o + N) for the short window and, for the bass, every sample its thinned-out window's
+        // low-pass touches: from o + N/2 - span/2 - nt/2 to o + N/2 - span/2 + (N - 1) D + nt/2. (Two samples more each side, for good measure.)
+        int fa = 0, fb = s.frames;
+        const bool partial = before != nullptr && before->frames == s.frames && before->bins == s.bins && before->lowBins == s.lowBins
+                             && before->sampleRate == s.sampleRate && before->hopSamples == s.hopSamples && before->fftSize == s.fftSize
+                             && before->lowBinHz == s.lowBinHz && before->crossLo == s.crossLo && before->crossHi == s.crossHi && before->lowGainDb == s.lowGainDb
+                             && before->db.size() == (size_t) s.frames * (size_t) s.bins && before->lowDb.size() == (size_t) s.frames * (size_t) s.lowBins;
+        if (partial)
+        {
+            s.db = before->db; s.lowDb = before->lowDb;
+            const juce::int64 lo = (bass ? juce::jmin ((juce::int64) 0, (juce::int64) (N / 2 - span / 2 - nt / 2)) : (juce::int64) 0) - 2;
+            const juce::int64 hi = (bass ? juce::jmax ((juce::int64) N, (juce::int64) (N / 2 - span / 2 + (long) (N - 1) * D + nt / 2 + 1)) : (juce::int64) N) + 2;
+            fa = s.frames; fb = 0;
+            if (changedTo > changedFrom)
+                for (int f = 0; f < s.frames; ++f)
+                {
+                    const juce::int64 o = (juce::int64) std::llround ((double) f * hop);
+                    if (o + lo < changedTo && o + hi > changedFrom) { fa = juce::jmin (fa, f); fb = juce::jmax (fb, f + 1); }
+                }
+            if (fb <= fa) return s;                                             // (nothing of it changed)
+            std::fill (s.db.begin() + (std::ptrdiff_t) ((size_t) fa * (size_t) s.bins), s.db.begin() + (std::ptrdiff_t) ((size_t) fb * (size_t) s.bins), -120.0f);
+            if (bass) std::fill (s.lowDb.begin() + (std::ptrdiff_t) ((size_t) fa * (size_t) s.lowBins), s.lowDb.begin() + (std::ptrdiff_t) ((size_t) fb * (size_t) s.lowBins), -120.0f);
+        }
+        else
+        {
+            s.db.assign ((size_t) s.frames * (size_t) s.bins, -120.0f);
+            if (bass) s.lowDb.assign ((size_t) s.frames * (size_t) s.lowBins, -120.0f);
+        }
+        // the columns f0 .. f1 - 1, each from every track in turn (the loudest stays); 'buf' and 'dec' are the caller's own
+        auto columns = [&] (int f0, int f1, std::vector<std::complex<double>>& buf, std::vector<double>& dec)
+        {
+            for (int f = f0; f < f1; ++f)
             {
                 const size_t o = (size_t) std::llround ((double) f * hop);
-                if (o + (size_t) N > t.size()) break;
-                for (int i = 0; i < N; ++i) buf[(size_t) i] = (double) t[o + (size_t) i] * win[(size_t) i];
-                fft.forward (buf);
-                for (int b = 0; b < s.bins; ++b)
+                for (auto& t : tracks)
                 {
-                    const float d = (float) (20.0 * std::log10 (std::abs (buf[(size_t) b]) * 4.0 / (double) N + 1.0e-9));   // ~ dBFS of a sine
-                    auto& dst = s.db[(size_t) f * (size_t) s.bins + (size_t) b];
-                    if (d > dst) dst = d;
-                }
-                if (! bass) continue;
-                // the long window is centred on the same moment as the short one
-                const long centre = (long) o + N / 2, start = centre - span / 2, nt = (long) taps.size(), L2 = (long) t.size();
-                for (int k = 0; k < N; ++k)
-                {
-                    const long c = start + (long) k * D; double a = 0.0;
-                    for (long j = 0; j < nt; ++j) { const long q = c + j - nt / 2; if (q >= 0 && q < L2) a += taps[(size_t) j] * (double) t[(size_t) q]; }
-                    dec[(size_t) k] = a;
-                }
-                for (int i = 0; i < N; ++i) buf[(size_t) i] = dec[(size_t) i] * win[(size_t) i];
-                fft.forward (buf);
-                for (int b = 0; b < s.lowBins; ++b)
-                {
-                    const float d = (float) (20.0 * std::log10 (std::abs (buf[(size_t) b]) * 4.0 / (double) N + 1.0e-9));
-                    auto& dst = s.lowDb[(size_t) f * (size_t) s.lowBins + (size_t) b];
-                    if (d > dst) dst = d;
+                    if (o + (size_t) N > t.size()) continue;
+                    for (int i = 0; i < N; ++i) buf[(size_t) i] = (double) t[o + (size_t) i] * win[(size_t) i];
+                    fft.forward (buf);
+                    for (int b = 0; b < s.bins; ++b)
+                    {
+                        const float d = (float) (20.0 * std::log10 (std::abs (buf[(size_t) b]) * 4.0 / (double) N + 1.0e-9));   // ~ dBFS of a sine
+                        auto& dst = s.db[(size_t) f * (size_t) s.bins + (size_t) b];
+                        if (d > dst) dst = d;
+                    }
+                    if (! bass) continue;
+                    // the long window is centred on the same moment as the short one
+                    const long centre = (long) o + N / 2, start = centre - span / 2, L2 = (long) t.size();
+                    for (int k = 0; k < N; ++k)
+                    {
+                        const long c = start + (long) k * D; double a = 0.0;
+                        for (long j = 0; j < nt; ++j) { const long q = c + j - nt / 2; if (q >= 0 && q < L2) a += taps[(size_t) j] * (double) t[(size_t) q]; }
+                        dec[(size_t) k] = a;
+                    }
+                    for (int i = 0; i < N; ++i) buf[(size_t) i] = dec[(size_t) i] * win[(size_t) i];
+                    fft.forward (buf);
+                    for (int b = 0; b < s.lowBins; ++b)
+                    {
+                        const float d = (float) (20.0 * std::log10 (std::abs (buf[(size_t) b]) * 4.0 / (double) N + 1.0e-9));
+                        auto& dst = s.lowDb[(size_t) f * (size_t) s.lowBins + (size_t) b];
+                        if (d > dst) dst = d;
+                    }
                 }
             }
+        };
+        const int todo = fb - fa;
+        const int nT = threads > 0 ? juce::jmin (threads, todo) : workers::threadsFor (todo);
+        if (nT > 1)
+        {
+            // in runs of a few columns, so that a thread which gets the quiet stretches takes more of them
+            const int run = juce::jmax (1, todo / (nT * 8)), runs = (todo + run - 1) / run;
+            const auto err = workers::forEach (runs, [&] (int r) -> juce::String
+            {
+                std::vector<std::complex<double>> buf ((size_t) N); std::vector<double> dec ((size_t) N);
+                columns (fa + r * run, juce::jmin (fb, fa + (r + 1) * run), buf, dec);
+                return {};
+            }, [] { return false; }, nT);
+            if (err.isEmpty()) return s;
+            // (a thread ran out of memory: the columns again, here, on this thread alone - as it always was)
+            std::fill (s.db.begin() + (std::ptrdiff_t) ((size_t) fa * (size_t) s.bins), s.db.begin() + (std::ptrdiff_t) ((size_t) fb * (size_t) s.bins), -120.0f);
+            if (bass) std::fill (s.lowDb.begin() + (std::ptrdiff_t) ((size_t) fa * (size_t) s.lowBins), s.lowDb.begin() + (std::ptrdiff_t) ((size_t) fb * (size_t) s.lowBins), -120.0f);
+        }
+        std::vector<std::complex<double>> buf ((size_t) N); std::vector<double> dec ((size_t) N);
+        columns (fa, fb, buf, dec);
         return s;
     }
 

@@ -97,6 +97,7 @@ AppContext::AppContext()
     project.onNewWindow = [this] { juce::MessageManager::callAsync ([this] { if (saveHold == 0 && project.dirty.load() && project.projectFile != juce::File() && ! engine.isRecording()) saveNow (true); }); };      // a new edit / take window / mixer gets its file at once
     watcher.fn = [this]
     {
+        updateCoreHold();                                                    // (4.2.18: the cores kept for the audio only while they are needed)
         tickRecordMonitor();
         if (engine.playbackFinished()) stopPlayback (true);                  // tidy up when a play-through reaches its end
         else if (! engine.isPlaying() && playInfo.kind != PlayInfo::Kind::None) stopPlayback (true);     // the engine stopped on its own (the device restarted: AudioEngine::prepare): the windows are told the same way (3.1.5)
@@ -2186,11 +2187,21 @@ void AppContext::setPreRollSeconds (int seconds)
 }
 
 // ---------------------------------------------------------------------------- 3.18.0 Rec mode
+void AppContext::updateCoreHold (bool aboutToRecord)
+{
+    auto& cr = CoreReservation::get();
+    bool armed = false;
+    for (auto& t : project.tracks) if (t.isArmed()) { armed = true; break; }
+    if (cr.setNeeded (coresNeededNow (cr.when(), armed, recModeOn, aboutToRecord || engine.isRecording())))
+        juce::Logger::writeToLog ("CPU cores: " + cr.statusText().replace ("\n", " "));
+}
+
 void AppContext::setRecMode (bool on)
 {
     if (on == recModeOn) return;
     if (! on && engine.isRecording()) { setNotice ("A take is recording: stop it first, then switch Rec off."); return; }
     recModeOn = on;
+    updateCoreHold();                                                          // (4.2.18: at once - Rec switched on from the "Rec mode is off" question is followed by the take)
     takeMatch.setRecHeld (on);                                                 // (the only work Fermata does on its own: held while Rec is on)
     usedParts.setRecHeld (on);                                                 // (4.2.9: and the already-used overlay)
     musicFind.setRecHeld (on);                                                 // (4.2.0: and the music finder)
@@ -2491,6 +2502,7 @@ void AppContext::toggleRecord (const juce::Uuid& takeWindowId)
     if (w == nullptr) { showError ("Record", "Choose a take window to record into."); return; }
     recordTarget = takeWindowId;
     setAlignOwner (project.alignOwnerFor (false, takeWindowId));           // monitoring while recording: this piece's alignment
+    updateCoreHold (true);                                                     // (4.2.18: the cores are the engine's before the take starts, come what may)
     auto err = engine.startRecording (*w);
     if (err.isNotEmpty()) showError ("Cannot record", err);
     else { ++takesSinceSave; saveNow (true); }   // written at once (3.91.0: into the backup) so the new take is never lost; and it is kept even if the project is closed without saving

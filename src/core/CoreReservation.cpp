@@ -147,6 +147,7 @@ struct CoreReservation::Impl
     CoreReservationSettings current;
     CorePlan plan;
     bool active = false;
+    bool needed = true, standby = false;                // 4.2.18: CoreReservation::setNeeded; standby = a valid plan that is not in force because nothing needs the cores now
     juce::String note;                                  // why nothing is active (shown to the user)
     std::atomic<unsigned> generation { 1 };
     juce::CriticalSection threadsLock;
@@ -358,10 +359,13 @@ struct CoreReservation::Impl
             }
     }
 
-    void setPowerAndPriority (bool on)
+    /** 'on': the cores are in force. 'power' (4.2.18): the reservation is switched on, in force or standing by - Fermata is not slowed down to
+        save power either way (it never was while the reservation was on, and a fix running on every core in a window that is not in front
+        is exactly what Windows throttles); the priority class is raised only while the cores are in force. */
+    void setPowerAndPriority (bool on, bool power)
     {
         struct PowerThrottling { ULONG version, controlMask, stateMask; } st { 1, 0, 0 };
-        if (on) st.controlMask = 0x1 | 0x4;               // execution speed + timer resolution: switched off (the program is not slowed down to save power)
+        if (power) st.controlMask = 0x1 | 0x4;            // execution speed + timer resolution: switched off (the program is not slowed down to save power)
         if (setProcessInformation != nullptr) setProcessInformation (GetCurrentProcess(), 4 /* ProcessPowerThrottling */, &st, (DWORD) sizeof (st));
         // the whole of Fermata (its windows too) at high priority starves everything else on a laptop's few fast cores (3.13.0): above normal there.
         // The audio threads do not depend on it: they are in Windows' "Pro Audio" class (MMCSS) either way.
@@ -373,8 +377,9 @@ struct CoreReservation::Impl
     {
         fence.reset();
         plan = (current.enabled && available) ? makeCorePlan (coreList, current) : CorePlan();
-        const bool wasActive = active;
-        active = plan.valid;
+        const bool wasActive = active, wasStandby = standby;
+        standby = plan.valid && ! coresInForce (current.when, needed);      // 4.2.18: nothing needs the cores now - they are everybody's until something does
+        active = plan.valid && ! standby;
         {
             const juce::SpinLock::ScopedLockType sl (idsLock);
             numAudioIds = numGeneralIds = 0;
@@ -386,7 +391,7 @@ struct CoreReservation::Impl
             { const juce::SpinLock::ScopedLockType sl (idsLock); g = generalIds; ng = numGeneralIds; }
             setProcessDefaultCpuSets (GetCurrentProcess(), ng > 0 ? g.data() : nullptr, (ULONG) ng);
         }
-        if (active || wasActive) setPowerAndPriority (active);
+        if (active || wasActive || standby || wasStandby) setPowerAndPriority (active, plan.valid);
         generation.fetch_add (1, std::memory_order_release);        // the audio callback moves itself at its next block
         applyToRegisteredThreads();
         if (active && current.keepOthersOff)
@@ -448,15 +453,30 @@ CoreReservationSettings CoreReservation::settings() const { return impl->current
 void CoreReservation::configure (const CoreReservationSettings& s)
 {
     impl->current = s;
+    whenNow.store (s.when);
 #if FERMATA_CPU_WINDOWS
     impl->applyNow();
     isActive.store (impl->active);
+    isStandby.store (impl->standby);
     audioLogicalCount.store (impl->active ? (int) impl->plan.audioLogical.size() : 0);
+    plannedLogicalCount.store (impl->plan.valid ? (int) impl->plan.audioLogical.size() : 0);
 #else
     impl->plan = CorePlan();
     isActive.store (false);
+    isStandby.store (false);
     audioLogicalCount.store (0);
+    plannedLogicalCount.store (0);
 #endif
+}
+
+bool CoreReservation::setNeeded (bool needed)
+{
+    if (impl == nullptr || impl->needed == needed) return false;
+    impl->needed = needed; isNeeded.store (needed);
+    if (! impl->current.enabled || impl->current.when == CoreReservationSettings::kAlways) return false;      // (nothing depends on it)
+    const bool was = isActive.load();
+    configure (impl->current);
+    return was != isActive.load();
 }
 
 juce::String CoreReservation::statusText() const
@@ -466,9 +486,18 @@ juce::String CoreReservation::statusText() const
     if (! impl->plan.valid) return "Not in force: " + impl->plan.problem;
     juce::StringArray a;
     for (int c : impl->plan.audioCores) a.add (juce::String (c));
+    const juce::String whenText = impl->current.when == CoreReservationSettings::kArmed ? "a track is armed" : "Rec mode is on";
+    if (isStandby.load())                                                      // (4.2.18)
+    {
+        juce::String t = "Standing by: core " + juce::String (a.size() == 1 ? "" : "s ") + a.joinIntoString (", ") + (a.size() == 1 ? " is " : " are ")
+                       + "kept for the audio engine as soon as " + whenText + ". Until then everything - the fix tools, bounces, exports - has every core.";
+        if (impl->plan.warning.isNotEmpty()) t << "\n" << impl->plan.warning;
+        return t;
+    }
     juce::String t = "In force: core " + juce::String (a.size() == 1 ? "" : "s ") + a.joinIntoString (", ") + (a.size() == 1 ? " is " : " are ") + "kept for the audio engine; the rest of Fermata uses the other "
                    + juce::String ((int) impl->plan.generalCores.size()) + (impl->plan.generalCores.size() == 1 ? " core." : " cores.");
     if (impl->current.keepOthersOff) t << " Other programs are asked to stay off " << (a.size() == 1 ? "it." : "them.");
+    if (impl->current.when != CoreReservationSettings::kAlways) t << " (For as long as " << whenText << ", or a take records.)";      // (4.2.18)
     if (impl->plan.warning.isNotEmpty()) t << "\n" << impl->plan.warning;
     return t;
 }
@@ -767,6 +796,12 @@ void CoreReservation::makeThisThreadBackground() noexcept
 {
 #if FERMATA_CPU_WINDOWS
     SetThreadPriority (GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);       // low disk (and CPU) priority for this thread
+#endif
+}
+void CoreReservation::lowerThisThread() noexcept
+{
+#if FERMATA_CPU_WINDOWS
+    SetThreadPriority (GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);       // (4.2.18) one step below the rest of the program; disk and memory as they are
 #endif
 }
 } // namespace td

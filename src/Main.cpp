@@ -199,6 +199,7 @@ public:
                 }
                 st->saveIfNeeded();
             }
+            cr.setNeeded (coresNeededNow (saved.when, false, false, false));    // 4.2.18: nothing is armed and nothing records yet - cores kept "only while ..." start standing by (AppContext::updateCoreHold takes it from here)
             cr.configure (saved);                                                // the CPU cores kept for the audio (off unless switched on)
         }
         juce::Logger::writeToLog ("CPU cores: " + CoreReservation::get().statusText().replace ("\n", " "));

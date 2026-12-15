@@ -6,6 +6,65 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.2.18
+Built 15 December 2026 (the conversation for both programs), with Claude Fable. The fix tools on many tracks: the wait found and taken out;
+the cores kept for the audio only while a track is armed.
+
+Asked for on 15 December 2026: "I'm working on a track now with 48 or so audio tracks. The retouch module (and the reharmonizer) are really
+slow. Is there any tweaking/spreading out across RAM or CPU cores we can do to speed up the processing of fixing the audio?" - "The fix
+itself is the longest. I'm happy for that to use all the cores. Infact - why dont we ONLY reserve the CPU cores for recording when in Rec
+mode?" - "Or, when any track is armed makes more sense".
+
+- **What the wait in ReTouch was.** Not the mend: measured here, a ReTouch box takes about 15 ms a track. It was the overview picture,
+  which was made again WHOLE after every fix - every column of every track - on ONE thread: about 0.2 ms a column a track, so with 48
+  tracks some fifteen seconds here (less in the real program, but the same proportion) whatever the size of the box.
+- **After a fix, only the columns that changed are made again**, and on every core the work may use. Which samples a fix changed is
+  looked at, track by track (not worked out from the box), so the picture is the one a whole new picture would be - compared here bit
+  for bit with the old code. A box of 0.3 s in 30 s of sound: 1.75 s before, 0.02 s now, on the two cores here.
+- **The picture when the window opens, and when the low-end detail is changed, is made on every core too** (it was one thread).
+- **The cores kept for the audio are kept only while a track is armed** (or a take records). The rest of the time they "stand by": ReTouch,
+  the ReHarmoniSer, bounces and exports have every core of the PC but one. The switch is made as the first track is armed - within a
+  tenth of a second, before a take, never during one - and a take that records keeps its cores whatever is disarmed. Audio settings >
+  CPU cores has the choice: only while a track is armed (the start from now on), only while Rec mode is on, or all the time (as it was).
+- **Tracks stay armed when a project is saved - so Arm None while you edit**, or choose "only while Rec mode is on". ReTouch and the
+  ReHarmoniSer now say what they have as they start: "on 23 of this PC's 24 processors", or "on 11 of this PC's 24 processors: 12 are
+  kept for the audio while a track is armed - Arm None gives them to this".
+- **No more than 32 threads, where it was 16**, so a 24-thread PC gives a fix 23.
+- **The helper threads of a fix run a step below the rest of the program**, so with every core busy the windows and the playback still
+  get one at once. (The playback's own threads are in Windows' Pro Audio class either way.) While the cores stand by, playback is on the
+  cores everything else is on: a heavy fix during playback is less protected than it was - the trade that was asked for.
+- **Timings in the log**: "Fix timing: ReTouch (48 tracks x 61.2 s, 1 box) on 23 threads: the tracks copied 0.31 s, the mend 0.12 s, the
+  picture 0.02 s ...", the picture window opening (the audio read, the picture), every job of the ReHarmoniSer, and the files written
+  back. The next log says what is left to speed up.
+- Not changed, and seen while measuring: every fix still copies the sound of every track of the window (and Undo keeps each copy) - on
+  48 tracks that is memory and a fraction of a second a fix. The timing line shows it ("the tracks copied").
+- fermata:Live does not keep cores for its audio at all (it never did), so nothing changes there.
+- **Shared:** `src/core/CoreReservation.h`, `.cpp` - `CoreReservationSettings::when`, `coresNeededNow`, `coresInForce`,
+  `CoreReservation::setNeeded` / `standingBy` / `plannedLogicalProcessors` / `when` / `lowerThisThread`; `src/core/Workers.h` -
+  `kMostThreads` 32, helper threads lowered, `coresLine`, `logTiming`, `secondsSince`; `src/core/SpectralRepair.h` -
+  `SpectralRepair::spectrogram` on several threads and from a picture before a change; `src/core/AudioOps.cpp` - a timing line.
+
+### Checked here
+- Measured before anything was changed (made-up tracks at 96 kHz, the two cores here): the overview picture 180 us a column a track on
+  one thread; a ReTouch box 15 ms a track; De-click over 2 s 0.2 s a track.
+- The core tests, all of them, after a full rebuild: passed. New in them, 97 checks: the picture from the new code against the code as
+  it was until 4.2.17 (kept in the test), bit for bit - three low-end details, 1 / 2 / 3 / 7 threads, after a change in the middle, at
+  the very start, at the very end, of one sample, of everything, with a range given too wide, with nothing changed, and from a picture
+  laid out differently (then the whole is made); when the cores are needed, for each of the three choices, and never given away under a
+  take; the thread counts (17 and 23 where 16 was the most, never past 32).
+- The shared-code check and fermata:Live's tests: passed. The Windows-only code check: OK. The window code compiles cleanly.
+- The ReHarmoniSer's thread helper tried on its own with the new start hook: every job done once, four helpers started for five
+  threads, an error comes back as before.
+- Run off-screen in the real windows: ReTouch opened on the test project and a ReTouch fix made in it (a new scene, `retouch-fix`) -
+  the fix went in, the window says "Fix 1 done", and the log has its lines: "Fix timing: ReTouch (2 tracks x 3.0 s, 1 box) on 1 thread:
+  the tracks copied 0.00 s, the mend 0.03 s, the picture 0.04 s (the sound changed from 1.159 to 1.837 s)". The ReHarmoniSer opened
+  (its timing line is in the log). The CPU cores box with its new choice fits. At 1280x720 the ReHarmoniSer scrolls (its layout was
+  not touched).
+- NOT checked here, and it matters: the Windows side of the cores - keeping them and giving them back as a track is armed and
+  disarmed, the priority, the other programs let back onto them - can only be compiled here, not run. The rule that decides is tested;
+  the switch is the code the CPU cores box has always run. Nor: the speed on a real 48-track project (the log's new lines will say),
+  anything heard, playback while a fix runs on every core. The six pre-delivery checks were not run as a set (last run: 4.2.15).
+
 ## 4.2.17
 Built 14 December 2026 (the conversation for both programs), with Claude Fable. Fades that cross joins; a volume change's fades outside the marks.
 

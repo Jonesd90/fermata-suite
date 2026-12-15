@@ -92,4 +92,7 @@ void parallelFor (size_t count, const std::function<void (size_t)>& fn);
 /** 3.37.0: the most threads parallelFor uses (0, the start: up to 8, as before). fermata sets it to the cores it may use - those not kept for its
     audio - before each job of the ReHarmoniSer window. */
 void setParallelThreads (int n);
+/** 4.2.18: run by each helper thread parallelFor starts, before its work (nullptr: nothing). fermata lowers the helper's priority a step, so
+    that with every core of the PC busy on a correction the windows and the playback still get one at once. (The calling thread is not touched.) */
+void setParallelThreadStart (void (*fn)());
 } // namespace rehar

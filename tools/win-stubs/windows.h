@@ -32,6 +32,7 @@ HMODULE GetModuleHandleW (LPCWSTR); HMODULE LoadLibraryW (LPCWSTR); FARPROC_STUB
 HANDLE GetCurrentProcess(); HANDLE GetCurrentThread(); DWORD GetCurrentProcessId(); DWORD GetLastError(); BOOL CloseHandle (HANDLE);
 HANDLE OpenProcess (DWORD, BOOL, DWORD); HANDLE OpenThread (DWORD, BOOL, DWORD);
 #define THREAD_MODE_BACKGROUND_BEGIN 0x00010000
+#define THREAD_PRIORITY_BELOW_NORMAL (-1)
 BOOL SetThreadPriority (HANDLE, int);
 HANDLE CreateToolhelp32Snapshot (DWORD, DWORD); BOOL Process32FirstW (HANDLE, PROCESSENTRY32W*); BOOL Process32NextW (HANDLE, PROCESSENTRY32W*);
 DWORD GetActiveProcessorCount (WORD);

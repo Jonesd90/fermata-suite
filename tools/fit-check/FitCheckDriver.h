@@ -12,6 +12,7 @@
 #include "../../src/ui/ProjectRateDialog.h"
 #include "../../src/ui/VolumeDialog.h"
 #include "../../src/ui/FixTools.h"
+#include "../../src/ui/SpectralWindow.h"
 #include "../../src/core/EditVersions.h"
 #include "../../src/core/MasterRender.h"
 #include "../../src/ui/SpecEditWindow.h"                                   // 3.75.0 (specedit-box: its check steps)
@@ -140,6 +141,13 @@ public:
                 mark (edit); if (app.showVersions) app.showVersions (edit, M);
             });
             add ("retouch", [this, edit, M] { mark (edit); fixtools::repairEdit (app, edit, M); });
+            // 4.2.18: ... and with a fix made in it (RepairDialog::checkStep): the mend on every track, the changed part of the overview picture made
+            // again, the "Fix timing" line in the log. (The Loop button is pressed only to have the window looked at again once the fix is in.)
+            add ("retouch-fix", [this, edit, M]
+                 {
+                     mark (edit); fixtools::repairEdit (app, edit, M);
+                     juce::Timer::callAfterDelay (1200, [] { if (auto* c = findRepair()) c->checkStep ("fix"); });
+                 }, { "Loop" });
             add ("noisemode", [this, edit, M] { mark (edit); fixtools::noiseModeEdit (app, edit, M); });
             add ("pitch", [this, edit, M] { mark (edit); fixtools::pitchEdit (app, edit, M); });
             add ("pitchcurve", [this, edit, M] { mark (edit); fixtools::pitchCurveEdit (app, edit, M); });
@@ -271,6 +279,17 @@ private:
         std::function<TakeWindowComponent* (juce::Component&)> in = [&] (juce::Component& c) -> TakeWindowComponent*
         {
             if (auto* e = dynamic_cast<TakeWindowComponent*> (&c)) return e;
+            for (auto* k : c.getChildren()) if (auto* e = in (*k)) return e;
+            return nullptr;
+        };
+        for (auto* w : windowsNow()) if (auto* e = in (*w)) return e;
+        return nullptr;
+    }
+    static fixtools::RepairDialog* findRepair()
+    {
+        std::function<fixtools::RepairDialog* (juce::Component&)> in = [&] (juce::Component& c) -> fixtools::RepairDialog*
+        {
+            if (auto* e = dynamic_cast<fixtools::RepairDialog*> (&c)) return e;
             for (auto* k : c.getChildren()) if (auto* e = in (*k)) return e;
             return nullptr;
         };

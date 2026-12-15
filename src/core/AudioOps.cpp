@@ -611,6 +611,7 @@ TakeFixResult fixTakeFiles (juce::AudioFormatManager& fm, const std::vector<juce
     // (3.30.1: no more threads than the memory allows - about 40 bytes a sample a channel for the stretch read and worked on, two channels at most in a take file)
     juce::int64 span = 0; for (auto& o : ops) span = juce::jmax (span, o.s1 - o.s0);
     const int threads = workers::threadsForMemory ((int) sources.size(), 2 * (span + (juce::int64) (16.0 * 96000.0)) * 40);
+    const auto began = juce::Time::getHighResolutionTicks();                 // (4.2.18: how long the files took goes to the log)
     r.error = workers::forEach ((int) sources.size(), [&] (int i) -> juce::String
     {
         juce::String err;
@@ -623,6 +624,8 @@ TakeFixResult fixTakeFiles (juce::AudioFormatManager& fm, const std::vector<juce
         if (job != nullptr) job->setProgress ((float) (done.fetch_add (1) + 1) / (float) juce::jmax ((size_t) 1, sources.size()));
         return {};
     }, [job] { return job != nullptr && job->cancelled(); }, threads);
+    workers::logTiming ("a take's files written whole (" + juce::String ((int) sources.size()) + (sources.size() == 1 ? " file, " : " files, ") + juce::String ((int) ops.size())
+                        + (ops.size() == 1 ? " change)" : " changes)"), threads, workers::secondsSince (began) + (r.error.isNotEmpty() ? "  (" + r.error + ")" : juce::String()));
     for (auto& f : made) if (f != juce::File()) r.newFiles.push_back (f);
     if (r.error.isNotEmpty()) { for (auto& f : r.newFiles) f.deleteFile(); r.newFiles.clear(); }
     return r;

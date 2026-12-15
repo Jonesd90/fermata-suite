@@ -2620,6 +2620,40 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.2.18 - the fix tools on many tracks; the cores kept only while a track is armed (15 December 2026)
+
+- MEASURE FIRST. The user said the fix itself was the long wait on 48 tracks and asked for more cores. A ten-minute bench
+  (`SpectralRepair::spectrogram` and `audioops::applyFix` on made-up tracks) showed the mend was 15 ms a track and the overview picture
+  180 us a column a track on one thread: 1600 x 48 x 180 us = 14 s (at the test rig's -O1). More cores for the mend would have changed
+  nothing. The mend had been on every core since 3.30.0; the picture after it never was.
+- `SpectralRepair::spectrogram`: columns are independent (row f of `db` / `lowDb` = the loudest of the tracks at frame f), so the work
+  is split by COLUMN, not by track: no merging, no extra memory, and each column is made for the tracks in the old order - bit for bit
+  the old picture. In runs of columns through `workers::forEach` (which turns an out-of-memory in a thread into an error text; then the
+  columns are simply made again on the calling thread, as before 4.2.18).
+- From a picture `before`: a column that starts at sample o reads [o, o + N) and, for the bass layer, from o + N/2 - span/2 - nt/2 to
+  o + N/2 - span/2 + (N - 1) D + nt/2 (span = N D, nt = 8 D + 1 taps). Columns whose reach misses [changedFrom, changedTo) are copied.
+  The layout must match exactly (frames, hop, low-end detail - Undo can bring back a picture made with another detail): otherwise the
+  whole picture is made. The changed range is found by comparing the new tracks with the ones the fix started from (first and last
+  sample that differ, per track, in parallel) - NOT from the boxes, whose feathering, cross-fades and "lost samples" reach are each
+  their own rule. A range that is too wide costs time only.
+- The test keeps the pre-4.2.18 function as a reference (`oldSpectrogram` in the 4.2.18 section) and compares with memcmp.
+- Cores: `CoreReservationSettings::when` (kAlways / kArmed / kRecMode); the struct starts at kAlways so code that builds settings is as
+  before; `loadCoreReservationSettings` starts a PC that has never chosen at kArmed (what was asked for). `CoreReservation::setNeeded`
+  is told by `AppContext::updateCoreHold` (the 10 Hz watcher; at once from `setRecMode`; with `aboutToRecord` just before
+  `engine.startRecording`). `Impl::standby` = a valid plan not in force. `reservedLogicalProcessors()` is what is IN FORCE, so
+  `workers::threadsFor`, the mixer helpers' limit in the audio callback and the timing line all follow by themselves.
+- In standby the process is back at normal priority but stays un-throttled for power (`setPowerAndPriority (on, power)`): it always
+  was while the reservation was on, and a fix running in a window that is not in front is just what Windows throttles.
+- Why armed and not Rec mode as the start: arming is when live input begins to run through the engine. But `armed` is SAVED with the
+  project (and a new LTC track is armed), so a project comes back from a session with its tracks armed - hence the line in the fix
+  tools that says why they have fewer cores, and the Rec mode choice (a take cannot start without Rec mode: `toggleRecord`).
+- NOT tested here: anything of the Windows side beyond its grammar (tools/check-windows-code.sh) - CPU sets, the priority class, the
+  fence being put up and taken down at each switch. The rule (`coresNeededNow`, `coresInForce`) is tested; the switch itself is the
+  code that the CPU cores box has always run when a box was ticked (`configure`).
+- Left for later: each fix copies every track of the window (`std::make_shared<...> (*src)`) and Undo keeps the copies; a copy per
+  CHANGED track would need the tracks to be shared pointers. The loaders read the tracks one after another. The ReHarmoniSer's engine
+  is already parallel per channel in coarse pieces (a pool would gain nothing); its jobs are now timed in the log.
+
 ## 4.2.17 - long fades; a volume change's fades outside the marks (14 December 2026)
 
 - Why a long fade is NOT the piece's own fade made longer: the fields `outStart / outEnd` relative to one piece are read all over the

@@ -420,6 +420,7 @@ inline juce::String runRegionJob (RegionJob& j, AudioJob& job, float p0, float p
     std::vector<audioops::PieceResult> made (j.src.size());
     std::atomic<int> done { 0 };
     const int threads = workers::threadsForMemory ((int) j.src.size(), 2 * (j.outTo - j.outFrom + (juce::int64) (16.0 * 96000.0)) * 40);     // (3.30.1: within the memory)
+    const auto began = juce::Time::getHighResolutionTicks();                 // (4.2.18: how long the files took goes to the log)
     const auto err = workers::forEach ((int) j.src.size(), [&] (int ki) -> juce::String
     {
         const size_t k = (size_t) ki;
@@ -433,6 +434,8 @@ inline juce::String runRegionJob (RegionJob& j, AudioJob& job, float p0, float p
         job.setProgress (p0 + (p1 - p0) * (float) (done.fetch_add (1) + 1) / (float) j.src.size());
         return {};
     }, [&job] { return job.cancelled(); }, threads);
+    workers::logTiming ("the new files of a piece written (" + juce::String ((int) j.src.size()) + (j.src.size() == 1 ? " file, " : " files, ") + juce::String ((int) j.ops.size())
+                        + (j.ops.size() == 1 ? " change)" : " changes)"), threads, workers::secondsSince (began) + (err.isNotEmpty() ? "  (" + err + ")" : juce::String()));
     if (err.isNotEmpty()) { for (auto& r : made) if (r.ok) r.file.deleteFile(); return err; }
     for (auto& r : made) j.results.push_back (r);
     return {};

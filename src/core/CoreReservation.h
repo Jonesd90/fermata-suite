@@ -33,11 +33,28 @@ struct CoreReservationSettings
     bool enabled = false;
     bool keepOthersOff = false;        // also ask the other programs to stay off the reserved cores
     std::vector<int> reserved;         // physical core numbers
+    /** 4.2.18 (asked for on 15 December 2026: "why dont we ONLY reserve the CPU cores for recording when in Rec mode?" - "Or, when any track is
+        armed makes more sense"): WHEN the cores are kept. kAlways: all the time, as it was. kArmed: only while a track is armed (live input is
+        running through the engine) or a take records. kRecMode: only while Rec mode is on (a take cannot start without it) or a take records.
+        The rest of the time nothing is kept: the cores "stand by", and the fix tools, bounces and exports have every core of the PC - with
+        48 tracks to mend, the half of the machine kept for an engine that is only playing back was simply idle. Who says when: the program
+        (CoreReservation::setNeeded, from AppContext::updateCoreHold); coresNeededNow is the rule. */
+    enum When { kAlways = 0, kArmed = 1, kRecMode = 2 };
+    int when = kAlways;
 
     juce::String reservedText() const;                       // "2,3"
     void setReservedText (const juce::String& text);
-    bool operator== (const CoreReservationSettings& o) const { return enabled == o.enabled && keepOthersOff == o.keepOthersOff && reserved == o.reserved; }
+    bool operator== (const CoreReservationSettings& o) const { return enabled == o.enabled && keepOthersOff == o.keepOthersOff && reserved == o.reserved && when == o.when; }
 };
+/** 4.2.18: whether the audio engine needs its cores now, for the 'when' that is chosen. A take that records always does - whatever has been
+    disarmed or switched off since it began, the cores are never given away under it. */
+inline bool coresNeededNow (int when, bool anyTrackArmed, bool recMode, bool recording) noexcept
+{
+    if (recording) return true;
+    return when == CoreReservationSettings::kArmed ? anyTrackArmed : when == CoreReservationSettings::kRecMode ? recMode : true;
+}
+/** 4.2.18: whether a reservation with a valid plan is in force (true) or standing by (false): kAlways is always in force. */
+inline bool coresInForce (int when, bool needed) noexcept { return when == CoreReservationSettings::kAlways || needed; }
 
 /** Which logical processors are for the audio, which for the rest. */
 struct CorePlan
@@ -82,6 +99,19 @@ public:
     void configure (const CoreReservationSettings&);
     CoreReservationSettings settings() const;
     bool active() const noexcept { return isActive.load(); }
+    /** 4.2.18. Message thread. Tells the reservation whether the engine needs its cores now (coresNeededNow). With settings().when other than
+        kAlways the cores are kept only while this is true: turning true puts them into force at once (the audio threads move at their next
+        block, everything else leaves the cores), turning false gives every core back to the whole program (and, when they were kept off, to
+        the other programs). True until the program says otherwise. Returns true when what is in force changed. */
+    bool setNeeded (bool needed);
+    bool needed() const noexcept { return isNeeded.load(); }
+    /** 4.2.18: switched on, with cores that can be kept, but not in force now because nothing needs them (see setNeeded). */
+    bool standingBy() const noexcept { return isStandby.load(); }
+    /** 4.2.18: how many logical processors are kept when the reservation is in force (0: it is off, or cannot be put into force) - in force or
+        standing by. For the lines that say how many cores the offline work has. */
+    int plannedLogicalProcessors() const noexcept { return plannedLogicalCount.load (std::memory_order_relaxed); }
+    /** 4.2.18: settings().when, for a caller that asks ten times a second (no copy of the settings). */
+    int when() const noexcept { return whenNow.load (std::memory_order_relaxed); }
     /** A sentence for the user: what is in force now, or why nothing is. */
     juce::String statusText() const;
 
@@ -115,6 +145,10 @@ public:
     /** The calling thread's disk and CPU work gets Windows' "background" priority (the copy to the second recording drive), so the main drive's
         writes always come first. Does nothing on other systems. */
     static void makeThisThreadBackground() noexcept;
+    /** 4.2.18: the calling thread runs a step below normal from now on (Windows: THREAD_PRIORITY_BELOW_NORMAL) - a helper thread of heavy
+        offline work (workers::forEach, the ReHarmoniSer's parallelFor), which may have every core of the PC: whatever else wants one gets it
+        first. Its disk and memory priority are untouched (unlike makeThisThreadBackground). Does nothing on other systems. */
+    static void lowerThisThread() noexcept;
     /** 3.53.0: asks Windows not to go to sleep and not to switch the screen off (on = true), or lets it again (false). Asked for while a take
         records: an ASIO driver does not keep Windows awake by itself, so a long take that nobody touched the mouse during could end with the
         computer asleep. ALWAYS from the same thread (the message thread): Windows keeps the request with the thread that made it. Does nothing
@@ -126,8 +160,8 @@ private:
     ~CoreReservation();
     struct Impl;
     std::unique_ptr<Impl> impl;
-    std::atomic<bool> isActive { false };
-    std::atomic<int> audioLogicalCount { 0 };
+    std::atomic<bool> isActive { false }, isNeeded { true }, isStandby { false };
+    std::atomic<int> audioLogicalCount { 0 }, plannedLogicalCount { 0 }, whenNow { 0 };
 };
 /** What the PC and Fermata were doing with the processor over a stretch of time (3.13.0, for the stall watch and the timing lines): take a snapshot
     before and after, and describe the difference. Windows only; elsewhere the snapshots are empty and the description is too. */
