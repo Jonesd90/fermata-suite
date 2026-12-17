@@ -100,18 +100,37 @@ inline juce::Rectangle<float> meterBar (juce::Rectangle<int> meter, int c, int n
     const float h = ((float) meter.getHeight() - gap * (float) (n - 1)) / (float) n;
     return { (float) meter.getX(), (float) meter.getY() + (float) c * (h + gap), (float) meter.getWidth(), h };
 }
-/** 4.2.13: one bar of a track's meter - what the take window has drawn since 4.1.0, now drawn here for the edit window too (asked for on
-    8 December 2026: "The horizontal meters in the edit window should be the same as the ones in the take window which is perfect"): green up
-    to -9 dB, amber to -2 dB, red above; a white line at the highest level of the last second and a half. 'level' and 'hold' are gains. */
+/** One bar of a track's meter, in the take window and the edit window. 'level' and 'hold' are gains.
+    4.2.13: drawn here for both windows (it was the take window's own): green up to -9 dB, amber to -2 dB, red above, a white line at the highest
+    level of the last second and a half.
+    4.2.20 (asked for on 15 December 2026, with a picture of a mixing desk's meters: "can the audio track meters in the take and edit windows look a
+    bit more like these ones? (no numbers needed and these are obviously vertical and we need them to be horizontal in fermata"): the look of those,
+    lying on its side - a near-black well; the bar a deep green while the level is low and a bright green from -30 dB up (then amber and red where
+    they always were: LevelMeter::kOrangeDb, kRedDb); the hold mark a short bright piece of the bar's own colour, standing clear of the bar while
+    the level has fallen; and at the far end, a pixel apart, a small clip light of its own - dark red, amber while the last second and a half
+    reached the red part, bright red when it reached full scale. A stereo track is two of them, one above the other (meterBar). */
 inline void paintMeterBar (juce::Graphics& g, juce::Rectangle<float> mr, float level, float hold)
 {
-    g.setColour (juce::Colours::black.withAlpha (0.55f)); g.fillRect (mr);
-    const float db = juce::Decibels::gainToDecibels (level, -80.0f);
-    const float fo = LevelMeter::frac (LevelMeter::kOrangeDb), fr = LevelMeter::frac (LevelMeter::kRedDb), f = LevelMeter::frac (db);
-    auto seg = [&] (float a, float b, juce::Colour col) { b = juce::jmin (b, f); if (b > a) { g.setColour (col); g.fillRect (mr.getX() + mr.getWidth() * a, mr.getY(), mr.getWidth() * (b - a), mr.getHeight()); } };
-    seg (0.0f, fo, juce::Colour (0xff3fbf6a)); seg (fo, fr, juce::Colour (0xffe0a800)); seg (fr, 1.0f, juce::Colour (0xffe53935));
-    const float hf = LevelMeter::frac (juce::Decibels::gainToDecibels (hold, -80.0f));
-    if (hf > 0.0f) { g.setColour (juce::Colours::white.withAlpha (0.8f)); g.fillRect (mr.getX() + mr.getWidth() * hf - 1.0f, mr.getY(), 1.5f, mr.getHeight()); }
+    const juce::Colour well (0xff0a110c), deep (0xff1e8f3c), bright (0xff37e25c), amber (0xfff4a21f), red (0xffec3b31);
+    constexpr float kBrightDb = -30.0f;
+    const float lightW = mr.getWidth() >= 36.0f ? juce::jlimit (3.0f, 6.0f, mr.getHeight()) : 0.0f;      // (a very short meter has no room for the light)
+    const auto bar = mr.withTrimmedRight (lightW > 0.0f ? lightW + 1.0f : 0.0f);
+    g.setColour (well); g.fillRect (bar);
+    const float db = juce::Decibels::gainToDecibels (level, -80.0f), hdb = juce::Decibels::gainToDecibels (hold, -80.0f);
+    const float fb = LevelMeter::frac (kBrightDb), fo = LevelMeter::frac (LevelMeter::kOrangeDb), fr = LevelMeter::frac (LevelMeter::kRedDb), f = LevelMeter::frac (db);
+    auto seg = [&] (float a, float b, juce::Colour col) { b = juce::jmin (b, f); if (b > a) { g.setColour (col); g.fillRect (bar.getX() + bar.getWidth() * a, bar.getY(), bar.getWidth() * (b - a), bar.getHeight()); } };
+    seg (0.0f, fb, deep); seg (fb, fo, bright); seg (fo, fr, amber); seg (fr, 1.0f, red);
+    if (const float hf = LevelMeter::frac (hdb); hf > 0.0f)
+    {
+        const float w = juce::jmin (3.0f, bar.getWidth());
+        g.setColour (hdb > LevelMeter::kRedDb ? juce::Colour (0xffff5b4f) : hdb > LevelMeter::kOrangeDb ? juce::Colour (0xffffbb45) : hdb > kBrightDb ? juce::Colour (0xff7dff8e) : bright);
+        g.fillRect (juce::jmax (bar.getX(), bar.getX() + bar.getWidth() * hf - w), bar.getY(), w, bar.getHeight());
+    }
+    if (lightW > 0.0f)
+    {
+        g.setColour (hdb >= -0.1f ? juce::Colour (0xffff3b30) : hdb > LevelMeter::kRedDb ? amber : juce::Colour (0xff3d1212));
+        g.fillRect (mr.withLeft (mr.getRight() - lightW));
+    }
 }
 /** The level and hold mark of one bar, moved on by one look (about 30 a second) at 'peak', the highest level since the last look: the bar
     falls back smoothly, the mark stays a second and a half. True: either moved. */

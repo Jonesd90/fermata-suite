@@ -150,7 +150,8 @@ inline const std::vector<Line>& fermataLines()
 
         // ---------------------------------------------------------------------------------------------------- edit window: with the mouse
         { "Edit window: with the mouse", "Ctrl+click", "A piece: select the whole piece, ready to move. Ctrl + click more pieces to add them; Ctrl + click a selected one to take it out." },
-        { "Edit window: with the mouse", "Ctrl+drag", "A piece (or drag it once it is selected): slide it sideways. An overdub moves freely." },
+        { "Edit window: with the mouse", "Ctrl+drag", "A piece (or drag it once it is selected): slide it sideways." },
+        { "Edit window: with the mouse", "drag", "An overdub - its clip in a track's row or its header at the top: it moves freely, and nothing else moves with it, whatever Slip L / Slip R say. (Slide the piece it lies on and it goes with that piece, as before.) The start or the end of its clip: that end is trimmed - inwards to shorten it, outwards to bring in more of the take; its audio stays where it is. The top corners of its header are its fades, as they were (4.2.19)." },
         { "Edit window: with the mouse", "Ctrl+click", "Outside the audio: the selected pieces stay selected (a plain click there lets go of them)." },
         { "Edit window: with the mouse", "Alt+drag", "Over the audio: a lasso. Every piece it touches is selected, overdubs too; the playhead stays where it is." },
         { "Edit window: with the mouse", "Alt+click", "Select only the piece under the mouse (or none)." },
@@ -177,8 +178,9 @@ inline const std::vector<Line>& fermataLines()
         { "Trim window", "F2", "Audition the join (press again to stop)." },
         { "Trim window", "click / right-click", "The compress-waveforms button (right of Reset crossfade): compressed waveforms on / off / how strong. The trim window's own setting (the take and edit windows each have theirs)." },
         { "Trim window", "Space", "Stop what is playing." },
-        { "Trim window", "Enter", "Keep the changes and go back to the edit window." },
-        { "Trim window", "[ / ]", "Keep this fade and go to the join on the left / on the right." },
+        { "Trim window", "Enter", "Keep the changes and go back to the edit window. Everything done on this join is ONE undo step, made now - the small changes on the way are no steps of their own (4.2.19)." },
+        { "Trim window", "[ / ]", "Keep this fade and go to the join on the left / on the right: one undo step for this join (4.2.19)." },
+        { "Trim window", "Ctrl+Z", "Before Enter or [ / ]: everything changed on this join since it was opened or last kept is taken off again (4.2.19)." },
         { "Trim window", "A", "Copy A's fade-out onto B's fade-in." },
         { "Trim window", "Z", "Copy B's fade-in onto A's fade-out." },
         { "Trim window", "Left / Right", "Zoom out / in." },
@@ -216,7 +218,7 @@ inline const std::vector<Line>& fermataLines()
         { "Mixer", "right-click", "An insert slot: open, bypass, remove or replace the plug-in, scan for plug-ins." },
         { "Mixer", "right-click", "The LC key (or press and hold it): the low-cut panel. A click switches the low cut on or off." },
         { "Mixer", "double-click or Alt+click / double-click", "The low-cut panel's slider: back to 80 Hz / its value: type a frequency." },
-        { "Mixer", "wheel / Shift+wheel", "Over the strips: scroll left and right / up and down (when the window is shorter than the strips). Over the inserts and sends when they have a scroll bar: up and down." },
+        { "Mixer", "wheel / Shift+wheel", "Over the strips: scroll left and right / up and down (when the window is shorter than the strips). Over the inserts and sends when they have a scroll bar: up and down. Where the strips are scrolled to is remembered for each mixer, with the project: it opens there next time (4.2.19)." },
         { "Mixer", "drag", "The line above the pans (a grip in the middle of every strip): up for taller faders - the inputs, inserts and sends above it are covered and get a scroll bar at the right - down for shorter ones. Remembered for every mixer." },
         { "Mixer", "double-click", "The line above the pans: the faders back to their normal size." },
 
@@ -270,6 +272,7 @@ inline const std::vector<Line>& fermataLines()
         { "Spectral Repair and Noise mode: with the mouse", "double-click or Alt+click", "De-hum's Soft <-> Hard slider: back to 30 dB (3.44.0)." },
         { "Spectral Repair and Noise mode: with the mouse", "double-click or Alt+click", "Spectral Repair, Consonants tab: the Level slider back to 0 dB." },
         { "Spectral Repair and Noise mode: with the mouse", "right-click / double-click", "Noise mode's clock: as the take and edit windows' clock." },
+        { "Spectral Repair and Noise mode: with the mouse", "click", "The Channels button (4.2.21): which tracks make the picture. Untick some and the picture is made and redrawn much sooner; Only = that track alone, All = every track again. Every track is still heard, and a fix still goes to every track. Kept with the project." },
 
         // ---------------------------------------------------------------------------------------------------- pitch
         { "Pitch", "Space", "Pitch curve: play the part of the line in view, from the playhead placed on the ruler (round and round with Loop lit), or stop." },
@@ -301,6 +304,7 @@ inline const std::vector<Line>& fermataLines()
         { "ReHarmoniSer", "double-click", "The picture: clear the selection and put the playhead there." },
         { "ReHarmoniSer", "double-click", "The Colour wheel (View): back to the original amber." },
         { "ReHarmoniSer", "double-click or Alt+click", "A channel's brightness slider (See mixer): back to 0 dB." },
+        { "ReHarmoniSer", "click", "See mixer, M / S / Show all channels (4.2.21): a channel that is hidden when the window opens is not analysed until it is shown, so with many channels the picture is there sooner. What is hidden is kept with the project; a correction still goes to every channel." },
 
         // ---------------------------------------------------------------------------------------------------- retimer
         { "ReTimEr", "Space", "Stop, if anything plays; otherwise Play retimed (it makes the retimed audio first if it needs to)." },

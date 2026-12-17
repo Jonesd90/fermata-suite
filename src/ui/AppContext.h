@@ -166,6 +166,11 @@ struct AppContext : private juce::Timer, private juce::ChangeListener
         EditDef::anchorStart. Not while a mouse button is down (a drag in progress), something plays, a dialog is up, or that edit's trim window is open
         (they work on the positions as they are); it is done on the next tick after. 'always': regardless (a project just opened). */
     void anchorEdits (bool always = false);
+    /** 4.2.19: whatever has been changed up to now is a step of the undo history from this moment - not half a second after the last change, as
+        the ticker makes them. The trim editor's Accept: the step is exactly what was accepted, and nothing done a moment later is caught in it.
+        'anchor': the edits are first moved to begin at 0:00 where they do not (as the ticker does before every step), so that is in the same
+        step. Nothing while a dialog is trying something out (undoHold). */
+    void undoStepNow (bool anchor);
     /** 3.17.0: while a project opens, each step is logged with its time (see StepTimer); null otherwise. */
     StepTimer* openSteps = nullptr;
     void openStep (const juce::String& what) { if (openSteps != nullptr) openSteps->step (what); }

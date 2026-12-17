@@ -12,6 +12,7 @@
 #include "../../src/ui/ProjectRateDialog.h"
 #include "../../src/ui/VolumeDialog.h"
 #include "../../src/ui/FixTools.h"
+#include "../../src/ui/TrackHead.h"
 #include "../../src/ui/SpectralWindow.h"
 #include "../../src/core/EditVersions.h"
 #include "../../src/core/MasterRender.h"
@@ -157,6 +158,14 @@ public:
             add ("bounce-edit", [this, edit] { if (app.showBounce) { BounceContext b; b.kind = BounceContext::Kind::Edit; b.id = edit; b.defaultName = "Fit check"; app.showBounce (b); } });
             add ("volume-area", [this, edit] { showNewVolumeArea (app, edit, 0, 48000 * 4, false); });
             if (! region.isNull()) add ("trim", [this, edit, region] { if (app.showTrim) app.showTrim (edit, region, false); });
+            // 4.2.19: ... and its undo steps (TrimComponent::checkStep): changes made in it are no steps; Accept makes one. What happened is in the log.
+            // (On the join between the first two of the pieces fxJoins makes: it needs a piece each side.)
+            if (! region.isNull()) add ("trim-undo", [this, edit]
+            {
+                fxJoins (edit, true);
+                if (auto* e = app.project.findEdit (edit); e != nullptr && e->regions.size() >= 2 && app.showTrim) app.showTrim (edit, e->regions[1].id, false);
+                juce::Timer::callAfterDelay (700, [] { if (auto* c = findTrim()) c->checkStep ("undo"); });
+            }, { "Loop" });
             // 3.72.0: with a frozen version (its comments' lane, its pieces and the changes since it, above the timeline) - open, then folded. Last:
             // the edit is changed by it (in the project's copy)
             add ("editwindow-versions", [this, edit] { freezeOnce (edit); if (app.showEdit) app.showEdit (edit); });
@@ -183,7 +192,42 @@ public:
                 if (auto* m = app.findMixer (mixer)) { for (auto& t : app.project.tracks) m->setPin (t.id, 1); m->pinLeftWidth = 150; }
                 if (app.showMixer) app.showMixer (mixer);
             });
+            // 4.2.19: the mixer opens where its strips were left - here the narrow left area, 30 pixels along (kept with the project as a window's
+            // place is). What is kept a moment after it has opened goes to the log: still "0 0 30 0" means the view was put back.
+            add ("mixer-view", [this, mixer]
+            {
+                if (auto* m = app.findMixer (mixer)) { for (auto& t : app.project.tracks) m->setPin (t.id, 1); m->pinLeftWidth = 150; }
+                const auto key = "mixerview:" + mixer.toString();
+                app.project.windowBounds[key] = "0 0 30 0";
+                if (app.showMixer) app.showMixer (mixer);
+                juce::Timer::callAfterDelay (800, [this, key] { juce::Logger::writeToLog ("check: mixer view - opened at \"0 0 30 0\", kept now: \"" + app.project.windowBounds[key] + "\""); });
+            });
             add ("mixchanges", [this, mixer] { showMixChangesPanel (app, mixer); });
+            // 4.2.20: the track meters' look (trackhead::paintMeterBar) at a row of levels, mono and stereo, written as a picture of its own
+            // (meter-bars.png) - no audio plays here, so the meters in the windows stay empty
+            add ("meter-bars", [this]
+            {
+                juce::Image im (juce::Image::RGB, 520, 300, true);
+                {
+                    juce::Graphics g (im);
+                    g.fillAll (juce::Colour (0xff3c4a5c));
+                    struct Row { float db, holdDb; int ch; };
+                    const Row rows[] = { { -80.0f, -80.0f, 1 }, { -45.0f, -38.0f, 1 }, { -34.0f, -28.0f, 2 }, { -20.0f, -14.0f, 2 }, { -12.0f, -6.0f, 1 }, { -5.0f, -1.0f, 2 }, { -1.0f, 0.0f, 2 }, { 0.0f, 0.0f, 1 } };
+                    int y = 12;
+                    for (auto& r : rows)
+                    {
+                        for (int big = 0; big < 2; ++big)                                   // (as small as in a row of the take window, and larger)
+                        {
+                            const juce::Rectangle<int> meter (big ? 250 : 16, y, big ? 250 : 150, big ? 22 : 9);
+                            for (int c = 0; c < r.ch; ++c)
+                                trackhead::paintMeterBar (g, trackhead::meterBar (meter, c, r.ch), juce::Decibels::decibelsToGain (r.db - (float) c * 3.0f, -80.0f), juce::Decibels::decibelsToGain (r.holdDb - (float) c * 3.0f, -80.0f));
+                        }
+                        y += 34;
+                    }
+                }
+                juce::FileOutputStream os (out.getChildFile ("meter-bars.png"));
+                if (os.openedOk()) { os.setPosition (0); os.truncate(); juce::PNGImageFormat().writeImageToStream (im, os); }
+            });
         }
         // 3.74.0: the Spectrogram Editing window - it renders the piece and measures it, so it is looked at a second time, once that is done
         if (! edit.isNull())
@@ -202,6 +246,24 @@ public:
             // cut the edit's longest piece in three.
             add ("editwindow-fx", [this, edit] { fxJoins (edit, true); if (app.showEdit) app.showEdit (edit); });
             add ("editwindow-fx-hidden", [this, edit] { fxJoins (edit, false); if (app.showEdit) app.showEdit (edit); });
+            // 4.2.19: an overdub (3 s of the first piece's take, laid 6 s in) with the mouse worked on it as a hand would - a click, dragged by its
+            // header and by its clip, its clip's end and start drawn in (EditWindowComponent::checkStep; what each did is in the log)
+            add ("editwindow-overdub", [this, edit]
+            {
+                if (auto* e = app.project.findEdit (edit); e != nullptr && ! e->regions.empty() && e->sampleRate > 0.0)
+                {
+                    const auto sr = (juce::int64) e->sampleRate;
+                    size_t longest = 0;                             // (the longest piece: a scene before this one may have cut the first into short ones - seen with 4.2.20)
+                    for (size_t i = 1; i < e->regions.size(); ++i) if (e->regions[i].length() > e->regions[longest].length()) longest = i;
+                    auto r = e->regions[longest];
+                    r.id = juce::Uuid(); r.gains.clear(); r.fixIn = r.fixOut = r.snipIn = r.snipOut = false; r.normaliseIn = false; r.waiting = {};
+                    r.srcIn += sr; r.srcOut = juce::jmin (r.srcOut, r.srcIn + 3 * sr);
+                    e->overdubs.clear();
+                    if (r.srcOut > r.srcIn) e->addOverdub (r, 6 * sr);
+                }
+                if (app.showEdit) app.showEdit (edit);
+                juce::Timer::callAfterDelay (700, [] { if (auto* c = findEditWindow()) c->checkStep ("overdub"); });
+            });
             // 4.2.17: long fades - the final fade-out over the last 60 % of the edit and the opening fade-in over its first fifth, across the fx
             // joins made above (the white slopes over the banners, the tints down the tracks)
             add ("editwindow-longfade", [this, edit]
@@ -211,6 +273,28 @@ public:
                 {
                     const double len = (double) e->lengthSamples() / e->sampleRate;
                     e->setEdgeFadeLength (true, len * 0.6); e->setEdgeFadeLength (false, len * 0.2);
+                }
+                if (app.showEdit) app.showEdit (edit);
+            });
+            // 4.2.20: a join as in the user's edit - the piece after it begins 0.3 s after the piece before ends, its fade-in drawn back to lie on
+            // the other's fade-out - and then any change: the join is committed (EditDef::commitJoin), and the edit window draws no gap. In the log.
+            add ("editwindow-gapjoin", [this, edit]
+            {
+                fxJoins (edit, true);
+                if (auto* e = app.project.findEdit (edit); e != nullptr && e->regions.size() >= 2 && e->sampleRate > 0.0)
+                {
+                    e->regions[0].fixOut = false; e->regions[1].fixIn = false;                     // (the first join an ordinary edit point; the others stay as fxJoins made them, for the scenes after this one)
+                    const auto gap = (juce::int64) std::llround (0.3 * e->sampleRate);
+                    for (size_t i = 1; i < e->regions.size(); ++i) e->regions[i].startSample += gap;
+                    auto& a = e->regions[0]; auto& b = e->regions[1];
+                    a.outStart = -0.015; a.outEnd = 0.015; b.inStart = -0.3 - 0.015; b.inEnd = -0.3 + 0.015;
+                    const double before = e->joinGapSeconds (1) * 1000.0; const bool meets = e->soundMeets (1);
+                    const auto lies = b.startSample - b.srcIn;
+                    app.project.changed();
+                    const double after = e->joinGapSeconds (1) * 1000.0;
+                    juce::Logger::writeToLog ("check: gap join - " + juce::String (before, 1) + " ms between the two pieces, their fades " + (meets ? "meet" : "do NOT meet") + "; after a change "
+                                              + juce::String (after, 1) + " ms between them, the audio " + (e->regions[1].startSample - e->regions[1].srcIn == lies ? "where it was" : "MOVED") + ": "
+                                              + (meets && before > 299.0 && after == 0.0 && e->regions[1].startSample - e->regions[1].srcIn == lies ? "as it should be" : "WRONG"));
                 }
                 if (app.showEdit) app.showEdit (edit);
             });
@@ -229,6 +313,62 @@ public:
                  }, { "Loop" });
             // 3.85.0: "Import a take list", with the made-up list of the tests. So that the picture has rows of every kind, the first take
             // window is given the name of one of the list's pieces and bars for one of its takes that the list would replace. Last of all.
+            // 4.2.21: the channels in the picture. ReTouch: its own check (RepairDialog::checkStep "channels") takes the choice through a fix, Undo,
+            // Redo and Show before, each picture compared with one made afresh - in the log. Noise mode: opened with the first track left out
+            // (as if kept with the project), then its picture built from one track, from both, from one again. The ReHarmoniSer: opened with the
+            // second channel hidden - it is not analysed until it is shown. And the list itself, drawn with 5 and with 48 made-up tracks.
+            add ("retouch-channels", [this, edit, M]
+            {
+                app.project.windowBounds.erase ("picturechannels:off");
+                mark (edit); fixtools::repairEdit (app, edit, M);
+                juce::Timer::callAfterDelay (900, [] { if (auto* c = findRepair()) c->checkStep ("channels"); });
+                juce::Timer::callAfterDelay (3200, [this]
+                {
+                    const auto it = app.project.windowBounds.find ("picturechannels:off");
+                    const int n = it != app.project.windowBounds.end() ? (int) picchan::ids (it->second).size() : 0;
+                    juce::Logger::writeToLog ("check: channels - kept with the project: " + juce::String (n) + " track(s) left out: " + (n == 1 ? "as it should be" : "WRONG"));
+                });
+            }, { "Loop", "Loop" });
+            add ("noisemode-channels", [this, edit, M]
+            {
+                app.project.windowBounds.erase ("picturechannels:off");
+                if (auto* e = app.project.findEdit (edit); e != nullptr && ! e->regions.empty() && ! e->regions.front().files.empty())
+                    app.project.windowBounds["picturechannels:off"] = e->regions.front().files.front().trackId.toString();
+                mark (edit); fixtools::noiseModeEdit (app, edit, M);
+                juce::Timer::callAfterDelay (900, [] { if (auto* c = findJobDialog()) c->checkStep ("channels"); });
+            }, { "Loop", "Loop" });
+            add ("reharmoniser-see", [this, edit, M]
+            {
+                app.project.windowBounds.erase ("seemixer:alone"); app.project.windowBounds.erase ("seemixer:hidden");
+                if (auto* e = app.project.findEdit (edit); e != nullptr && ! e->regions.empty() && e->regions.front().files.size() >= 2)
+                    app.project.windowBounds["seemixer:hidden"] = e->regions.front().files[1].trackId.toString() + ":0";
+                mark (edit); fixtools::reharmoniserEdit (app, edit, M);
+                juce::Timer::callAfterDelay (600, [] { if (auto* c = findReharmoniser()) c->checkStep ("see"); });
+                juce::Timer::callAfterDelay (4200, [this]
+                {
+                    const bool none = app.project.windowBounds.count ("seemixer:hidden") == 0 && app.project.windowBounds.count ("seemixer:alone") == 0;
+                    juce::Logger::writeToLog (juce::String ("check: see mixer - kept with the project after Show all: ") + (none ? "nothing hidden, nothing alone: as it should be" : "something still kept: WRONG"));
+                });
+            }, { "See mixer", "See mixer", "See mixer" });
+            add ("channels-panel", [this]
+            {
+                for (int count : { 5, 48 })
+                {
+                    juce::StringArray names; std::vector<char> on;
+                    static const char* const kNames[] = { "Flute", "Oboe", "Clarinet", "Bassoon", "Horn", "Trumpet", "Trombone", "Timpani", "Harp", "Violin 1", "Violin 2", "Viola", "Cello", "Bass", "Choir L", "Choir R" };
+                    for (int i = 0; i < count; ++i) { names.add (juce::String (kNames[i % 16]) + (i >= 16 ? " " + juce::String (i / 16 + 1) : juce::String())); on.push_back ((char) (i % 3 == 1 || count == 5 ? 1 : 0)); }
+                    if (count == 5) on[3] = 0;
+                    fixtools::PictureChannelsPanel panel (names, on);
+                    juce::Component back; back.setSize (panel.getWidth() + 24, panel.getHeight() + 24); back.setOpaque (false);
+                    panel.setLookAndFeel (&main.getLookAndFeel());
+                    back.addAndMakeVisible (panel); panel.setTopLeftPosition (12, 12);
+                    juce::Image img (juce::Image::ARGB, back.getWidth(), back.getHeight(), true);
+                    { juce::Graphics g (img); g.fillAll (theme::panel); back.paintEntireComponent (g, true); }
+                    const auto f = out.getChildFile ("channels-panel-" + juce::String (count) + ".png"); f.deleteFile();
+                    if (auto os = f.createOutputStream()) { juce::PNGImageFormat png; png.writeImageToStream (img, *os); }
+                    panel.setLookAndFeel (nullptr);
+                }
+            });
             add ("takelist", [this]
             {
                 if (app.project.takeWindows.empty() || ! app.showTakeList) return;
@@ -274,6 +414,28 @@ private:
         for (auto* w : windowsNow()) if (auto* s = findIn (*w)) return s;
         return nullptr;
     }
+    static TrimComponent* findTrim()
+    {
+        std::function<TrimComponent* (juce::Component&)> in = [&] (juce::Component& c) -> TrimComponent*
+        {
+            if (auto* e = dynamic_cast<TrimComponent*> (&c)) return e;
+            for (auto* k : c.getChildren()) if (auto* e = in (*k)) return e;
+            return nullptr;
+        };
+        for (auto* w : windowsNow()) if (auto* e = in (*w)) return e;
+        return nullptr;
+    }
+    static EditWindowComponent* findEditWindow()
+    {
+        std::function<EditWindowComponent* (juce::Component&)> in = [&] (juce::Component& c) -> EditWindowComponent*
+        {
+            if (auto* e = dynamic_cast<EditWindowComponent*> (&c)) return e;
+            for (auto* k : c.getChildren()) if (auto* e = in (*k)) return e;
+            return nullptr;
+        };
+        for (auto* w : windowsNow()) if (auto* e = in (*w)) return e;
+        return nullptr;
+    }
     static TakeWindowComponent* findTakeWindow()
     {
         std::function<TakeWindowComponent* (juce::Component&)> in = [&] (juce::Component& c) -> TakeWindowComponent*
@@ -290,6 +452,17 @@ private:
         std::function<fixtools::RepairDialog* (juce::Component&)> in = [&] (juce::Component& c) -> fixtools::RepairDialog*
         {
             if (auto* e = dynamic_cast<fixtools::RepairDialog*> (&c)) return e;
+            for (auto* k : c.getChildren()) if (auto* e = in (*k)) return e;
+            return nullptr;
+        };
+        for (auto* w : windowsNow()) if (auto* e = in (*w)) return e;
+        return nullptr;
+    }
+    static fixtools::JobDialogBase* findJobDialog()                      // (4.2.21: any of the job windows - Noise mode's class is not in a header)
+    {
+        std::function<fixtools::JobDialogBase* (juce::Component&)> in = [&] (juce::Component& c) -> fixtools::JobDialogBase*
+        {
+            if (auto* e = dynamic_cast<fixtools::JobDialogBase*> (&c)) return e;
             for (auto* k : c.getChildren()) if (auto* e = in (*k)) return e;
             return nullptr;
         };

@@ -469,8 +469,9 @@ void CoreReservation::configure (const CoreReservationSettings& s)
 #endif
 }
 
-bool CoreReservation::setNeeded (bool needed)
+bool CoreReservation::setNeeded (bool needed, CoresWhy why)
 {
+    whyNow.store ((int) why);
     if (impl == nullptr || impl->needed == needed) return false;
     impl->needed = needed; isNeeded.store (needed);
     if (! impl->current.enabled || impl->current.when == CoreReservationSettings::kAlways) return false;      // (nothing depends on it)
@@ -486,7 +487,7 @@ juce::String CoreReservation::statusText() const
     if (! impl->plan.valid) return "Not in force: " + impl->plan.problem;
     juce::StringArray a;
     for (int c : impl->plan.audioCores) a.add (juce::String (c));
-    const juce::String whenText = impl->current.when == CoreReservationSettings::kArmed ? "a track is armed" : "Rec mode is on";
+    const juce::String whenText = juce::String (impl->current.when == CoreReservationSettings::kArmed ? "a track is armed" : "Rec mode is on") + " or Pre is on";      // (4.2.20: Pre)
     if (isStandby.load())                                                      // (4.2.18)
     {
         juce::String t = "Standing by: core " + juce::String (a.size() == 1 ? "" : "s ") + a.joinIntoString (", ") + (a.size() == 1 ? " is " : " are ")

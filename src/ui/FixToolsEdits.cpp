@@ -6,6 +6,21 @@ namespace td { namespace fixtools
 {
 // ======================================================================================================== take window: pitch / repair
 /** Indices of the files of the take that are marked (all of them, or the tracks chosen with Ctrl + Alt + drag). */
+// 4.2.21: the channels in the pictures of the ReTouch and Noise mode windows - which tracks were left out is kept with the project (one line of
+// text, the ids of the tracks left out: core/PictureChannels.h), so the next window on those tracks opens with the same picture.
+static const char* const kPictureOffKey = "picturechannels:off";
+static std::vector<juce::Uuid> pictureOffOf (AppContext& app)
+{
+    const auto it = app.project.windowBounds.find (kPictureOffKey);
+    return it != app.project.windowBounds.end() ? picchan::ids (it->second) : std::vector<juce::Uuid>();
+}
+static void keepPictureOff (AppContext& app, const std::vector<juce::Uuid>& tracksOfWindow, const std::vector<juce::Uuid>& off)
+{
+    const auto it = app.project.windowBounds.find (kPictureOffKey);
+    const auto text = picchan::merged (it != app.project.windowBounds.end() ? it->second : juce::String(), picchan::keys (tracksOfWindow), picchan::keys (off));
+    if (text.isEmpty()) app.project.windowBounds.erase (kPictureOffKey); else app.project.windowBounds[kPictureOffKey] = text;     // (as a window's place is kept: saved with the project's next save - not a change, not an undo step)
+}
+
 static std::vector<size_t> takeSel (const TakeWindowDef& w, const TakeGroup& g)
 {
     std::vector<size_t> v;
@@ -69,6 +84,8 @@ void repairTake (AppContext& app, const juce::Uuid& wid, juce::Component* parent
              "(or De-click if it is clicks, or Denoise for background noise with the room tone): the box is rebuilt from the clean sound next to it, on every track. New files are made; the originals stay.";
     for (auto i : sel) c.trackNames.push_back (g->files[i].trackName);
     c.trackIds = srcTracks;
+    c.pictureOff = pictureOffOf (app);                                           // 4.2.21: the channels in the picture
+    c.keepPictureOff = [&app, srcTracks] (const std::vector<juce::Uuid>& off) { keepPictureOff (app, srcTracks, off); };
     c.where = w->displayName (*g); c.areaStart = in;
     c.readChannels = [src, from] (juce::int64 a, juce::int64 b, AudioJob& j)
     {
@@ -414,6 +431,8 @@ static void openRepair (AppContext& app, const juce::Uuid& eid, juce::Component*
                        "the box is rebuilt from the clean sound next to it, on every track. Press Play to listen, Undo if it did not work, and Write back to file when you are happy. Each piece is repaired in its own place: the edit points and their fades stay exactly as they are, and the original files are not touched (Undo fix brings them back).");
     const auto total = to - from;
     c.trackIds = trackIds; c.trackNames = tpArea->names;
+    c.pictureOff = pictureOffOf (app);                                           // 4.2.21: the channels in the picture
+    c.keepPictureOff = [&app, trackIds] (const std::vector<juce::Uuid>& off) { keepPictureOff (app, trackIds, off); };
     c.where = e->name; c.areaStart = (double) from / rate;
     c.readChannels = [parts] (juce::int64 a, juce::int64 b, AudioJob& j)
     {
@@ -620,6 +639,10 @@ public:
         amount.setTooltip ("Denoise: how much louder than measured the room tone is taken to be. Double-click for 0."); residual.setTooltip ("Denoise: how much of the room tone is left in the box (the gain never goes below this). Double-click for -12.");
         specBtn.setTooltip ("How the picture is drawn: sharpness, colours, and the levels shown.");
         specBtn.onClick = [this] { openSpectroSettings(); };
+        picOff = pictureOffOf (app);                                             // 4.2.21: the channels in the picture - those left out last time are out again
+        chanBtn.setTooltip ("Which tracks make the picture. With many tracks, leave some out: the picture of the whole edit is built from fewer files, and every page is drawn sooner. Only the picture changes: every track is still heard, and a fix still goes to every track.");
+        chanBtn.onClick = [this] { openChannels(); };
+        addChildComponent (chanBtn); chanBtn.setWantsKeyboardFocus (false);
         for (auto* x : std::initializer_list<juce::Component*> { &methodBox, &dirBox, &bandsBox, &multiBtn, &linkBtn, &specBtn, &scaleBox, &gainBtn, &retouchBtn, &declickBtn, &learnBtn, &denoiseBtn,
                                                                  &revertBtn, &finishBtn, &doneBtn, &startBtn, &rewBtn, &playBtn, &fwdBtn, &endBtn, &loopBtn, &clock }) addAndMakeVisible (x);
         scaleBox.addItem ("Pitch scale: Mel (as iZotope RX)", 6); scaleBox.addItem ("Pitch scale: linear (even Hz)", 1); scaleBox.addItem ("Pitch scale: mostly linear", 2); scaleBox.addItem ("Pitch scale: halfway", 3);
@@ -922,6 +945,7 @@ public:
             info.setBounds (ir.reduced (2, 0));
         }
         view.setBounds (r);
+        if (chanBtn.isVisible()) { chanBtn.setBounds (r.getX() + kPictureChannelsX, r.getBottom() - 26, 136, 22); chanBtn.toFront (false); }     // (4.2.21: the channels in the picture - under it, beside the colour roll, as in the ReTouch window)
         repaint (bottom.expanded (2));
     }
 protected:
@@ -1022,6 +1046,14 @@ private:
         for (auto* c : tabControls (tab)) c->setVisible (true);                    // (the rules below hide what the chosen method does not use)
         updateSurround();
         const bool ready = built && ! running;
+        if (cur != nullptr)                                                       // 4.2.21: the channels in the picture
+        {
+            const auto m = picMask (*cur); const int on = pictureChannelCount (m), n = (int) m.size();
+            chanBtn.setVisible (n > 1);                                            // (resized() below places it)
+            chanBtn.setEnabled (ready && ! pyramidBusy);
+            chanBtn.setButtonText (on >= n ? "Channels: all " + juce::String (n) : "Channels: " + juce::String (on) + " of " + juce::String (n));
+            if (on >= n) chanBtn.removeColour (juce::TextButton::buttonColourId); else chanBtn.setColour (juce::TextButton::buttonColourId, theme::accent);
+        }
         const bool cons = consonantMethod();
         const bool att = methodBox.getSelectedId() == 1 || cons;
         for (auto* c : std::initializer_list<juce::Component*> { &dirBox, &surround, &surroundCap }) c->setVisible (! cons);      // a stray consonant: always the sound before / after, its own search length
@@ -1053,37 +1085,55 @@ private:
         resized();                                                               // (what is shown decides how the controls are packed)
     }
     // ---- the picture: the pyramid (built once), slices of it for what is in view, and the sharp picture of a zoomed-in view read from the files
-    void buildPicture()
+    /** 'again' (4.2.21): the picture there was is made anew - other channels were chosen: the view, the selection and the fixes stay. */
+    void buildPicture (bool again = false)
     {
-        pyramid = std::make_shared<SpectralPyramid>();
-        auto py = pyramid; auto parts = cur; const double sr = rate; const double secs = seconds();
-        status.setText ("Building the picture of the whole edit (" + juce::String (secs / 60.0, 1) + " min, " + juce::String ((int) parts->ids.size()) + " tracks)... you can wait, or close and come back.", juce::dontSendNotification);
+        auto py = std::make_shared<SpectralPyramid>(); auto parts = cur; const double sr = rate; const double secs = seconds();
+        if (! again) pyramid = py;                                               // (again: the one there is shows until the new one is made - it is not touched meanwhile)
+        pyramidAside = again;
+        const auto mask = picMask (*parts); const int inCount = pictureChannelCount (mask);     // 4.2.21: only the tracks in the picture are read
+        const juce::String names = inCount < (int) mask.size() ? pictureChannelsText (mask, juce::StringArray (parts->names.data(), (int) parts->names.size())) : juce::String();
+        status.setText ("Building the picture of the whole edit (" + juce::String (secs / 60.0, 1) + " min, " + (names.isNotEmpty() ? names : juce::String ((int) parts->ids.size()) + " tracks") + ")... you can wait, or close and come back.", juce::dontSendNotification);
         juce::Component::SafePointer<NoiseModeDialog> self (this);
         pyramidBusy = true;
-        runJob ([py, parts, sr, secs] (AudioJob& j) -> juce::String
+        runJob ([py, parts, sr, secs, mask, inCount] (AudioJob& j) -> juce::String
                 {
                     if (parts->ids.empty()) return "There is no audio in this edit.";
+                    const auto t = juce::Time::getHighResolutionTicks();
                     py->setUp (sr, secs);
                     const int frames = py->levels[0].frames;
                     ReaderCache cache;
+                    int made = 0;
                     for (size_t i = 0; i < parts->parts.size(); ++i)
                     {
+                        if (mask[i] == 0) continue;
                         const auto& pp = parts->parts[i];
-                        const bool ok = py->addTrack (0, frames, [&pp, &cache] (juce::int64 start, int n, float* dst) { readTrackMix (pp, start, n, dst, &cache); }, i == 0,
-                                                      [&j, &i, &parts] { j.setProgress ((float) i / (float) parts->parts.size()); return j.cancelled(); });
+                        const bool ok = py->addTrack (0, frames, [&pp, &cache] (juce::int64 start, int n, float* dst) { readTrackMix (pp, start, n, dst, &cache); }, made == 0,
+                                                      [&j, &made, inCount] { j.setProgress ((float) made / (float) juce::jmax (1, inCount)); return j.cancelled(); });
                         if (! ok) return "Cancelled.";
+                        ++made;
                     }
                     py->settle();
+                    workers::logTiming ("Noise mode's picture of the whole edit (" + juce::String (inCount) + " of " + juce::String ((int) parts->parts.size()) + " tracks x " + juce::String (secs / 60.0, 1) + " min)",
+                                        1, "built in " + workers::secondsSince (t));
                     return {};
                 },
-                [self] (const juce::String& err)
+                [self, py, again, names] (const juce::String& err)
                 {
                     if (self == nullptr) return;
-                    self->pyramidBusy = false;
-                    if (err.isNotEmpty()) { self->status.setText (err, juce::dontSendNotification); return; }
+                    self->pyramidBusy = false; self->pyramidAside = false;
+                    if (err.isNotEmpty()) { self->status.setText (err, juce::dontSendNotification); self->refreshControls(); return; }
+                    self->pyramid = py;
                     self->built = true;
                     self->sliceForView();
-                    self->status.setText ("Ready. Space plays from the red playhead (or the left of the page) to the end of the edit, and the page turns by itself (arrows zoom: right / left in time, down / up in pitch; click the ruler to place the playhead, drag it to move, double-click it for the whole edit). "
+                    if (again)                                                   // (4.2.21: the sharp picture too is of the channels chosen now)
+                    {
+                        self->view.invalidateDetail();
+                        self->status.setText ("The picture is now made from " + (names.isNotEmpty() ? names : juce::String ("every track")) + ". Every track is still heard, and a fix still goes to every track.", juce::dontSendNotification);
+                        self->refreshControls();
+                        return;
+                    }
+                    self->status.setText (juce::String (names.isNotEmpty() ? "The picture is made from " + names + " - the Channels button; every track is heard, and a fix goes to every track. " : juce::String()) + "Ready. Space plays from the red playhead (or the left of the page) to the end of the edit, and the page turns by itself (arrows zoom: right / left in time, down / up in pitch; click the ruler to place the playhead, drag it to move, double-click it for the whole edit). "
                                           "Draw a box and press G (gain), R (ReTouch), D (de-click) or N (denoise, with the project's room tone - or draw a box over room only and press L first). Each fix goes into the edit at once; Undo takes it off; Write back keeps them.", juce::dontSendNotification);
                     self->refreshControls();
                 });
@@ -1091,7 +1141,7 @@ private:
     /** The quick picture for what is in view: a slice of the best level of the pyramid (the whole picture is far too big to hand over at once). */
     void sliceForView()
     {
-        if (pyramidBusy || pyramid == nullptr || ! pyramid->valid()) return;         // (busy first: while the job builds the pyramid its levels are being filled)
+        if ((pyramidBusy && ! pyramidAside) || pyramid == nullptr || ! pyramid->valid()) return;         // (busy first: while the job builds the pyramid its levels are being filled - 4.2.21: unless it builds a new one beside it)
         const double t0 = juce::jmax (0.0, view.visT0()), t1 = juce::jmin (seconds(), view.visT1());
         if (t1 <= t0) return;
         double a = 0.0, b = 0.0;
@@ -1106,13 +1156,17 @@ private:
         const int f0 = juce::jmax (0, py->frameAt (t0 - 1.0)), f1 = juce::jmin (py->levels[0].frames, py->frameAt (t1 + 1.0) + 1);
         pyramidBusy = true;
         juce::Component::SafePointer<NoiseModeDialog> self (this);
-        runJob ([py, parts, f0, f1] (AudioJob& j) -> juce::String                  // (the quick picture: the frames of the stretch, and a second either side)
+        const auto mask = picMask (*parts);                                         // (4.2.21: of the channels in the picture)
+        runJob ([py, parts, f0, f1, mask] (AudioJob& j) -> juce::String            // (the quick picture: the frames of the stretch, and a second either side)
                 {
                     ReaderCache cache;
+                    bool first = true;
                     for (size_t i = 0; i < parts->parts.size(); ++i)
                     {
+                        if (mask[i] == 0) continue;
                         const auto& pp = parts->parts[i];
-                        if (! py->addTrack (f0, f1, [&pp, &cache] (juce::int64 start, int n, float* dst) { readTrackMix (pp, start, n, dst, &cache); }, i == 0, [&j] { return j.cancelled(); })) return "Cancelled.";
+                        if (! py->addTrack (f0, f1, [&pp, &cache] (juce::int64 start, int n, float* dst) { readTrackMix (pp, start, n, dst, &cache); }, first, [&j] { return j.cancelled(); })) return "Cancelled.";
+                        first = false;
                     }
                     py->settle (f0, f1);
                     return {};
@@ -1133,11 +1187,12 @@ private:
     bool sharpAllowed (const PictureRequest& rq) const
     {
         if (cur == nullptr || rq.w <= 0 || rq.t1 - rq.t0 > kDetailMaxSeconds) return false;
-        const double samples = (rq.t1 - rq.t0 + 1.0) * rate * (double) cur->parts.size();
+        const double samples = (rq.t1 - rq.t0 + 1.0) * rate * (double) pictureChannelCount (picMask (*cur));     // (4.2.21: only the tracks in the picture are read)
         return samples * sizeof (float) <= 512.0 * 1024.0 * 1024.0;
     }
     /** The sharp picture of one request, every track read from the pieces as they are (on a thread of its own); nothing if it was called off. */
-    static std::shared_ptr<DetailPicture> renderSharp (const std::shared_ptr<TrackParts>& parts, const PictureRequest& rq, double sr, const std::shared_ptr<std::atomic<bool>>& cancel)
+    static std::shared_ptr<DetailPicture> renderSharp (const std::shared_ptr<TrackParts>& parts, const PictureRequest& rq, double sr, const std::shared_ptr<std::atomic<bool>>& cancel,
+                                                       const std::vector<char>& mask)
     {
         // 3.38.0: only the stretch the columns asked for need (all of them, or the part out of date): a whole analysis window and a little more either side
         const int W = juce::jmax (1, rq.w); const double pxSec = (rq.t1 - rq.t0) / (double) W;
@@ -1146,13 +1201,14 @@ private:
         const double margin = picture::reach (sr, rq.t0, rq.t1, W, rq.opt) + 4.0 * pxSec + 0.05;
         const juce::int64 s0 = juce::jmax<juce::int64> (0, (juce::int64) std::floor (((double) (A0 + c0) * pxSec - margin) * sr));
         const juce::int64 s1 = juce::jmax (s0, (juce::int64) std::ceil (((double) (A0 + c1) * pxSec + margin) * sr));
-        std::vector<std::vector<float>> tracks (parts->parts.size());
+        std::vector<std::vector<float>> tracks;                                  // (4.2.21: the tracks in the picture - the others are not read)
         ReaderCache cache;
         for (size_t i = 0; i < parts->parts.size(); ++i)
         {
+            if (i < mask.size() && mask[i] == 0) continue;
             if (cancel->load()) return nullptr;                                  // (a newer view, or the window closed: let go before reading more)
-            tracks[i].assign ((size_t) juce::jmax<juce::int64> (0, s1 - s0), 0.0f);
-            readTrackMix (parts->parts[i], s0, s1 - s0, tracks[i].data(), &cache);
+            tracks.emplace_back ((size_t) juce::jmax<juce::int64> (0, s1 - s0), 0.0f);
+            readTrackMix (parts->parts[i], s0, s1 - s0, tracks.back().data(), &cache);
         }
         picture::RenderPart part; part.firstSample = s0; part.c0 = rq.c0; part.c1 = rq.c1;
         auto pic = picture::render (tracks, sr, rq.t0, rq.t1, rq.w, rq.h, rq.axis, rq.opt, [cancel] { return cancel->load(); }, {}, part);
@@ -1171,11 +1227,12 @@ private:
         adoptAhead = false;
         auto cancel = std::make_shared<std::atomic<bool>> (false); detailCancel = cancel;
         auto parts = cur; const double sr = rate; juce::Component::SafePointer<NoiseModeDialog> self (this);
-        std::thread ([parts, rq, sr, cancel, self]
+        const auto mask = picMask (*parts);
+        std::thread ([parts, rq, sr, cancel, self, mask]
         {
             try                                                                  // (nothing may escape a thread: out of memory leaves the quick picture, nothing worse)
             {
-                if (auto p = renderSharp (parts, rq, sr, cancel))
+                if (auto p = renderSharp (parts, rq, sr, cancel, mask))
                     juce::MessageManager::callAsync ([self, p] { if (self != nullptr) self->view.setDetail (std::move (*p)); });
             }
             catch (...) {}
@@ -1200,10 +1257,11 @@ private:
         auto busy = std::make_shared<std::atomic<bool>> (true); aheadBusy = busy;
         ahead.reset(); aheadRq = rq; aheadMaking = audioGen;
         auto parts = cur; const double sr = rate; juce::Component::SafePointer<NoiseModeDialog> self (this);
-        std::thread ([parts, rq, sr, cancel, busy, self]
+        const auto mask = picMask (*parts);
+        std::thread ([parts, rq, sr, cancel, busy, self, mask]
         {
             std::shared_ptr<DetailPicture> p;
-            try { p = renderSharp (parts, rq, sr, cancel); } catch (...) {}
+            try { p = renderSharp (parts, rq, sr, cancel, mask); } catch (...) {}
             juce::MessageManager::callAsync ([self, p, rq, busy]
             {
                 busy->store (false);                                             // (here, so the next is not begun before this one is in place)
@@ -1961,6 +2019,93 @@ private:
     std::shared_ptr<std::atomic<bool>> aheadCancel, aheadBusy;
     std::shared_ptr<SpectralPyramid> pyramid; bool pyramidBusy = false, built = false;
     std::shared_ptr<TrackParts> cur;                                    // the tracks and their pieces as the edit is now (replaced after every fix)
+    // ---- 4.2.21: the channels in the picture (see core/PictureChannels.h, and the ReTouch window's). The tracks left out are not read from the
+    //      disk at all - not for the picture of the whole edit, not for a page's sharp picture. Everything else is of every track.
+    std::vector<juce::Uuid> picOff;                                     // the tracks left out (kept with the project)
+    std::shared_ptr<std::vector<char>> pendingPic;                      // chosen while a job ran: taken up when it ends
+    bool pyramidAside = false;                                          // the job is building a new pyramid beside the one shown (other channels were chosen)
+    juce::TextButton chanBtn { "Channels: all" };
+    std::vector<char> picMask (const TrackParts& tp) const { return pictureChannels (tp.ids.size(), tp.ids, picOff); }
+    void openChannels()
+    {
+        if (! built || cur == nullptr || cur->ids.size() < 2) return;
+        const auto now = picMask (*cur);
+        auto panel = std::make_unique<PictureChannelsPanel> (juce::StringArray (cur->names.data(), (int) cur->names.size()), pendingPic != nullptr && pendingPic->size() == now.size() ? *pendingPic : now);
+        juce::Component::SafePointer<NoiseModeDialog> self (this);
+        panel->onChange = [self] (const std::vector<char>& m) { if (self != nullptr) self->setPictureChannels (m); };
+        juce::CallOutBox::launchAsynchronously (std::move (panel), chanBtn.getScreenBounds(), nullptr);
+    }
+    void jobEnded (const juce::String&) override
+    {
+        if (pendingPic == nullptr) return;
+        juce::MessageManager::callAsync ([self = juce::Component::SafePointer<NoiseModeDialog> (this)]
+        {
+            if (self == nullptr || self->running || self->pyramidBusy || self->pendingPic == nullptr) return;
+            auto m = std::move (*self->pendingPic); self->pendingPic = nullptr;
+            self->setPictureChannels (std::move (m));
+        });
+    }
+public:
+    /** The channels ticked in the list: the picture of the whole edit is built again from them. Nothing else changes. */
+    void setPictureChannels (std::vector<char> m)
+    {
+        if (cur == nullptr || m.size() != cur->ids.size() || pictureChannelCount (m) == 0) return;
+        if (! built || running || pyramidBusy) { pendingPic = std::make_shared<std::vector<char>> (std::move (m)); return; }
+        pendingPic = nullptr;
+        if (m == picMask (*cur)) return;
+        std::vector<juce::Uuid> off;
+        for (size_t i = 0; i < m.size(); ++i) if (m[i] == 0) off.push_back (cur->ids[i]);
+        keepPictureOff (app, cur->ids, off);
+        picOff = pictureOffOf (app);
+        ++audioGen; ahead.reset(); if (aheadCancel != nullptr) aheadCancel->store (true);      // (a page's picture made ahead is of the other channels)
+        buildPicture (true);
+        refreshControls();
+    }
+    /** For tools/fit-check only: "channels" - the picture of the whole edit built from one track, from every track, and from the one again; what it
+        was each time goes to the log. */
+    void checkStep (const juce::String& what) override { if (what == "channels") checkWhenIdle ([this] { checkChannels (0); }); }
+private:
+    std::vector<std::uint8_t> checkKept[2];
+    void checkWhenIdle (std::function<void()> next)
+    {
+        juce::Timer::callAfterDelay (40, [self = juce::Component::SafePointer<NoiseModeDialog> (this), next]
+        {
+            if (self == nullptr) return;
+            if (! self->built || self->running || self->pyramidBusy || self->pendingPic != nullptr) self->checkWhenIdle (next); else next();
+        });
+    }
+    void checkChannels (int step)
+    {
+        auto log = [] (const juce::String& t, bool ok) { juce::Logger::writeToLog ("check: noise mode channels - " + t + (ok ? ": as it should be" : ": WRONG")); };
+        if (cur == nullptr || cur->ids.size() < 2 || pyramid == nullptr || ! pyramid->valid()) { juce::Logger::writeToLog ("check: noise mode channels - WRONG: fewer than two tracks here"); return; }
+        const size_t n = cur->ids.size();
+        auto only = [n] (size_t k) { std::vector<char> m (n, (char) 0); m[k] = 1; return m; };
+        auto next = [this, step] { checkWhenIdle ([this, step] { checkChannels (step + 1); }); };
+        const auto& now = pyramid->levels[0].db;
+        switch (step)
+        {
+            case 0:
+                log ("opened with " + pictureChannelsText (picMask (*cur), juce::StringArray (cur->names.data(), (int) cur->names.size())) + ", the button \"" + chanBtn.getButtonText() + "\"", chanBtn.isVisible());
+                setPictureChannels (only (0)); next(); break;
+            case 1:
+                checkKept[0] = now;
+                log ("only the first ticked: the button \"" + chanBtn.getButtonText() + "\"", picMask (*cur) == only (0) && chanBtn.getButtonText() == "Channels: 1 of " + juce::String ((int) n));
+                setPictureChannels (std::vector<char> (n, (char) 1)); next(); break;
+            case 2:
+                checkKept[1] = now;
+                log ("every track ticked: another picture than the first track's alone", checkKept[1].size() == checkKept[0].size() && checkKept[1] != checkKept[0] && picOff.empty());
+                setPictureChannels (only (0)); next(); break;
+            case 3:
+                log ("only the first again: the picture it was before", now == checkKept[0]);
+                setPictureChannels (only (1)); next(); break;
+            case 4:
+                log ("only the second: another picture again, the button \"" + chanBtn.getButtonText() + "\"", now != checkKept[0] && now != checkKept[1] && now.size() == checkKept[0].size());
+                checkKept[0].clear(); checkKept[1].clear();
+                break;
+            default: break;
+        }
+    }
+private:
     std::shared_ptr<TrackParts> rtParts;                                // ... as they were when the room-tone box was marked (L): it is learned from that sound - once the
                                                                         // room tone itself had been denoised, a profile learned from it again was some 12 dB too low
     std::vector<EditRegion> base;                                       // the edit as it was when the window opened, or at the last Write back

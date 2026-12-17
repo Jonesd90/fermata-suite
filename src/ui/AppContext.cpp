@@ -1471,6 +1471,13 @@ void AppContext::anchorEdits (bool always)
     if (moved) project.changed();
 }
 
+void AppContext::undoStepNow (bool anchor)
+{
+    if (undoHold > 0) return;
+    if (anchor) anchorEdits (true);
+    project.undoTick (engine.isRecording(), true);
+}
+
 void AppContext::afterProjectReplaced()
 {
     ++saveGeneration;                                  // (what a save handed over before this did is not this project's)
@@ -2192,7 +2199,8 @@ void AppContext::updateCoreHold (bool aboutToRecord)
     auto& cr = CoreReservation::get();
     bool armed = false;
     for (auto& t : project.tracks) if (t.isArmed()) { armed = true; break; }
-    if (cr.setNeeded (coresNeededNow (cr.when(), armed, recModeOn, aboutToRecord || engine.isRecording())))
+    const auto why = coresNeededWhy (cr.when(), armed, recModeOn, aboutToRecord || engine.isRecording(), sessionMode());      // (4.2.20: Pre holds them too, and why is kept)
+    if (cr.setNeeded (why != CoresWhy::none, why))
         juce::Logger::writeToLog ("CPU cores: " + cr.statusText().replace ("\n", " "));
 }
 

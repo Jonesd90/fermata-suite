@@ -84,10 +84,17 @@ public:
             fix). Only the columns whose analysis reaches a changed sample are made again - for every track, since a column is the loudest of
             them - and the others are copied: their sound has not changed on any track, so neither have they. A box of half a second in a
             minute of sound is some twenty columns instead of 1600. 'before' is used only when it is laid out exactly as this picture will be
-            (length, low-end detail); otherwise, or without it, the whole picture is made. changedTo <= changedFrom: nothing changed. */
+            (length, low-end detail); otherwise, or without it, the whole picture is made. changedTo <= changedFrom: nothing changed.
+
+        4.2.21 (asked for on 15 December 2026: "allow the user to select whatever channels they like to contribute to the spectrogram, meaning
+        they can simply turn some off if they want to"): 'use' - one entry per track, 0 = this track is left out of the picture. The picture is
+        then exactly the picture of the other tracks alone (a column is the loudest of the tracks that are in it), and a track left out costs
+        nothing. Null, or not one entry per track: every track. 'before' must have been made with the same choice - the caller's to see to. */
     static MergedSpectrogram spectrogram (const std::vector<std::vector<float>>& tracks, double sr, int maxFrames = 1600, int bassMode = 0,
-                                          const MergedSpectrogram* before = nullptr, juce::int64 changedFrom = 0, juce::int64 changedTo = -1, int threads = -1)
+                                          const MergedSpectrogram* before = nullptr, juce::int64 changedFrom = 0, juce::int64 changedTo = -1, int threads = -1,
+                                          const std::vector<char>* use = nullptr)
     {
+        if (use != nullptr && use->size() != tracks.size()) use = nullptr;
         MergedSpectrogram s; s.sampleRate = sr;
         const int N = 2048;
         s.fftSize = N; s.bins = N / 2 + 1;
@@ -151,8 +158,10 @@ public:
             for (int f = f0; f < f1; ++f)
             {
                 const size_t o = (size_t) std::llround ((double) f * hop);
-                for (auto& t : tracks)
+                for (size_t ti = 0; ti < tracks.size(); ++ti)
                 {
+                    if (use != nullptr && (*use)[ti] == 0) continue;           // (4.2.21: not one of the picture's channels)
+                    const auto& t = tracks[ti];
                     if (o + (size_t) N > t.size()) continue;
                     for (int i = 0; i < N; ++i) buf[(size_t) i] = (double) t[o + (size_t) i] * win[(size_t) i];
                     fft.forward (buf);

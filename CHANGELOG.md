@@ -6,6 +6,180 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.2.21
+Built 16 December 2026 (the conversation for both programs), with Claude Fable. The channels in the picture.
+
+Asked on 15 December 2026, working on a recording of some 48 tracks: "in the harmonizer and retouch window (including the noise mode, or
+any spectrogram view) could we have a 'quick render' option that basically lets the user select one track (mono OR stereo) and it
+generates the spectrogram from that, rather than all of the audio files. Would that help to speed up the redrawing of the files? Infact,
+why not make it more of a feature and allow the user to select whatever channels they like to contribute to the spectrogram, meaning
+they can simply turn some off if they want to?" And of what a fix then does, on 16 December: "It should go to every track that was
+selected". Then: "Build it!"
+
+- **ReTouch: a Channels button** under the picture, beside the colour roll (when the window has more than one track). It opens a list
+  of the window's tracks, each with a tick. Untick a track and it is left out of the picture; **Only** puts one track in alone; **All**
+  brings every track back. The last tick cannot be taken off. The picture is made again a moment after the last click. The button
+  reads "Channels: 3 of 48" and is lit while tracks are left out.
+- **Only the picture changes.** Every track is still heard. **A fix still goes to every track the window was opened on**, and so does
+  everything a fix is worked out from - lost samples, hums, the room tone, which side a stray consonant is on.
+- **Why it is quicker.** The picture is the loudest of its tracks at every point, worked out track by track: with 3 of 48 in it, the
+  first picture, the sharp picture after every zoom and move, and the picture after a fix are each made from 3 tracks' sound, not 48.
+  The audio of every track is still read when the window opens - a fix needs it.
+- **Noise mode: the same button and list.** There the tracks left out are not read from the disk at all - not for the picture of the
+  whole edit (built again when the choice changes), not for a page's sharp picture.
+- **The ReHarmoniSer already had this, as its See mixer** (M hides a channel, S shows it alone) - but every channel was analysed first,
+  shown or not. Now a channel that is hidden when the window opens is **not analysed** until it is shown (it is then, on the spot), and
+  the See mixer has a **Show all channels** button. As before, a hidden channel is also left out of the measuring, and a correction
+  goes to every channel.
+- **The choice is kept with the project**: ReTouch and Noise mode share one (the tracks left out), the See mixer has its own (M and S).
+  A window opened on some of the project's tracks changes only what is kept of those. Like a window's place, it is saved with the
+  project's next save and is no undo step. A window that opens with tracks left out says so on its status line.
+- In ReTouch, Undo, Redo and Show before show their pictures from the channels ticked NOW (made again first if they were of others).
+  The same now holds after Bass detail is changed: those pictures used to be shown with the old detail.
+- The log's "Fix timing" lines say how many tracks were in the picture.
+- **Shared:** `src/core/PictureChannels.h` (new); `src/core/SpectralRepair.h` - `spectrogram`'s `use`; `src/ui/SpectralWindow.h` -
+  `RepairContext::pictureOff` / `keepPictureOff`, `PictureChannelsPanel`, the ReTouch window's Channels button, `JobDialogBase::checkStep`.
+  fermata:Live's Fixer has the button in its ReTouch window too; it keeps no choice (every track is in when the window opens).
+
+### Checked here
+- The core tests, all of them: passed. New: a picture of some of the tracks is bit for bit the picture of those tracks alone - whole,
+  on one thread and several, and made after a fix from the picture before; a change on tracks that are not in the picture leaves it
+  as it was; the words for a choice; and how it is remembered (a window changes only what is kept of its own tracks; through the
+  project file).
+- The ReHarmoniSer's picture (`tests/reharmoniser_picture_test.cpp`, new): a channel is the same whenever it is analysed, the picture
+  of some channels is the whole picture with the others turned off, and what cannot be brought in is refused. The rewritten `build`
+  was also compared with 4.2.20's own, bit for bit, at three sample rates and all three Detail settings. Its voices test: passed.
+- Off-screen, at 1920x1040 and 1280x720, each window checking itself against pictures made afresh (19 lines in the log at each size, all as they
+  should be): ReTouch - one channel ticked, a fix (the sound changed on every track), every channel again, Undo, another channel,
+  Redo, Show before, and the choice kept with the project; Noise mode - opened with a track left out as if remembered, then built
+  from one track, from both, from one again; the ReHarmoniSer - opened with a channel hidden (not analysed), shown (analysed then, the
+  picture the same as one made of every channel at once), S, Show all channels. The list drawn with 5 and with 48 made-up tracks, and
+  the three windows, looked at.
+- Compiled: every changed window, fermata:Live's Fixer window, the Windows-only code. The key map test, the compatibility check and
+  fermata:Live's tests: passed.
+- NOT checked: how much quicker it is on a real project of 48 tracks - the test project has two (the log's "Fix timing" lines will
+  say). A real hand on the list (the checks click its buttons themselves). Anything heard. fermata:Live's Fixer with the button, on a
+  real session. At 1280x720 the ReHarmoniSer scrolls as it did before. The six pre-delivery checks were not run (last: 4.2.15).
+
+## 4.2.20
+Built 15 December 2026 (the conversation for both programs), with Claude Fable. A join that was drawn as a gap; meters; and three answers
+put into the program.
+
+Asked on 15 December 2026, with a video: "you can see in the edit window it shows a big gap at crossfade No.7. However, when I load it in
+the trim editor it shows it's covered (AND sounds like it is shown in the trim editor). Why is is displaying wrong in the edit window?"
+And, with a picture of a mixing desk's meters: "can the audio track meters in the take and edit windows look a bit more like these ones?
+(no numbers needed and these are obviously vertical and we need them to be horizontal in fermata". And the answers to three things asked
+before: "Yes, pre should hold the cores. To edit and to head should both default to Equal power curves. Yes, retimer moves the markers
+relative to the new size."
+
+- **Why the edit window drew a gap that was not there.** In that join the piece coming in began 92 ms after the piece going out ended -
+  but its fade-in had been drawn back in the Trim window to lie on the other's fade-out, so the two crossfaded like any other join and
+  the music never stopped. The edit window draws each piece from its own start, and fermata had never moved that start to the crossfade,
+  because it took "the next piece begins after this one ends" to mean silence. Now silence is when the SOUND does not meet: a join whose
+  fades meet is committed like any other - the piece's edge goes to the middle of the crossfade, every sample plays exactly when it
+  did - and the edit window shows it as the join it is. It is put right when the project is opened and at any change.
+- **That join was also fragile**: the next piece slid in the edit window would have taken the fade-in off again and left 92 ms of real
+  silence. Committed, it cannot.
+- The Trim window said "92.2 ms of silence between A and B" of it. For a join like that which cannot be committed (the take has not the
+  audio) it now says the fades play across the space.
+- **The track meters in the take and edit windows**, in the look of the picture, lying on their side: a near-black well; the bar deep
+  green while the level is low, bright green from -30 dB, amber from -9 dB and red from -2 dB (where they were); the hold mark a short
+  bright piece of the bar's own colour; and a small clip light of its own at the far end - dark red, amber after a peak in the red
+  part, bright red at full scale. Stereo: two bars, one above the other. No numbers.
+- **Pre holds the cores too.** With "only while a track is armed" or "only while Rec mode is on", the cores are also kept for the audio
+  for as long as Pre is on. Pre is remembered between sessions: a fix tool that has fewer cores for that reason says so ("... kept for
+  the audio while Pre is on - switch Pre off and they are this work's").
+- **A take sent to the edit - To edit, To head, or inserted at the playhead - is joined with equal power fades on both sides** of both
+  its joins. The piece it joins used to keep whatever its fade had been. The other ends of those pieces, and the fades at the start and
+  the end of the edit, keep their curves.
+- **The ReTimEr carries what lies over the music**: markers, bar marks, comment flags, volume changes and long fades, and a free INSERT
+  point. Before the retimed part nothing moves; after it everything is later or earlier by what the part grew or shrank; INSIDE it each
+  is as far through the part as it was. Marks 1 and 2 stay where they are, as before (Undo gives back exactly what they marked).
+- **Shared:** `src/core/Edit.h` - `EditDef::commitJoin` (a join whose sound meets), `soundMeets`, `equalPowerJoin` in `insertRegion`,
+  `insertRegionAt`, `overwriteRegionAt`, `replaceRangeRippled`; `src/core/Retime.cpp` - `applyPlan`; `src/core/CoreReservation.h`,
+  `.cpp` - `CoresWhy`, `coresNeededWhy`, Pre; `src/core/Workers.h` - `coresLine`. fermata:Live keeps no cores and has no edits.
+
+### Checked here
+- The core tests, all of them: passed. New: a join like the one in the video (a space between the pieces, the fade-in drawn back onto the
+  fade-out) is committed with every sample and both fades where they were, is left alone by a later slide, and is put right by opening
+  the project; real silence, and a take without the audio for it, are left as they are; a take put in each of the three ways has equal
+  power on both sides of both joins and nothing else changed; the ReTimEr's markers, bar marks, comment flags and volume areas before,
+  in and after the part; the rule for the cores with Pre.
+- One older test said the opposite of the new rule (two pieces 100 samples apart whose fades still cross were "silence, left alone"):
+  it now expects the join to be committed, with the same sound, and has a real silence beside it.
+- Off-screen, at 1920x1040 and 1280x720: a join like the user's built in the test project - 300 ms between the pieces before, none
+  after a change, the audio where it was; the new meters drawn at a row of levels and looked at, and in the take and edit windows
+  (empty there: nothing plays off-screen); the CPU cores box with its longer choices; the trim window; and 4.2.19's overdub and trim
+  undo checks again.
+- Compiled: the changed windows, the Windows-only code. The compatibility check and fermata:Live's tests: passed.
+- NOT checked: anything heard. The user's own project - the join was rebuilt from what the video shows, not opened. The meters moving
+  with real audio. Keeping and releasing cores on Windows (compiled only). The six pre-delivery checks were not run (last: 4.2.15).
+
+## 4.2.19
+Built 15 December 2026 (the conversation for both programs), with Claude Fable. Overdubs float: dragged with a plain click, trimmed by
+their ends. The mixer opens where its strips were left. In the Trim window only Accept is an undo step.
+
+Asked for on 15 December 2026: "I think bits of audio that have been overdubbed should float freely. So I should be able to click on it's
+audio clip or header area and drag it freely left & right. If the program is in slip L & R it doesn't effect the other tracks. HOWEVER,
+if you move the track that the overdub sits on with slip engaged it DOES move with the other tracks normally. The user should also be able
+to change the length of the overdub bit by dragging from the right and left sides and dragging inwards to shorten or outwards to length the
+selection. Similarly, the fade at the end and beginning works as it does now."
+
+- **An overdub is dragged with a plain click** - on its clip in a track's row or on its header at the top. It used to need Ctrl + click
+  first, like a piece of the edit, and a plain drag over it marked a part instead. Nothing else moves with it, whatever Slip L and Slip R
+  say (that was already so). A click that does not move 3 pixels only selects it, and playback is stopped only when a drag begins.
+- **Slide the piece it lies on and it goes with that piece**, with or without Slip - as it has since 3.47.0; nothing changed there.
+- **The start and the end of its clip trim it.** Drag the first or last few pixels of the clip in a track's row: inwards shortens it,
+  outwards brings in more of the take. Its audio stays where it is on the timeline. It stops at the start and the end of the take's audio
+  (for a repaired or pitch-corrected overdub: of that short file), at 0:00, and at 10 ms long. Its volume changes stay on their audio; its
+  fades keep their lengths (no longer than the overdub is now).
+- **Its fades are as they were**: the top corners of its header.
+- The mouse shows which it will be: a hand over the clip and the header, the left-right arrows at the ends of the clip and at the fade
+  corners.
+- To mark a part with 1 / 2 across an overdub: drag above or below its clip in the row (the clip is the middle half of the row), or
+  Ctrl + Alt + drag on it as before. Ctrl + click on an overdub still selects it with others; Shift + drag still moves its clip to
+  another track; Alt + drag is still the lasso.
+
+Also asked for on 15 December 2026, while this was being built: "for the mixer to remember where it was on the vertical scroll bar and load
+up each time where the user left the view, at the moment it just goes back to the far left each time". And: "I am also STILL getting it
+so that each tiny change I make in the trim window becomes part of the undo history - what I really need is for ONLY the action of Accept
+the trim edit is saved (so only the confirmed change) in the undo history (this includes Accept, next or previous fade which would also
+save that action as an undo step."
+
+- **The mixer opens where its strips were left.** Where each mixer is scrolled to - the middle, and each pinned area - is remembered with
+  the project, the way a window's place is, and put back when that mixer is opened. (It is not a "change": scrolling does not ask for
+  the project to be saved, and is written whenever the project next is.)
+- **In the Trim window only Accept is an undo step.** A fade dragged, a length typed, a fade shape chosen, a level moved, Reset, the
+  copy buttons, Close gap: each used to be an undo step half a second later. Now they are in the edit at once, as before, but none is a
+  step. **Accept (Enter)** makes ONE step of everything done on that join, at that moment; **Accept and go to the previous / next fade
+  ([ and ])** makes one step for that join before moving on.
+- **Ctrl+Z before Accept** takes off everything changed on the join since it was opened or last accepted (Ctrl+Y puts it back).
+  Closing the Trim window without Accept keeps the changes, as it always did, as one step. Revert is as it was.
+- **Shared:** `src/core/Edit.h` - `EditDef::trimOverdub`, `EditDef::floorOf`; `src/core/Project.h`, `.cpp` - `changedNoStep`,
+  `changedLive (false)`, `unsteppedChanges` (undo and redo make a step of them first). fermata:Live has no overdubs and no trim editor:
+  nothing changes there.
+
+### Checked here
+- The core tests, all of them, after a full rebuild: passed. New in them, 37 checks: an overdub trimmed from each end (its audio where
+  it was, nothing else moved, the limits at the take's start and end, a short file, 0:00 and 10 ms, its fades and its volume changes),
+  and the undo history with changes that are no step (none made by the ticker, one at Accept, Ctrl+Z before Accept, redo, changes
+  folded into another step, a window closed without Accept).
+- The key map tests, the shared-code check and fermata:Live's tests: passed. The Windows-only code check: OK. The window code compiles
+  cleanly (the edit window, the Trim window, the mixer, the main program).
+- Run off-screen in the real windows, at 1920x1040 and 1280x720, with what happened written to the log (three new scenes):
+  - `editwindow-overdub` - the mouse worked on an overdub with the events a hand sends, Slip L and Slip R on: a click on its header
+    selects it and moves nothing; a 2-pixel drag moves nothing; dragged by its header and by its clip it moves by exactly the drag;
+    the end of its clip drawn in, its start drawn in and out again - each by the drag, the other end and the audio where they were;
+    the end drawn in past its start stops at 10 ms; no piece of the edit moved in any of it.
+  - `trim-undo` - in the Trim window the fade's shape changed and a fade copied, as the buttons do: a second later no undo step had
+    been made; Accept made exactly one; Ctrl+Z after it put the fade back.
+  - `mixer-view` - a mixer opened with a remembered place (the pinned area 30 pixels along): it opened there and stayed there.
+  At 1280x720 the edit window's line "1 Take, ... [1] ... [2] ..." is cut short, as in 4.2.17 - a label these builds did not touch.
+- NOT checked here: a real hand on a real mouse (the checks send the events themselves), the cursor shapes, anything heard, the mixer's
+  view on a project with enough strips to scroll the middle (the test project's fit; its pinned area was made narrow to have something
+  to scroll), and the Trim window's keys [ and ] (the same code as Accept's step, run here only through Accept). The six pre-delivery
+  checks were not run as a set (last run: 4.2.15).
+
 ## 4.2.18
 Built 15 December 2026 (the conversation for both programs), with Claude Fable. The fix tools on many tracks: the wait found and taken out;
 the cores kept for the audio only while a track is armed.

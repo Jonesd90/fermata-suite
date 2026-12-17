@@ -516,7 +516,7 @@ TrimComponent::TrimComponent (AppContext& a, const juce::Uuid& eid, const juce::
         const auto c = (FadeCurve) juce::jlimit (0, (int) FadeCurve::Count - 1, curveBox.getSelectedId() - 1);
         if (rf.A != nullptr) rf.A->setOutCurve (c);
         if (rf.B != nullptr) rf.B->setInCurve (c);
-        app.project.changed();
+        app.project.changedNoStep();                 // (4.2.19: not an undo step - only Accept is)
     };
     trackBox.onChange = [this] { if (! updatingControls) { refreshReaders(); waves->invalidate(); } };
 
@@ -549,8 +549,8 @@ TrimComponent::TrimComponent (AppContext& a, const juce::Uuid& eid, const juce::
     revertButton.onClick = [this] { revert(); };
     prevButton.onClick = [this] { step (-1); };
     nextButton.onClick = [this] { step (1); };
-    prevButton.setTooltip ("Keep what you did on this fade and go to the fade on the LEFT (the previous join). Key: [");
-    nextButton.setTooltip ("Keep what you did on this fade and go to the fade on the RIGHT (the next join), so you can work through the whole piece. Key: ]");
+    prevButton.setTooltip ("Keep what you did on this fade - one undo step - and go to the fade on the LEFT (the previous join). Key: [");
+    nextButton.setTooltip ("Keep what you did on this fade - one undo step - and go to the fade on the RIGHT (the next join), so you can work through the whole piece. Key: ]");
     copyOutIn.onClick = [this] { copyFade (true); };
     copyInOut.onClick = [this] { copyFade (false); };
     closeGapButton.onClick = [this] { closeGap(); };
@@ -597,7 +597,7 @@ TrimComponent::TrimComponent (AppContext& a, const juce::Uuid& eid, const juce::
         auto* r = isA ? rf.A : rf.B;
         if (r == nullptr) return;
         r->setPieceLevelDb ((float) (isA ? levelA : levelB).getValue());
-        app.project.changedLive();
+        app.project.changedLive (false);            // (4.2.19: not an undo step)
     };
     levelA.onValueChange = [levelChanged] { levelChanged (true); };
     levelB.onValueChange = [levelChanged] { levelChanged (false); };
@@ -610,7 +610,7 @@ TrimComponent::TrimComponent (AppContext& a, const juce::Uuid& eid, const juce::
         const auto rf = refs();
         if (! rf.ok() || rf.B == nullptr) return;
         rf.B->normaliseIn = normaliseBox.getToggleState();
-        app.project.changed();
+        app.project.changedNoStep();
     };
     addAndMakeVisible (normaliseBox);
 
@@ -624,8 +624,38 @@ TrimComponent::TrimComponent (AppContext& a, const juce::Uuid& eid, const juce::
     setSize (1100, 770);
 }
 
+void TrimComponent::checkStep (const juce::String& what)
+{
+    const auto rf = refs();
+    if (what != "undo" || ! rf.ok() || rf.A == nullptr || rf.B == nullptr) return;
+    app.project.undoTick (false, true);                                   // (whatever was waiting from before the window opened)
+    const int before = app.project.undoDepth();
+    const auto was = rf.A->outCurveValue();
+    const auto other = was == FadeCurve::Linear ? FadeCurve::SCurve : FadeCurve::Linear;
+    curveBox.setSelectedId ((int) other + 1, juce::sendNotificationSync);       // the Fade shape box, as a click in it does
+    copyFade (true);                                                      // "A -> B"
+    const bool changed = rf.A->outCurveValue() == other;
+    auto* appPtr = &app; const auto eid = editId; const auto aid = rf.A->id;
+    juce::Component::SafePointer<TrimComponent> self (this);
+    juce::Timer::callAfterDelay (1100, [appPtr, eid, aid, before, changed, was, other, self]
+    {
+        if (self == nullptr) return;
+        const int waited = appPtr->project.undoDepth() - before;
+        juce::Logger::writeToLog ("check: trim undo - the fade's shape changed and a fade copied" + juce::String (changed ? "" : " (the shape did NOT change)") + "; a second later " + juce::String (waited)
+                                  + " undo steps had been made of it: " + (waited == 0 && changed ? "as it should be" : "WRONG"));
+        self->accept();                                                   // Accept: one step, at once
+        const int made = appPtr->project.undoDepth() - before;
+        auto curveNow = [&] { auto* e = appPtr->project.findEdit (eid); auto* r = e != nullptr ? e->find (aid) : nullptr; return r != nullptr ? r->outCurveValue() : FadeCurve::Count; };
+        const bool kept = curveNow() == other;
+        const bool undone = appPtr->project.undo() && curveNow() == was;
+        juce::Logger::writeToLog ("check: trim undo - Accept made " + juce::String (made) + " undo step(s); Ctrl+Z after it " + (undone ? "put the fade back as it was" : "did NOT put the fade back")
+                                  + ": " + (made == 1 && kept && undone ? "as it should be" : "WRONG"));
+    });
+}
+
 TrimComponent::~TrimComponent()
 {
+    app.project.markDirtyForUndo();                    // 4.2.19: closed without Accept - what was changed here stays, as it always did, and is one undo step (after Accept there is nothing left to make one of)
     app.project.removeChangeListener (this);
     app.trimWaveZoomChanged.removeChangeListener (this);
     hScroll.removeListener (this);
@@ -711,7 +741,7 @@ void TrimComponent::scrollBarMoved (juce::ScrollBar*, double newRangeStart)
 }
 
 /** 4.2.14: a length was typed into the Out-fade or the In-fade box: the fade gets it (EditDef::setFadeLength: centred at a join, its outer end kept at
-    the start or the end of the edit), as one undo step; when the take has not the audio for all of it, a notice says how long it could be. */
+    the start or the end of the edit) - no undo step of its own (4.2.19: Accept makes the step); when the take has not the audio for all of it, a notice says how long it could be. */
 void TrimComponent::typedFadeLength (bool outFade)
 {
     if (updatingControls) return;
@@ -726,7 +756,7 @@ void TrimComponent::typedFadeLength (bool outFade)
         {
             if (got < want - 0.05)
                 app.setNotice (juce::String (outFade ? "The fade-out" : "The fade-in") + " could only be " + juce::String (got, 1) + " ms: there is no room for more (the take's own audio ends, or the piece's other fade is in the way).");
-            app.project.changed();
+            app.project.changedNoStep();
         }
     }
     describe();                                                             // (the box shows what the fade is now - also after something that was not a number)
@@ -856,8 +886,12 @@ void TrimComponent::refreshControls()
             const double gapMs = both ? rf.e->joinGapSeconds (rf.k) * 1000.0 : 0.0;
             const bool apart = both && std::abs (gapMs) >= 0.05;
             closeGapButton.setEnabled (apart);
+            // (4.2.20: "silence" only when there is some - a space between the two pieces that their fades play across is no silence. Such a join
+            // is committed at the next change (EditDef::commitJoin) and then reads "A ends exactly where B starts"; this is for the one that cannot be.)
+            const bool covered = apart && gapMs > 0 && rf.e->soundMeets (rf.k);
             gapLabel.setText (! both ? juce::String() : ! apart ? juce::String ("A ends exactly where B starts")
-                              : juce::String (std::abs (gapMs), 1) + " ms " + (gapMs > 0 ? "of silence between A and B" : "of overlap between A and B"), juce::dontSendNotification);
+                              : juce::String (std::abs (gapMs), 1) + " ms " + (covered ? "between A's end and B's start: no silence, the fades play across it"
+                                                                               : gapMs > 0 ? "of silence between A and B" : "of overlap between A and B"), juce::dontSendNotification);
             gapLabel.setColour (juce::Label::textColourId, apart ? theme::warn : theme::dimText);
         }
     }
@@ -925,7 +959,7 @@ void TrimComponent::dragFinished()
             if (e->trimEdgeToFade (k, slipRight()) != 0) { riders.carry (*e); waves->invalidate(); }      // (3.47.0: with Slip right on the pieces after it move up - and what lies over them)
         }
     }
-    app.project.changed();
+    app.project.changedNoStep();                     // (4.2.19: the drag is in the project, but it is not an undo step - only Accept is)
 }
 
 void TrimComponent::timerCallback()
@@ -949,7 +983,7 @@ void TrimComponent::resetFades()
     else rf.e->setEdgeFadeLength (true, kDefaultEdgeFade);                                  // the end: the default short fade-out
     if (rf.A != nullptr) rf.A->setOutCurve (FadeCurve::EqualPower);
     if (rf.B != nullptr) rf.B->setInCurve (FadeCurve::EqualPower);
-    app.project.changed();
+    app.project.changedNoStep();
 }
 
 void TrimComponent::copyFade (bool outToIn)
@@ -958,7 +992,7 @@ void TrimComponent::copyFade (bool outToIn)
     if (! rf.ok() || rf.A == nullptr || rf.B == nullptr) return;
     auto* e = rf.e; const int k = rf.k;
     if (outToIn) e->copyOutToIn (k); else e->copyInToOut (k);
-    app.project.changed();
+    app.project.changedNoStep();
 }
 
 void TrimComponent::closeGap()
@@ -968,7 +1002,7 @@ void TrimComponent::closeGap()
     const auto d = rf.e->closeGap (rf.k);
     if (d != 0) app.setNotice ("B (and everything after it) moved " + juce::String (std::abs (d) / juce::jmax (1.0, rf.e->sampleRate) * 1000.0, 1) + " ms " + (d < 0 ? "earlier" : "later") + " so it meets A");
     recentre();
-    app.project.changed();
+    app.project.changedNoStep();
 }
 
 void TrimComponent::audition()
@@ -1008,7 +1042,11 @@ void TrimComponent::accept()
 {
     stopAll();
     takeSnapshot();
+    // 4.2.19 (asked for on 15 December 2026: "ONLY the action of Accept the trim edit is saved (so only the confirmed change) in the undo history
+    // (this includes Accept, next or previous fade which would also save that action as an undo step"): everything done on this join since it was
+    // opened or last accepted is one undo step, made now. The small changes on the way are no steps of their own (Project::changedNoStep).
     app.project.changed();
+    app.undoStepNow (true);
     const auto eid = editId;
     if (app.closeTrim) app.closeTrim (eid);          // closes this window (the component is deleted later)
     if (app.showEdit) app.showEdit (eid);            // back to the edit window
@@ -1045,7 +1083,8 @@ void TrimComponent::step (int delta)
     int to = rf.k + delta;
     while (to >= 0 && to <= n && rf.e->isUnnumberedJoin (to)) to += delta;    // only the edits between takes: the joins made by offline fixes and the snips are skipped
     if (to < 0 || to > n) return;
-    app.project.changed();                            // what was done on this join is accepted
+    app.project.changed();                            // what was done on this join is accepted:
+    app.undoStepNow (false);                          // one undo step, made now (4.2.19) - before anything is touched on the next join
     if (to == n) gotoJoin (rf.e->regions.back().id, true);
     else gotoJoin (rf.e->regions[(size_t) to].id, false);
 }

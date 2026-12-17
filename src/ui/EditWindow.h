@@ -41,6 +41,9 @@ public:
     juce::String play (double from, double to = -1.0, bool loop = false, bool goOn = false);
     /** Playing this edit: starts again from where it is now (the guide's S was switched). */
     void replayFromPlayhead();
+    /** For the small-screen check (tools/fit-check, 4.2.19): "overdub" works the mouse on the edit's last overdub as a hand would - a click, a
+        drag by its header, its clip's end drawn in, its clip's start drawn in - and writes to the log what each did ("check: overdub ..."). */
+    void checkStep (const juce::String& what);
     /** 3.39.0: the Atmos pass - plays the whole edit through the mixers from a few seconds before its first sound to well after its last, so the Dolby
         Atmos Composer (which writes its file while the piece plays through it) sees the play position start before its in-point and pass its out-point,
         with the reverbs' tails included. Set the Composer's in and out points to the edit's start and end. */

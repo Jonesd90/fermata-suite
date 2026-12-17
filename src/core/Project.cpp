@@ -3305,7 +3305,7 @@ Project::UndoPiece Project::pieceOf (UndoKind kind, const juce::Uuid& id, const 
 
 void Project::undoReset()
 {
-    undoStack.clear(); redoStack.clear(); undoPending = false;
+    undoStack.clear(); redoStack.clear(); undoPending = false; unsteppedChanges = false;
     undoTakes.clear(); undoEdits.clear();
     // every window is copied, not serialised: a copy costs about a millisecond, the text of a big window several hundred
     for (auto& w : takeWindows) undoTakes[w->id] = snapOf (*w);
@@ -3324,6 +3324,7 @@ void Project::undoTick (bool recording, bool force)
     if (! force && juce::Time::getMillisecondCounter() - undoDirtyAt < 500) return;
     undoPending = false;
     if (recording) { undoPending = true; undoDirtyAt = juce::Time::getMillisecondCounter(); return; }     // the take growing is not an undo step: look again after it stops
+    unsteppedChanges = false;                              // (4.2.19: whatever was changed without a step is in the step made now)
     UndoStep step;
     // the take windows: a changed hash means the window is serialised again and its previous text becomes part of the step
     std::set<juce::Uuid> seen;
@@ -3544,6 +3545,9 @@ bool restorePiece (Project& p, const Project::UndoPiece& piece, const juce::Uuid
 
 bool Project::undo (const juce::Uuid& liveTake)
 {
+    // 4.2.19: what was changed without asking for a step (changedNoStep: the trim editor's small changes before Accept) becomes a step first. So
+    // Ctrl+Z takes those off, back to how things were at the last step - without this it would undo the step BEFORE them, and they would be lost.
+    if (unsteppedChanges) undoPending = true;
     undoTick (false, true);
     if (undoStack.empty()) return false;
     const auto step = std::move (undoStack.back()); undoStack.pop_back();
@@ -3578,6 +3582,7 @@ bool Project::undo (const juce::Uuid& liveTake)
 
 bool Project::redo (const juce::Uuid& liveTake)
 {
+    if (unsteppedChanges) undoPending = true;              // (4.2.19, as undo: what was changed without a step is a step now - and, as after any new step, there is then nothing to redo)
     undoTick (false, true);
     if (redoStack.empty()) return false;
     const auto step = std::move (redoStack.back()); redoStack.pop_back();

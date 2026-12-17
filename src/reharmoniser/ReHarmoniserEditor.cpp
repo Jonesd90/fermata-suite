@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <mutex>
 #include <numeric>
 #include <thread>
 
@@ -384,7 +385,7 @@ public:
     SharpKey keyNow (juce::Rectangle<int> pl) const
     {
         SharpKey k; k.t0 = vt0; k.t1 = vt1; k.m0 = vm0; k.m1 = vm1; k.a4 = ed.a4; k.w = pl.getWidth(); k.h = pl.getHeight(); k.detail = ed.detailMode;
-        k.gains = ed.seeGainsLin(); k.src = ed.spec.get();
+        k.gains = ed.pictureGainsLin(); k.src = ed.spec.get();                 // (4.2.21: a channel not analysed yet has no audio here to draw from)
         return k;
     }
     /** 3.38.0: the same view but for its time (moved along, the same span): the picture's shared columns can move with it. */
@@ -1351,20 +1352,24 @@ void ReHarmoniserEditor::startAnalysis()
     auto result = std::make_shared<std::pair<std::shared_ptr<Mix>, double>>();
     auto specOut = std::make_shared<std::shared_ptr<Spectrogram>>();
     const Vec seeLin = seeGainsLin();
-    startJob ("Analysing the audio", [audio, rate, detail, result, specOut, seeLin] (Worker& w) -> juce::String
+    const auto shown = shownChannels();                                 // 4.2.21: only the channels the See mixer shows are analysed now
+    const int nShown = (int) std::count_if (shown.begin(), shown.end(), [] (char c) { return c != 0; }), nAll = (int) shown.size();
+    startJob (nShown < nAll ? "Analysing " + juce::String (nShown) + " of the " + juce::String (nAll) + " channels (the See mixer hides the others)" : juce::String ("Analysing the audio"),
+              [audio, rate, detail, result, specOut, seeLin, shown] (Worker& w) -> juce::String
     {
-        auto sp = std::make_shared<Spectrogram>(); sp->build (spansOf (*audio), rate, detail, w.hooks());
+        auto sp = std::make_shared<Spectrogram>(); sp->build (spansOf (*audio), rate, detail, w.hooks(), &shown);
         if (! seeLin.empty()) sp->setGains (seeLin);
         *result = { makeMix (*sp), sp->ref }; *specOut = sp;
         return {};
     },
-    [this, result, specOut] (const juce::String& err)
+    [this, result, specOut, nShown, nAll] (const juce::String& err)
     {
         analysing = false;
         if (err.isEmpty()) { spec = *specOut; if (seeDirty) seeDirtyAt = 0; }
         if (err.isNotEmpty()) { setStatus (err == "Cancelled." ? err : "Could not analyse the audio: " + err, err != "Cancelled."); view->repaint(); return; }
         mix = result->first; refDb = result->second; view->dirty = true; view->repaint();
-        setStatus ("Drag a box round a note on the picture (time across, pitch up). Space plays; click the ruler to put the playhead, drag it to move along when zoomed in.");
+        setStatus (juce::String (nShown < nAll ? "The picture shows " + juce::String (nShown) + " of the " + juce::String (nAll) + " channels (See mixer: M hides, S shows alone, Show all brings them back). A correction still goes to every channel. " : juce::String())
+                   + "Drag a box round a note on the picture (time across, pitch up). Space plays; click the ruler to put the playhead, drag it to move along when zoomed in.");
         updateInfo();
     });
 }
@@ -2031,6 +2036,45 @@ void ReHarmoniserEditor::loadVoicesAsPending (const NoteEdit& e)
 
 void ReHarmoniserEditor::checkStep (const juce::String& what)
 {
+    // 4.2.21, "see": the channels the See mixer hides are not analysed until they are shown. Waits for the picture, says which channels it has,
+    // shows the hidden ones (their M buttons, as a click would), waits again, and compares the picture with one made of every channel at once.
+    if (what.startsWith ("see"))
+    {
+        const int step = what.substring (3).getIntValue();
+        juce::Component::SafePointer<ReHarmoniserEditor> self (this);
+        auto later = [self] (int next, int ms = 80) { juce::Timer::callAfterDelay (ms, [self, next] { if (self != nullptr) self->checkStep ("see" + juce::String (next)); }); };
+        if (orig == nullptr || spec == nullptr || busy || analysing || seeDirty) { later (step); return; }       // (still loading, analysing, or about to add the picture up again)
+        auto log = [] (const juce::String& t, bool ok) { juce::Logger::writeToLog ("check: see mixer - " + t + (ok ? ": as it should be" : ": WRONG")); };
+        const size_t n = seeStrips.size();
+        int have = 0, hidden = 0; for (size_t c = 0; c < n; ++c) { if (spec->has (c)) ++have; if (seeStrips[c]->m.getToggleState()) ++hidden; }
+        if (step == 0)
+        {
+            bool right = n >= 2 && hidden >= 1;
+            for (size_t c = 0; c < n; ++c) right = right && spec->has (c) == ! seeStrips[c]->m.getToggleState();
+            log ("opened with " + juce::String (hidden) + " of " + juce::String ((int) n) + " channels hidden: " + juce::String (have) + " analysed", right && pictureGainsLin().size() == n);
+            for (size_t c = 0; c < n; ++c) if (seeStrips[c]->m.getToggleState()) seeStrips[c]->m.triggerClick();
+            later (1, 200);
+            return;
+        }
+        if (step == 1)
+        {
+            Spectrogram whole; whole.build (spansOf (*orig), sr, spec->detail);
+            log ("the hidden channels shown: " + juce::String (have) + " of " + juce::String ((int) n) + " analysed now, and the picture is the one made of every channel at once",
+                 have == (int) n && hidden == 0 && whole.db == spec->db && whole.low == spec->low && whole.ref == spec->ref && seeGainsLin().empty());
+            if (n >= 2) seeStrips[0]->s.triggerClick();                                           // (the first alone: kept too)
+            later (2, 200);
+            return;
+        }
+        if (step == 2)
+        {
+            log ("the first channel alone (S): the others are out of the picture, all of them still analysed", n >= 2 && seeStrips[0]->s.getToggleState() && have == (int) n && shownChannels()[0] == 1 && shownChannels()[1] == 0);
+            seeAllBtn.triggerClick();
+            later (3, 200);
+            return;
+        }
+        log ("Show all channels: no M, no S", hidden == 0 && ! seeStrips[0]->s.getToggleState() && seeGainsLin().empty());
+        return;
+    }
     if (orig == nullptr || ! what.startsWith ("voices")) return;
     // two made-up voices on a G4: a wide one 23 cents under the written note at a measured (and thin) A4, a single line 6 cents above it
     VoiceSet vs; vs.t0 = 0.3; vs.t1 = juce::jmax (1.2, juce::jmin (dur, 2.4)); vs.midi = 67; vs.a4 = 445.6; vs.fT = midiHz (67, 445.6);
@@ -2233,6 +2277,43 @@ void ReHarmoniserEditor::setChannelNames (const juce::StringArray& n)
     if (orig != nullptr) rebuildSeeStrips();
 }
 
+void ReHarmoniserEditor::setSeeState (std::vector<char> muted, std::vector<char> soloed)
+{
+    seeInitM = std::move (muted); seeInitS = std::move (soloed);
+    if (orig != nullptr) { rebuildSeeStrips(); seeChanged(); }
+}
+
+void ReHarmoniserEditor::seeButtonsChanged()
+{
+    seeInitM.assign (seeStrips.size(), 0); seeInitS.assign (seeStrips.size(), 0);
+    for (size_t c = 0; c < seeStrips.size(); ++c)
+    {
+        seeInitM[c] = seeStrips[c]->m.getToggleState() && ! (c < ltcCh.size() && ltcCh[c]) ? 1 : 0;      // (a timecode channel is hidden whenever it is found: nothing to keep)
+        seeInitS[c] = seeStrips[c]->s.getToggleState() ? 1 : 0;
+    }
+    if (host.seeKept) host.seeKept (seeInitM, seeInitS);
+}
+
+std::vector<char> ReHarmoniserEditor::shownChannels() const
+{
+    const auto db = seeGainsDb();
+    std::vector<char> shown (seeStrips.size(), (char) 1);
+    if (db.size() == shown.size()) for (size_t c = 0; c < db.size(); ++c) shown[c] = db[c] > -99.0 ? 1 : 0;
+    return shown;
+}
+
+Vec ReHarmoniserEditor::pictureGainsLin() const
+{
+    Vec lin = seeGainsLin();
+    if (spec == nullptr) return lin;
+    bool missing = false;
+    for (size_t c = 0; c < spec->gain.size(); ++c) if (! spec->has (c)) missing = true;
+    if (! missing) return lin;
+    if (lin.size() != spec->gain.size()) lin.assign (spec->gain.size(), 1.0);
+    for (size_t c = 0; c < lin.size(); ++c) if (! spec->has (c)) lin[c] = 0.0;
+    return lin;
+}
+
 void ReHarmoniserEditor::rebuildSeeStrips()
 {
     seeStrips.clear(); seeHolder.removeAllChildren();
@@ -2244,23 +2325,39 @@ void ReHarmoniserEditor::rebuildSeeStrips()
         styleLabel (st->name, cText, 12.0f);
         styleButton (st->m); styleButton (st->s); st->m.setClickingTogglesState (true); st->s.setClickingTogglesState (true);
         st->m.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffb04a3a)); st->s.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffc9a227));
-        st->m.setTooltip ("Hide this channel from the picture (and from measuring). It does not change what you hear.");
+        st->m.setTooltip ("Hide this channel from the picture (and from measuring). It does not change what you hear, and a correction still goes to it. A channel hidden when the window opens is not analysed until it is shown - with many channels the picture is there much sooner. What is hidden is remembered with the project.");
+        if (c < seeInitM.size() && seeInitM[c]) st->m.setToggleState (true, juce::dontSendNotification);      // (4.2.21: as it was left the last time - host.seeKept)
+        if (c < seeInitS.size() && seeInitS[c]) st->s.setToggleState (true, juce::dontSendNotification);
         if (c < ltcCh.size() && ltcCh[c]) { st->m.setToggleState (true, juce::dontSendNotification); st->m.setTooltip ("This channel is timecode, not music, so it is hidden from the picture and from measuring. A correction never changes it."); }
         st->s.setTooltip ("Show only the soloed channels in the picture (and measure with them). It does not change what you hear.");
         styleSlider (st->g, -24, 12, 0.5, 0.0, " dB"); st->g.setDoubleClickReturnValue (true, 0.0);
         st->g.setTooltip ("How bright this channel is in the picture. It does not change what you hear.");
-        st->m.onClick = [this] { seeChanged(); }; st->s.onClick = [this] { seeChanged(); }; st->g.onValueChange = [this] { seeChanged(); };
+        st->m.onClick = [this] { seeButtonsChanged(); seeChanged(); }; st->s.onClick = [this] { seeButtonsChanged(); seeChanged(); }; st->g.onValueChange = [this] { seeChanged(); };
         seeHolder.addAndMakeVisible (st->name); seeHolder.addAndMakeVisible (st->m); seeHolder.addAndMakeVisible (st->s); seeHolder.addAndMakeVisible (st->g);
         seeStrips.push_back (std::move (st));
     }
+    // 4.2.21: every channel back in the picture with one click (with 48 strips, un-hiding them one by one is no way back)
+    styleButton (seeAllBtn);
+    seeAllBtn.setTooltip ("Every channel in the picture again: all the M and S buttons off (a timecode channel stays hidden). Channels that were hidden are analysed now.");
+    seeAllBtn.onClick = [this]
+    {
+        for (size_t c = 0; c < seeStrips.size(); ++c)
+        {
+            seeStrips[c]->s.setToggleState (false, juce::dontSendNotification);
+            if (! (c < ltcCh.size() && ltcCh[c])) seeStrips[c]->m.setToggleState (false, juce::dontSendNotification);
+        }
+        seeButtonsChanged(); seeChanged();
+    };
+    seeHolder.addAndMakeVisible (seeAllBtn);
     layoutSeeStrips();
 }
 
 void ReHarmoniserEditor::layoutSeeStrips()
 {
     const int w = juce::jmax (150, seeView.getWidth() - (seeView.isVerticalScrollBarShown() ? 14 : 0));
-    seeHolder.setSize (w, (int) seeStrips.size() * 28 + 4);
-    int y = 2;
+    seeHolder.setSize (w, (int) seeStrips.size() * 28 + 4 + 28);
+    seeAllBtn.setBounds (0, 2, w, 24);                                  // (4.2.21)
+    int y = 2 + 28;
     for (auto& st : seeStrips)
     {
         auto r = juce::Rectangle<int> (0, y, w, 26); y += 28;
@@ -2300,6 +2397,44 @@ void ReHarmoniserEditor::recombine()
 {
     if (spec == nullptr || busy) return;
     seeDirty = false;
+    // 4.2.21: a channel the See mixer shows now that was hidden when the picture was made has not been analysed: that first (on a job thread,
+    // beside the picture in use - Spectrogram::analyse changes nothing of it), then it is brought in here and the picture added up again
+    {
+        const auto shown = shownChannels();
+        std::vector<size_t> missing;
+        for (size_t c = 0; c < shown.size() && c < spec->gain.size(); ++c) if (shown[c] != 0 && ! spec->has (c)) missing.push_back (c);
+        if (! missing.empty() && orig != nullptr && orig->size() == spec->gain.size())
+        {
+            auto sp = spec; auto audio = orig;
+            auto made = std::make_shared<std::vector<Spectrogram::Channel>> (missing.size());
+            startJob ("Analysing " + juce::String ((int) missing.size()) + (missing.size() == 1 ? " channel that is shown now" : " channels that are shown now"),
+                      [sp, audio, missing, made] (Worker& w) -> juce::String
+            {
+                const auto spans = spansOf (*audio);
+                const std::shared_ptr<const Spectrogram> ro = sp;                // (read only here)
+                std::atomic<bool> stop { false }; std::atomic<int> done { 0 };
+                std::mutex lock; std::string why;
+                const Hooks h = w.hooks();
+                parallelFor (missing.size(), [&] (size_t i)
+                {
+                    if (stop) return;
+                    try { (*made)[i] = ro->analyse (spans[missing[i]], h); h.report ("Analysing the channels shown now", (double) ++done / (double) missing.size()); }
+                    catch (const Cancelled&) { stop = true; }
+                    catch (const std::exception& e) { std::lock_guard<std::mutex> g (lock); why = e.what(); stop = true; }
+                });
+                if (stop) return why.empty() ? juce::String ("Cancelled.") : juce::String (why);
+                return {};
+            },
+            [this, sp, missing, made] (const juce::String& err)
+            {
+                if (err.isNotEmpty()) { setStatus (err == "Cancelled." ? juce::String ("Cancelled: the channels just shown are not in the picture yet. Click one of their M or S buttons to try again.") : "Could not analyse the channels: " + err, err != "Cancelled."); return; }
+                if (sp != spec) return;                                           // (the picture was made anew meanwhile: with what is shown now)
+                for (size_t i = 0; i < missing.size(); ++i) sp->put (missing[i], std::move ((*made)[i]));
+                recombine();                                                      // (none is missing now: the picture added up at the mixer's levels)
+            });
+            return;
+        }
+    }
     Vec lin = seeGainsLin(); if (lin.size() != spec->gain.size()) lin.assign (spec->gain.size(), 1.0);
     auto sp = spec; auto res = std::make_shared<std::pair<std::shared_ptr<Mix>, double>>();
     startJob ("Updating the picture", [sp, lin, res] (Worker&) -> juce::String
@@ -2504,7 +2639,7 @@ void ReHarmoniserEditor::resized()
             seeView.setVisible (open);
             if (open)
             {
-                const int want = (int) seeStrips.size() * 28 + 6;
+                const int want = (int) seeStrips.size() * 28 + 6 + 28;       // (4.2.21: and the Show all channels button above the strips)
                 const int h = juce::jlimit (40, juce::jmax (40, s.getHeight() - 70), want);
                 seeView.setBounds (s.removeFromTop (h)); s.removeFromTop (4);
                 layoutSeeStrips();

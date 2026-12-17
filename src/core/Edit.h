@@ -1017,6 +1017,17 @@ struct EditDef
         }
     }
 
+    /** Both sides of the join before region k - the fade-out of the piece before it and the fade-in of region k - are equal-power fades, whatever
+        curves the two had; each piece's OTHER fade keeps its curve. Nothing at the start or the end of the edit (there is no join there).
+        4.2.16: the two joins of a version put in from Find other versions. 4.2.20 (15 December 2026: "To edit and to head should both default to
+        Equal power curves"): and of a take put into the edit - at the INSERT flag, at the playhead, or inserted there. Before, only the new
+        take's own side was equal power, and the piece it joined kept whatever its fade had been. */
+    void equalPowerJoin (int k)
+    {
+        if (k < 1 || k >= (int) regions.size()) return;
+        regions[(size_t) k - 1].setOutCurve (FadeCurve::EqualPower);
+        regions[(size_t) k].setInCurve (FadeCurve::EqualPower);
+    }
     /** Default 30 ms centred crossfade for the join before region i. */
     void setDefaultJoinFades (int i)
     {
@@ -1060,6 +1071,7 @@ struct EditDef
             regions.insert (regions.begin() + at, std::move (r));
             setDefaultJoinFades (at);
             setDefaultJoinFades (at + 1);
+            equalPowerJoin (at); equalPowerJoin (at + 1);              // (4.2.20: both sides of both new joins)
             hardenEnds();
             clampAll();
         }
@@ -1498,9 +1510,7 @@ struct EditDef
         // 4.2.16 (asked for on 14 December 2026: "The crossfades that using this method defaults to should be Equal Power (Sine) fades, at the
         // moment, original fades out as a liner and the new fades in as a sine. They should both be the latter"): both sides of both new joins
         // are equal-power fades, whatever curve the pieces round them had. (Only these two joins: the far ends of those pieces keep theirs.)
-        if (at > 0) regions[(size_t) at - 1].setOutCurve (FadeCurve::EqualPower);
-        regions[(size_t) at].setInCurve (FadeCurve::EqualPower); regions[(size_t) at].setOutCurve (FadeCurve::EqualPower);
-        if (at + 1 < (int) regions.size()) regions[(size_t) at + 1].setInCurve (FadeCurve::EqualPower);
+        equalPowerJoin (at); equalPowerJoin (at + 1);
         hardenEnds();
         settleGapFades();
         clampAll();
@@ -1530,6 +1540,7 @@ struct EditDef
         insertIndex = -1; insertSample = -1;
         setDefaultJoinFades (at);
         setDefaultJoinFades (at + 1);
+        equalPowerJoin (at); equalPowerJoin (at + 1);                  // (4.2.20: both sides of both new joins)
         hardenEnds();
         clampAll();
         return at;
@@ -1565,6 +1576,7 @@ struct EditDef
         insertIndex = -1; insertSample = -1;
         setDefaultJoinFades (at);
         setDefaultJoinFades (at + 1);
+        equalPowerJoin (at); equalPowerJoin (at + 1);                  // (4.2.20: both sides of both new joins)
         hardenEnds();
         settleGapFades();
         clampAll();
@@ -1581,6 +1593,50 @@ struct EditDef
         overdubs.push_back (std::move (r));
     }
     int indexOf (const juce::Uuid& rid) const { for (size_t i = 0; i < regions.size(); ++i) if (regions[i].id == rid) return (int) i; return -1; }
+    /** 4.2.19 (asked for on 15 December 2026: "The user should also be able to change the length of the overdub bit by dragging from the right
+        and left sides and dragging inwards to shorten or outwards to lengthen the selection"): the start ('left') or the end of the overdub
+        'rid' moves by d samples of the timeline - later for a positive d. Its AUDIO stays where it is: a start moved later plays less of the
+        beginning, one moved earlier brings in what the take has before it; the same at the end. Nothing else in the edit moves. Kept within:
+        the take's samples its files hold - the start not before 'floor' (nor before any file's own first sample), the end not past 'ceiling'
+        (0 or less: the take's length, where it is known); not before 0:00 on the timeline; and at least 10 ms long. Its volume changes stay
+        on their audio (rebaseGains) and its two fades keep their lengths, but are no longer than the piece is now. Returns the d it moved by
+        (0: there is no such overdub, or no room that way). */
+    juce::int64 trimOverdub (const juce::Uuid& rid, bool left, juce::int64 d, juce::int64 floor = 0, juce::int64 ceiling = 0)
+    {
+        EditRegion* r = nullptr;
+        for (auto& o : overdubs) if (o.id == rid) r = &o;
+        if (r == nullptr || d == 0) return 0;
+        const double rate = juce::jmax (1.0, r->sampleRate);
+        const juce::int64 keep = juce::jmax ((juce::int64) 1, (juce::int64) (0.01 * rate));
+        const juce::int64 inward = juce::jmax ((juce::int64) 0, r->length() - keep);                // (the most it can lose)
+        if (left)
+        {
+            floor = juce::jmax ((juce::int64) 0, floor);
+            for (auto& f : r->files) floor = juce::jmax (floor, f.fileStart);
+            const juce::int64 lo = juce::jmin ((juce::int64) 0, juce::jmax (floor - r->srcIn, -r->startSample));
+            d = juce::jlimit (lo, inward, d);
+            if (d == 0) return 0;
+            const auto old = *r;
+            r->srcIn += d; r->startSample += d;
+            r->rebaseGains (old, d);
+        }
+        else
+        {
+            if (ceiling <= 0) ceiling = r->sourceLength;
+            const juce::int64 hi = ceiling > 0 ? juce::jmax ((juce::int64) 0, ceiling - r->srcOut) : std::numeric_limits<juce::int64>::max() / 4;
+            d = juce::jlimit (-inward, hi, d);
+            if (d == 0) return 0;
+            r->srcOut += d;
+        }
+        const double len = (double) r->length() / rate;
+        r->inStart = juce::jmax (r->inStart, -(double) (r->srcIn - floorOf (*r)) / rate);            // (a fade that begins before the piece: only as far as there is audio)
+        r->inEnd = juce::jlimit (r->inStart, juce::jmax (r->inStart, len), r->inEnd);
+        r->outStart = juce::jmax (r->outStart, -len);
+        r->outEnd = juce::jmax (r->outEnd, r->outStart);
+        return d;
+    }
+    /** The first sample of its take that every file of the piece holds (0 for whole takes; later for a repaired or pitch-corrected piece, a short file). */
+    static juce::int64 floorOf (const EditRegion& r) noexcept { juce::int64 f = 0; for (auto& x : r.files) f = juce::jmax (f, x.fileStart); return f; }
 
     // ------------------------------------------------------------------ moving things (edit window and trim window)
 
@@ -1724,7 +1780,14 @@ struct EditDef
         if (k < 1 || k >= n || isFixJoin (k)) return 0;
         auto& a = regions[(size_t) k - 1]; auto& b = regions[(size_t) k];
         if (a.waiting.active() || b.waiting.active()) return 0;
-        if (b.startSample > a.endSample()) return 0;                                   // silence between them: not a handover
+        // Silence between them: not a handover. 4.2.20 (asked on 15 December 2026, with a video: "in the edit window it shows a big gap at
+        // crossfade No.7. However, when I load it in the trim editor it shows it's covered (AND sounds like it is shown in the trim editor)"):
+        // silence is when the SOUND of the two does not meet - the piece before has faded out before the piece after begins to fade in. It was
+        // "the piece after begins after the piece before ends", which is also true of a join whose fade-in was drawn back across the space in
+        // the trim editor to meet the fade-out: there the audio is handed over in a crossfade like any other, but the join was never committed,
+        // so the edit window went on drawing the piece after from its old start - 92 ms of nothing, with music playing through it. (And the
+        // next piece slid in the edit window would have had settleGapFades take that fade-in off again, and made the space real.)
+        if (b.startSample > a.endSample() && ! soundMeets (k)) return 0;
         // 4.2.2: nor two pieces that overlap by more than their crossfade - a layer (an AAF from Pyramix had a take on spare tracks under the next
         // takes: its edges were moved some 27 s, so each piece was drawn far from where it plays). A crossfade lies within both pieces.
         if (b.fadeInBegin() < a.startSample || a.fadeOutFinish() > b.endSample()) return 0;
@@ -1785,6 +1848,13 @@ struct EditDef
     }
 
     /** How far the start of piece k is after the end of the piece before it, in seconds: 0 when they butt together, positive for silence between them, negative when they overlap. */
+    /** 4.2.20: the sound of the two pieces at join k meets - the piece after begins to fade in before the piece before has finished fading out
+        (a crossfade, wherever the two pieces' own edges are). False: there is silence between them, or no such join. */
+    bool soundMeets (int k) const noexcept
+    {
+        if (k < 1 || k >= (int) regions.size()) return false;
+        return regions[(size_t) k].fadeInBegin() < regions[(size_t) k - 1].fadeOutFinish();
+    }
     double joinGapSeconds (int k) const
     {
         if (k < 1 || k >= (int) regions.size()) return 0.0;

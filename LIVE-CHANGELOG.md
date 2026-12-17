@@ -8,6 +8,32 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.51
+Built 16 December 2026 (the conversation for both programs), with fermata 4.2.21.
+
+- **The Fixer's ReTouch window has a Channels button** (it is fermata's window): which of its tracks make the picture - untick some and
+  the picture is made and redrawn sooner. Every track is still heard, and a fix still goes to every track. The Fixer keeps no choice:
+  every track is in the picture each time the window opens.
+- **Shared:** `src/core/PictureChannels.h` (new) - the channels in a picture window's picture; `src/core/SpectralRepair.h` - the picture
+  of some of the tracks (`spectrogram`'s `use`); `src/ui/SpectralWindow.h` - `RepairContext::pictureOff` / `keepPictureOff`, the
+  list (`PictureChannelsPanel`), `JobDialogBase::checkStep`.
+
+## 0.10.50
+Built 15 December 2026 (the conversation for both programs), with fermata 4.2.20. Nothing of fermata:Live's own changed.
+
+- **Shared:** `src/core/Edit.h` - a join whose fades meet across a space between its two pieces is committed like any other; a take put
+  into an edit is joined with equal-power fades on both sides; `src/core/Retime.cpp` - the ReTimEr carries markers, bar marks, comment
+  flags and volume areas with their music; `src/core/CoreReservation.h`, `.cpp`, `src/core/Workers.h` - Pre holds the cores kept for
+  fermata's audio, and why they are held is known. fermata:Live has no edits and keeps no cores.
+
+## 0.10.49
+Built 15 December 2026 (the conversation for both programs), with fermata 4.2.19. Nothing of fermata:Live's own changed.
+
+- **Shared:** `src/core/Edit.h` - `EditDef::trimOverdub` (the start or the end of an overdub trimmed in fermata's edit window);
+  `src/core/Project.h`, `.cpp` - a change can be told to the windows without being a step of the undo history (`changedNoStep`, for
+  fermata's trim editor), and undo / redo make a step of such changes first. fermata:Live has no overdubs and no trim editor, and
+  nothing in it calls the new function.
+
 ## 0.10.48
 Built 15 December 2026 (the conversation for both programs), with fermata 4.2.18. Nothing of fermata:Live's own changed.
 

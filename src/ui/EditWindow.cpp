@@ -2014,6 +2014,7 @@ public:
     { BusyLabel busyLabelHere ("the mouse in the edit window");
         grabKeyboardFocus();
         dragging = false; markDrag = false; markActive = false; markLineDrag = 0; lassoActive = lassoMoved = false;
+        overdubGrab = 0; overdubMoved = false;
         auto* ed = this->edit();
         if (ed == nullptr) return;
         markers.setNameWidth (viewport.getViewPositionX() + kNameW);
@@ -2253,7 +2254,16 @@ public:
         // To MOVE a piece, Ctrl + click it (that selects the whole piece); once it is selected the Ctrl key can be let go and the piece dragged sideways.
         const bool hitArmed = ! selectedRegion.isNull() && selectedRegion == moveRegion;
         const bool canMove = (additive || hitArmed) && ! trackMark;
-        const bool wantMarkDrag = ! canMove && e.x > kNameW && e.y >= bandH() && ! e.mods.isPopupMenu() && e.getNumberOfClicks() < 2;
+        // 4.2.19 (asked for on 15 December 2026: "bits of audio that have been overdubbed should float freely. So I should be able to click on it's
+        // audio clip or header area and drag it freely left & right" ... "change the length of the overdub bit by dragging from the right and left
+        // sides"): an overdub is taken hold of with a plain click - its clip in a track's row or its header at the top - and dragged; taken by the
+        // start or the end of its clip, that end is trimmed (the corners of its header are its fades, as they were). It used to want Ctrl + click
+        // first, like a piece of the edit, and a plain drag over it marked a part instead (that is still what a drag above or below its clip in
+        // the row does, and Ctrl + Alt + drag on it).
+        EditRegion* const overHit = overdubAt (*ed, e.getPosition(), rate);
+        const bool grabOverdub = overHit != nullptr && ! additive && ! trackMark && ! e.mods.isPopupMenu() && ! e.mods.isShiftDown() && ! e.mods.isAltDown()
+                                 && e.getNumberOfClicks() < 2 && e.x > kNameW;
+        const bool wantMarkDrag = ! canMove && ! grabOverdub && e.x > kNameW && e.y >= bandH() && ! e.mods.isPopupMenu() && e.getNumberOfClicks() < 2;
         if (! additive && ! hitArmed) moveRegion = juce::Uuid::null();
         if (additive)                                        // Ctrl + click: select the whole piece (more than one for 'Selected' in Bounce Out) and arm it for moving
         {
@@ -2289,6 +2299,16 @@ public:
             markAlt = trackMark;                                           // Ctrl + Alt + drag: only the track(s) the mouse covers are marked
             markRow0 = (e.y - bandH()) / juce::jmax (1, rowH);
         }
+        else if (grabOverdub)                                              // (4.2.19; nothing moves, and the playback goes on, until the mouse has gone 3 pixels: a click only selects it)
+        {
+            EditRegion* edgeHit = nullptr;
+            const int edge = overdubEdgeAt (*ed, e.getPosition(), rate, edgeHit);
+            overdubGrab = edge != 0 && edgeHit == overHit ? edge : 1;
+            overdubMoved = false; overdubBase = overHit->startSample; overdubOld = *overHit;
+            overdubFloor = overHit->waiting.active() ? overHit->waiting.filesFrom() : 0;          // (while it waits for corrected audio: no further than the files that will come back)
+            overdubCeil = overdubGrab == 3 ? overdubCeiling (*overHit) : 0;
+            setMouseCursor (overdubGrab == 1 ? juce::MouseCursor::DraggingHandCursor : juce::MouseCursor::LeftRightResizeCursor);
+        }
         else if (auto* od = canMove && ed->isOverdub (selectedRegion) ? ed->findAny (selectedRegion) : nullptr)
         {
             if (app.isPlaying()) app.stopPlayback();
@@ -2303,7 +2323,7 @@ public:
         }
         if (e.getNumberOfClicks() > 1 && e.x > kNameW && ! additive && ! selectedRegion.isNull())     // double-click on a piece: trim its fades
         {
-            dragging = false; dragOverdub = false; baseRegions.clear(); dragRiders.reset();
+            dragging = false; dragOverdub = false; overdubGrab = 0; baseRegions.clear(); dragRiders.reset();
             if (ed->isOverdub (selectedRegion))
                 showError ("Trim", "An overdub lies on top of other audio, so it has no crossfade to trim. Pieces of the edit itself can be trimmed.");
             else
@@ -2437,6 +2457,27 @@ public:
             app.project.markDirty(); repaint();
             return;
         }
+        if (overdubGrab != 0)                                             // 4.2.19: an overdub taken hold of with a plain click
+        {
+            if (! overdubMoved)
+            {
+                if (std::abs (e.getDistanceFromDragStartX()) < 3) return;   // (a hand that trembles on a click moves nothing)
+                overdubMoved = true;
+                if (app.isPlaying()) app.stopPlayback();
+                if (overdubGrab == 1) dragOverdub = true;                   // by its middle or its header: it moves, below
+            }
+            if (overdubGrab >= 2)                                           // by the start / the end of its clip: that end is trimmed, its audio stays where it is
+            {
+                if (auto* od = ed->isOverdub (selectedRegion) ? ed->findAny (selectedRegion) : nullptr)
+                {
+                    const double rt = juce::jmax (1.0, ed->sampleRate);
+                    *od = overdubOld;                                       // (always from how it was when it was taken hold of: its levels and fades are worked out once, not step upon step)
+                    ed->trimOverdub (od->id, overdubGrab == 2, (juce::int64) std::llround (e.getDistanceFromDragStartX() / pixelsPerSecond * rt), overdubFloor, overdubCeil);
+                    app.project.markDirty(); updateSize(); repaint();
+                }
+                return;
+            }
+        }
         if (dragOverdub)                                                  // an overdub moves freely: nothing else in the edit moves
         {
             if (auto* od = ed->findAny (selectedRegion))
@@ -2474,6 +2515,12 @@ public:
         if (inGuideLane (e.y) && e.x >= viewport.getViewPositionX() + kNameW) { setMouseCursor (juce::MouseCursor::DraggingHandCursor); return; }     // the guide: drag it sideways
         const bool overMark = ed != nullptr && ! e.mods.isAnyModifierKeyDown() && markLineAt (*ed, e.getPosition()) != 0;      // 3.25.0: a mark's line can be dragged
         const bool over = overMark || (ed != nullptr && e.x > kNameW && fadeHandleAt (*ed, e.getPosition(), juce::jmax (1.0, ed->sampleRate), fr, isIn));
+        if (! over && ed != nullptr && e.x > kNameW && ! e.mods.isAnyModifierKeyDown() && ! ed->overdubs.empty())      // 4.2.19: an overdub says how it can be taken hold of
+        {
+            const double rt = juce::jmax (1.0, ed->sampleRate); EditRegion* oh = nullptr;
+            if (overdubEdgeAt (*ed, e.getPosition(), rt, oh) != 0) { setMouseCursor (juce::MouseCursor::LeftRightResizeCursor); return; }      // the start / the end of its clip: trim
+            if (overdubAt (*ed, e.getPosition(), rt) != nullptr)    { setMouseCursor (juce::MouseCursor::DraggingHandCursor); return; }       // its clip or its header: move
+        }
         setMouseCursor (over ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::NormalCursor);
         (void) isIn;
     }
@@ -2563,6 +2610,12 @@ public:
         markDrag = false;
         if (autoDragIndex >= 0) { autoDragIndex = -1; autoDragLane = juce::Uuid::null(); autoCaught = false; app.project.changed(); }
         if (fadeDrag != 0) { fadeDrag = 0; app.project.changed(); }
+        if (overdubGrab != 0)                                           // 4.2.19: moved or trimmed with a plain drag - one undo step; a click alone changed nothing
+        {
+            const bool changed = overdubMoved;
+            overdubGrab = 0; overdubMoved = false; dragOverdub = false;
+            if (changed) app.project.changed();
+        }
         if (dragOverdub) { dragOverdub = false; app.project.changed(); }
         if (dragging) { dragging = false; baseRegions.clear(); dragRiders.reset(); if (auto* ed = edit()) ed->settleGapFades(); app.project.changed(); }
         setMouseCursor (juce::MouseCursor::NormalCursor);
@@ -3665,6 +3718,99 @@ private:
         return nullptr;
     }
 
+public:
+    /** For the small-screen check (EditWindowComponent::checkStep, 4.2.19): the mouse worked on the last overdub with the events a hand would
+        send - through mouseDown / mouseDrag / mouseUp themselves - and what came of each written to the log. */
+    void checkStep (const juce::String& what)
+    {
+        auto* ed = edit();
+        if (what != "overdub" || ed == nullptr || ed->overdubs.empty() || ed->sampleRate <= 0.0) return;
+        const double rate = ed->sampleRate;
+        const auto id = ed->overdubs.back().id;
+        auto od = [&] () -> EditRegion& { return *ed->findAny (id); };
+        int row = -1;
+        { const auto rt = rowTracks(); for (int i = 0; i < (int) rt.size() && row < 0; ++i) for (auto& f : od().files) if (f.trackId == rt[(size_t) i].id) row = i; }
+        if (row < 0) { juce::Logger::writeToLog ("check: overdub - WRONG: none of its tracks has a row"); return; }
+        auto ev = [this] (juce::Point<int> at, juce::Point<int> down)
+        {
+            const auto now = juce::Time::getCurrentTime();
+            return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), at.toFloat(), juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier),
+                                     juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, juce::MouseInputSource::defaultRotation,
+                                     juce::MouseInputSource::defaultTiltX, juce::MouseInputSource::defaultTiltY, this, this, now, down.toFloat(), now, 1, at != down);
+        };
+        auto drag = [&] (juce::Point<int> from, int dx)
+        {
+            mouseDown (ev (from, from));
+            if (dx != 0) { mouseDrag (ev (from.translated (dx / 2, 0), from)); mouseDrag (ev (from.translated (dx, 0), from)); }
+            mouseUp (ev (from.translated (dx, 0), from));
+        };
+        auto x0 = [&] { return xOf ((double) od().startSample / rate); };
+        auto wpx = [&] { return juce::jmax (3, (int) ((double) od().length() / rate * pixelsPerSecond)); };
+        auto px = [&] (juce::int64 samples) { return juce::roundToInt ((double) samples / rate * pixelsPerSecond); };
+        const int headerY = rulerH + 20, clipY = bandH() + row * rowH + rowH / 2;
+        const auto pieces = ed->regions;
+        auto others = [&] { bool same = pieces.size() == ed->regions.size(); for (size_t i = 0; same && i < pieces.size(); ++i) same = pieces[i].startSample == ed->regions[i].startSample && pieces[i].srcIn == ed->regions[i].srcIn && pieces[i].srcOut == ed->regions[i].srcOut; return same; };
+        auto say = [&] (const juce::String& did, bool ok) { juce::Logger::writeToLog ("check: overdub - " + did + (ok ? ": as it should be" : ": WRONG") + (others() ? "" : "  (and a piece of the edit MOVED)")); };
+        slipLeft = slipRight = true;                                           // (Slip L and Slip R on: they must make no difference to an overdub)
+        const int W = wpx();                                                   // (the distances are parts of its width on screen, whatever the zoom is)
+        if (W < 24) { juce::Logger::writeToLog ("check: overdub - WRONG: it is only " + juce::String (W) + " px wide here, too narrow to work on"); return; }
+        auto a = od();
+        drag ({ x0() + W / 2, headerY }, 0);                                   // a click on its header
+        say ("a click on its header: selected, not moved", selectedRegion == id && od().startSample == a.startSample && od().srcIn == a.srcIn && od().srcOut == a.srcOut);
+        drag ({ x0() + W / 2, headerY }, 2);                                   // a hand that trembles
+        say ("a 2-pixel drag: not moved", od().startSample == a.startSample);
+        drag ({ x0() + W / 2, headerY }, W);                                   // dragged by its header
+        say ("dragged " + juce::String (W) + " px by its header: moved " + juce::String (px (od().startSample - a.startSample)) + " px", std::abs (px (od().startSample - a.startSample) - W) <= 1 && od().srcIn == a.srcIn && od().srcOut == a.srcOut);
+        a = od();
+        drag ({ x0() + W / 2, clipY }, -W / 2);                                // ... and by its clip in the row
+        say ("dragged " + juce::String (-W / 2) + " px by its clip: moved " + juce::String (px (od().startSample - a.startSample)) + " px", std::abs (px (od().startSample - a.startSample) + W / 2) <= 1 && od().length() == a.length());
+        a = od();
+        drag ({ x0() + wpx() - 2, clipY }, -W / 3);                            // the end of its clip drawn in
+        say ("the end of its clip drawn in " + juce::String (W / 3) + " px: " + juce::String (px (a.length() - od().length())) + " px shorter, its start where it was",
+             std::abs (px (a.length() - od().length()) - W / 3) <= 1 && od().startSample == a.startSample && od().srcIn == a.srcIn);
+        a = od();
+        drag ({ x0() + 2, clipY }, W / 4);                                     // the start of its clip drawn in
+        say ("the start of its clip drawn in " + juce::String (W / 4) + " px: starts " + juce::String (px (od().startSample - a.startSample)) + " px later, its end and its audio where they were",
+             std::abs (px (od().startSample - a.startSample) - W / 4) <= 1 && od().endSample() == a.endSample() && od().startSample - od().srcIn == a.startSample - a.srcIn);
+        a = od();
+        drag ({ x0() + 2, clipY }, -W / 4);                                    // ... and out again
+        say ("the start of its clip drawn out " + juce::String (W / 4) + " px: starts " + juce::String (px (a.startSample - od().startSample)) + " px earlier, its end where it was",
+             std::abs (px (a.startSample - od().startSample) - W / 4) <= 1 && od().endSample() == a.endSample());
+        a = od();
+        drag ({ x0() + wpx() - 2, clipY }, -W * 10);                           // the end drawn in far past its start: it stops at 10 ms
+        say ("the end of its clip drawn in past its start: " + juce::String ((double) od().length() / rate * 1000.0, 1) + " ms left, its start where it was",
+             od().length() == (juce::int64) (0.01 * rate) && od().startSample == a.startSample);
+        repaint();
+    }
+private:
+
+    /** 4.2.19: the start (2) or the end (3) of an overdub's clip under 'p' - the first / last few pixels of its band in one of its tracks' rows
+        (never its header at the top: the corners there are its fades) - or 0. 'hit' is the overdub. */
+    int overdubEdgeAt (EditDef& ed, juce::Point<int> p, double rate, EditRegion*& hit)
+    {
+        if (p.y < bandH()) return 0;
+        auto* od = overdubAt (ed, p, rate);
+        if (od == nullptr) return 0;
+        const int x0 = xOf ((double) od->startSample / rate), wpx = juce::jmax (3, (int) ((double) od->length() / rate * pixelsPerSecond));
+        const int zone = juce::jlimit (1, 7, wpx / 3);
+        hit = od;
+        return p.x < x0 + zone ? 2 : p.x >= x0 + wpx - zone ? 3 : 0;
+    }
+    /** 4.2.19: how far the end of an overdub can be drawn out - the last sample of its take (exclusive) that every one of its files holds: the
+        take's length where it is known, a short file (a repaired or pitch-corrected piece) where it ends, and, while the piece waits for corrected
+        audio, the end of the files that will come back. A file that cannot be read: no further than the piece plays now. */
+    juce::int64 overdubCeiling (const EditRegion& r)
+    {
+        juce::int64 c = r.sourceLength > 0 ? r.sourceLength : std::numeric_limits<juce::int64>::max() / 4;
+        for (auto& f : r.files)
+        {
+            std::unique_ptr<juce::AudioFormatReader> rd (formatManager.createReaderFor (f.file));
+            c = juce::jmin (c, rd != nullptr ? f.fileStart + (juce::int64) rd->lengthInSamples : r.srcOut);
+        }
+        if (r.waiting.active()) c = juce::jmin (c, r.waiting.filesFrom() + r.waiting.filesLength());
+        return c;
+    }
+
     /** 3.45.0: a crossfade's mix (XfadeWaveCache::Mix) drawn in 'area' as the other waveforms are (one band per channel, the window's waveform size and
         shape, WaveColour from whichever piece is louder at that moment): a min / max bar for every pixel column, or, zoomed in past a pixel per sample,
         the sample curve itself. */
@@ -4324,6 +4470,9 @@ private:
         return dIn <= dOut ? 1 : 2;
     }
     bool dragOverdub = false; juce::int64 overdubBase = 0;
+    // 4.2.19: an overdub taken hold of with a plain click - 1 = by its clip or header (it moves), 2 / 3 = by the start / the end of its clip (that
+    // end is trimmed); 'overdubMoved' once the mouse has gone far enough to mean it; the piece as it was then, and how far its ends can go
+    int overdubGrab = 0; bool overdubMoved = false; EditRegion overdubOld; juce::int64 overdubFloor = 0, overdubCeil = 0;
     bool insertDrag = false, insertSnapped = true; int insertShownX = 0, insertDragIndex = 0, insertGrab = 0; juce::int64 insertDragSample = 0;                 // the insert flag being dragged
     juce::Uuid shuffleId = juce::Uuid::null(); juce::int64 shuffleGrab = 0, shuffleSample = 0, shuffleGhost = 0; bool shuffleMoved = false; int shuffleStartX = 0;     // a piece being shuffled by its banner (null: none; see clipMoveRegion)
     int fadeDrag = 0; juce::Uuid fadeId; double fadeBase = 0.0;      // dragging a piece's fade-in (1) or fade-out (2) from its corner
@@ -5342,6 +5491,8 @@ EditWindowComponent::EditWindowComponent (AppContext& a, const juce::Uuid& id) :
     ltcButton.setWords ("LTC", "LTC: shows or hides this edit's timecode track.");
     setSize (juce::jlimit (900, 1700, juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()->userArea.getWidth() - 60), 420);
 }
+
+void EditWindowComponent::checkStep (const juce::String& what) { if (timeline != nullptr) timeline->checkStep (what); }
 
 EditWindowComponent::~EditWindowComponent()
 {

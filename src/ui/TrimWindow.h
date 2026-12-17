@@ -14,6 +14,9 @@ public:
     /** atEnd: the end of the edit: regionBId is then the LAST piece and the window shows its fade-out. (The start of the edit is the first piece's fade-in.) */
     TrimComponent (AppContext&, const juce::Uuid& editId, const juce::Uuid& regionBId, bool atEnd = false);
     ~TrimComponent() override;
+    /** For the small-screen check (tools/fit-check, 4.2.19): "undo" changes the fade's shape and copies a fade as the buttons do, says in the log
+        a second later whether any undo step was made of that (none should be), then accepts and says how many were made (one), and undoes it. */
+    void checkStep (const juce::String& what);
     void resized() override;
     bool keyPressed (const juce::KeyPress&) override;
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;

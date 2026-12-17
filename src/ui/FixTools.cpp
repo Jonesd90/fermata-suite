@@ -1754,6 +1754,32 @@ static void openReharmoniser (AppContext& app, const juce::Uuid& eid, juce::Comp
             for (int c = 0; c < cnt; ++c) names.add (cnt > 1 ? tn + (cnt == 2 ? (c == 0 ? " L" : " R") : " " + juce::String (c + 1)) : tn);
         }
         self->editor.setChannelNames (names);
+        // 4.2.21: the See mixer as it was left on these channels - which were hidden (M) and which shown alone (S) - kept with the project (the
+        // way a window's place is: one line of text each, the channels' keys; core/PictureChannels.h). A channel hidden now is not analysed.
+        {
+            juce::StringArray keys;                                 // a channel's key: its track's id, a colon, its number in the track
+            for (size_t i = 0; i < st->trackIds.size(); ++i)
+            {
+                const int cnt = i < st->chCount.size() ? st->chCount[i] : 1;
+                for (int c = 0; c < cnt; ++c) keys.add (st->trackIds[i].toString() + ":" + juce::String (c));
+            }
+            auto kept = [&app] (const char* key) { const auto it = app.project.windowBounds.find (key); return picchan::keys (it != app.project.windowBounds.end() ? it->second : juce::String()); };
+            const auto wasM = kept ("seemixer:hidden"), wasS = kept ("seemixer:alone");
+            std::vector<char> m ((size_t) keys.size(), (char) 0), so ((size_t) keys.size(), (char) 0);
+            for (int k = 0; k < keys.size(); ++k) { m[(size_t) k] = wasM.contains (keys[k]) ? 1 : 0; so[(size_t) k] = wasS.contains (keys[k]) ? 1 : 0; }
+            self->editor.setSeeState (m, so);
+            self->editor.host.seeKept = [&app, keys] (const std::vector<char>& muted, const std::vector<char>& soloed)
+            {
+                auto keep = [&app, &keys] (const char* key, const std::vector<char>& on)
+                {
+                    juce::StringArray lit; for (int k = 0; k < keys.size() && k < (int) on.size(); ++k) if (on[(size_t) k] != 0) lit.add (keys[k]);
+                    const auto it = app.project.windowBounds.find (key);
+                    const auto text = picchan::merged (it != app.project.windowBounds.end() ? it->second : juce::String(), keys, lit);
+                    if (text.isEmpty()) app.project.windowBounds.erase (key); else app.project.windowBounds[key] = text;
+                };
+                keep ("seemixer:hidden", muted); keep ("seemixer:alone", soloed);
+            };
+        }
         self->editor.setAudio (loaded, (int) std::lround (rate));
     });
     if (pair != nullptr)

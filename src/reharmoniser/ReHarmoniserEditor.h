@@ -65,6 +65,9 @@ struct EditorHost
     std::function<void (const juce::String&)> log;                           // errors and notes for the log file
     std::function<juce::String (const juce::String& key)> loadSetting;       // remembered settings of the View block (empty = none saved)
     std::function<void (const juce::String& key, const juce::String& value)> saveSetting;
+    /** 4.2.21: the See mixer's M and S buttons were changed (one entry per channel, 1 = lit): the host keeps them, and hands them back with
+        setSeeState the next time it opens the editor on these channels. Message thread. */
+    std::function<void (const std::vector<char>& muted, const std::vector<char>& soloed)> seeKept;
 };
 
 class ReHarmoniserEditor : public juce::Component, private juce::Timer
@@ -82,6 +85,9 @@ public:
 
     /** Names for the channels of the audio (for the See mixer), in the order of the Block. Call before or after setAudio. */
     void setChannelNames (const juce::StringArray&);
+    /** 4.2.21: which M and S buttons of the See mixer are lit when the audio comes (one entry per channel of the Block; shorter: the rest are
+        not). Call before setAudio: a channel that is hidden then is not analysed - it is when it is first shown. */
+    void setSeeState (std::vector<char> muted, std::vector<char> soloed);
     /** Puts back the View settings saved last time (host.loadSetting): call once after the host hooks are set. They are saved when the editor closes. */
     void restoreViewSettings();
 
@@ -142,6 +148,14 @@ private:
     void layoutSeeStrips();
     Vec seeGainsDb() const;                          // the See mixer as dB per channel (muted / not soloed = -100); empty = all flat
     Vec seeGainsLin() const;                         // the same as linear gains for the picture (empty = all flat)
+    // 4.2.21 (asked for on 15 December 2026, on some 48 tracks: a quick picture from the channels the user chooses): the See mixer has always
+    // chosen what the picture shows - but every channel was analysed first, shown or not. Now only the channels it shows are analysed (when the
+    // audio comes, and when the Detail is changed), a channel is analysed when it is first shown, and what is hidden is kept with the project.
+    std::vector<char> shownChannels() const;         // one entry per channel: 1 = the See mixer shows it (all of them when it hides them all)
+    Vec pictureGainsLin() const;                     // seeGainsLin, with 0 for every channel not analysed yet (never empty while there is one)
+    void seeButtonsChanged();                        // an M or S was clicked, or Show all: the host keeps them (host.seeKept)
+    std::vector<char> seeInitM, seeInitS;            // the M and S buttons as they are to be when the strips are built (setSeeState, then kept up to date)
+    juce::TextButton seeAllBtn { "Show all channels" };
     std::vector<char> ltcCh;                         // channels that are timecode, not music (found when the audio is given): shown muted, never measured, never changed
     void seeChanged();
     void recombine();

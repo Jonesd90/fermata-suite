@@ -374,3 +374,10 @@ copies it like everything else, which is fine.
   - Still contract 3 (fermata 3.84.0, fermata:Live 0.10.27): in an edit, `"showFxJoins": false` (only when off) - fermata's edit window
     hides the joins offline fixes made (`EditDef::showFxJoins`, `isHiddenJoin`). A view key like `"showMarkers"`: in `kEditViewKeys`
     (saved, never an undo step). Missing = shown, as before; an older program ignores it and drops it when it saves.
+  - Still contract 3 (fermata 4.2.21, fermata:Live 0.10.51): three keys more in a project file's `"windowBounds"` (a map of window
+    key to text, which every version reads and writes whole, so an older program keeps them as they are): `"picturechannels:off"` - the
+    ids of the tracks left out of the ReTouch and Noise mode pictures; `"seemixer:hidden"` and `"seemixer:alone"` - the ReHarmoniSer's
+    See mixer (a track's id, a colon, the channel's number). Missing = every channel in the picture, as before. Shared code:
+    `src/core/PictureChannels.h` (new: `pictureChannels`, `pictureChannelsText`, `picchan::merged`); `SpectralRepair::spectrogram`'s
+    `use` (`src/core/SpectralRepair.h`); in `src/ui/SpectralWindow.h` `RepairContext::pictureOff` / `keepPictureOff` (a program that
+    keeps no choice leaves both empty - fermata:Live's Fixer does), `PictureChannelsPanel`, and `JobDialogBase::checkStep`.

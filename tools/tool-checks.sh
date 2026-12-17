@@ -75,9 +75,10 @@ run_asan ()
     # the Re-HarmoniSer's engine (no JUCE): its voices test, and its golden test when REHAR_GOLDEN names a folder made by tools/reharmoniser/make_golden.py
     local RH="g++ -std=c++17 -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -pthread"
     $RH "$HERE/tests/reharmoniser_voices_test.cpp" "$HERE/src/reharmoniser/Engine.cpp" "$HERE/src/reharmoniser/Dsp.cpp" -o "$O/reharmoniser_voices_test" 2>"$O/t_rehar_voices.log" || echo "FAILED reharmoniser_voices_test"
+    $RH "$HERE/tests/reharmoniser_picture_test.cpp" "$HERE/src/reharmoniser/Spectrogram.cpp" "$HERE/src/reharmoniser/Dsp.cpp" -o "$O/reharmoniser_picture_test" 2>"$O/t_rehar_picture.log" || echo "FAILED reharmoniser_picture_test"     # (4.2.21)
     [ -n "$REHAR_GOLDEN" ] && { $RH "$HERE/tests/reharmoniser_test.cpp" "$HERE/src/reharmoniser/Engine.cpp" "$HERE/src/reharmoniser/Spectrogram.cpp" "$HERE/src/reharmoniser/Dsp.cpp" -o "$O/reharmoniser_test" 2>"$O/t_rehar.log" || echo "FAILED reharmoniser_test"; }
     export ASAN_OPTIONS="detect_leaks=1:halt_on_error=0:print_summary=1" LSAN_OPTIONS="suppressions=$OUT/lsan-suppressions.txt"
-    for t in core_test stress_test timeformat_test remote_hub_test reharmoniser_voices_test reharmoniser_test; do
+    for t in core_test stress_test timeformat_test remote_hub_test reharmoniser_voices_test reharmoniser_picture_test reharmoniser_test; do
         [ -x "$O/$t" ] || continue
         [ "$t" = reharmoniser_test ] && [ -z "$REHAR_GOLDEN" ] && continue
         ( cd "$O" && if [ "$t" = stress_test ]; then ./$t 3; elif [ "$t" = reharmoniser_test ]; then ./$t "$REHAR_GOLDEN"; else ./$t; fi ) > "$OUT/asan_$t.log" 2>&1

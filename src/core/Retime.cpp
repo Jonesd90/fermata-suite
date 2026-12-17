@@ -546,6 +546,32 @@ void applyPlan (EditDef& e, const Plan& p)
         }
         lane.sortPoints();
     }
+    // 4.2.20 (seen while 4.2.16 was built, and asked about; the answer on 15 December 2026: "Yes, retimer moves the markers relative to the new
+    // size"): what lies over the music goes where its music went - the markers, the bar marks, the listeners' comment flags, the volume areas
+    // and long fades, and a free INSERT point. Before the retimed part: untouched (not even rounded). After it: later or earlier by what the part
+    // grew or shrank. INSIDE it: by the plan's own map, so a marker half-way through a part made 10 % longer is still half-way through it. Until
+    // now only the pieces, the overdubs and the automation moved, and every marker after a retimed part pointed at the wrong music.
+    if (e.sampleRate > 0.0)
+    {
+        const double sr = e.sampleRate;
+        auto moved = [&] (double seconds)
+        {
+            const double t = seconds * sr;
+            if (t <= (double) p.t0) return seconds;
+            if (t >= (double) p.t1) return juce::jmax (0.0, seconds + (double) p.delta / sr);
+            return juce::jmax (0.0, p.map.map (t) / sr);
+        };
+        for (auto& m : e.markers)  m.seconds = moved (m.seconds);
+        for (auto& m : e.barMarks) m.seconds = moved (m.seconds);
+        for (auto& f : e.feedback) f.seconds = moved (f.seconds);
+        for (auto& a : e.areas)
+        {
+            a.from = p.newSampleAt (a.from);
+            a.to = a.fade == VolumeArea::kFadeOut ? p.newSampleAt (a.to - 1) + 1 : p.newSampleAt (a.to);      // (a long fade-out ends with its last sample of music)
+        }
+        e.areas.erase (std::remove_if (e.areas.begin(), e.areas.end(), [] (const VolumeArea& a) { return a.to <= a.from; }), e.areas.end());
+        if (e.insertSample >= 0) e.insertSample = p.newSampleAt (e.insertSample);
+    }
     if (! insertBefore.isNull()) e.insertIndex = e.indexOf (insertBefore);
     e.clampAll();                                                             // (marks 1 - 2 are left where they are: Undo then puts back exactly what they marked)
 }

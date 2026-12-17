@@ -38,7 +38,9 @@ struct CoreReservationSettings
         running through the engine) or a take records. kRecMode: only while Rec mode is on (a take cannot start without it) or a take records.
         The rest of the time nothing is kept: the cores "stand by", and the fix tools, bounces and exports have every core of the PC - with
         48 tracks to mend, the half of the machine kept for an engine that is only playing back was simply idle. Who says when: the program
-        (CoreReservation::setNeeded, from AppContext::updateCoreHold); coresNeededNow is the rule. */
+        (CoreReservation::setNeeded, from AppContext::updateCoreHold); coresNeededNow is the rule.
+        4.2.20 (15 December 2026: "Yes, pre should hold the cores"): and, with either of the two, while Pre is on - it keeps the last seconds
+        of every input ahead of a take, so what a take begins with was captured before anything was armed or Rec switched on. */
     enum When { kAlways = 0, kArmed = 1, kRecMode = 2 };
     int when = kAlways;
 
@@ -46,12 +48,21 @@ struct CoreReservationSettings
     void setReservedText (const juce::String& text);
     bool operator== (const CoreReservationSettings& o) const { return enabled == o.enabled && keepOthersOff == o.keepOthersOff && reserved == o.reserved && when == o.when; }
 };
-/** 4.2.18: whether the audio engine needs its cores now, for the 'when' that is chosen. A take that records always does - whatever has been
-    disarmed or switched off since it began, the cores are never given away under it. */
-inline bool coresNeededNow (int when, bool anyTrackArmed, bool recMode, bool recording) noexcept
+/** 4.2.18: whether the audio engine needs its cores now, for the 'when' that is chosen - and why (4.2.20), so that a fix tool with fewer cores can
+    say what holds them. A take that records always needs them: whatever has been disarmed or switched off since it began, the cores are never
+    given away under it. 4.2.20: Pre (the seconds kept ahead of a take) needs them too. */
+enum class CoresWhy { none = 0, always, recording, armed, recMode, pre };
+inline CoresWhy coresNeededWhy (int when, bool anyTrackArmed, bool recMode, bool recording, bool pre) noexcept
 {
-    if (recording) return true;
-    return when == CoreReservationSettings::kArmed ? anyTrackArmed : when == CoreReservationSettings::kRecMode ? recMode : true;
+    if (when != CoreReservationSettings::kArmed && when != CoreReservationSettings::kRecMode) return CoresWhy::always;
+    if (recording) return CoresWhy::recording;
+    if (when == CoreReservationSettings::kArmed && anyTrackArmed) return CoresWhy::armed;
+    if (when == CoreReservationSettings::kRecMode && recMode) return CoresWhy::recMode;
+    return pre ? CoresWhy::pre : CoresWhy::none;
+}
+inline bool coresNeededNow (int when, bool anyTrackArmed, bool recMode, bool recording, bool pre = false) noexcept
+{
+    return coresNeededWhy (when, anyTrackArmed, recMode, recording, pre) != CoresWhy::none;
 }
 /** 4.2.18: whether a reservation with a valid plan is in force (true) or standing by (false): kAlways is always in force. */
 inline bool coresInForce (int when, bool needed) noexcept { return when == CoreReservationSettings::kAlways || needed; }
@@ -103,8 +114,10 @@ public:
         kAlways the cores are kept only while this is true: turning true puts them into force at once (the audio threads move at their next
         block, everything else leaves the cores), turning false gives every core back to the whole program (and, when they were kept off, to
         the other programs). True until the program says otherwise. Returns true when what is in force changed. */
-    bool setNeeded (bool needed);
+    bool setNeeded (bool needed, CoresWhy why = CoresWhy::none);
     bool needed() const noexcept { return isNeeded.load(); }
+    /** 4.2.20: why they are needed now, as the program last said (setNeeded) - for the line that tells a fix tool what holds the cores it has not got. */
+    CoresWhy why() const noexcept { return (CoresWhy) whyNow.load (std::memory_order_relaxed); }
     /** 4.2.18: switched on, with cores that can be kept, but not in force now because nothing needs them (see setNeeded). */
     bool standingBy() const noexcept { return isStandby.load(); }
     /** 4.2.18: how many logical processors are kept when the reservation is in force (0: it is off, or cannot be put into force) - in force or
@@ -161,7 +174,7 @@ private:
     struct Impl;
     std::unique_ptr<Impl> impl;
     std::atomic<bool> isActive { false }, isNeeded { true }, isStandby { false };
-    std::atomic<int> audioLogicalCount { 0 }, plannedLogicalCount { 0 }, whenNow { 0 };
+    std::atomic<int> audioLogicalCount { 0 }, plannedLogicalCount { 0 }, whenNow { 0 }, whyNow { 0 };
 };
 /** What the PC and Fermata were doing with the processor over a stretch of time (3.13.0, for the stall watch and the timing lines): take a snapshot
     before and after, and describe the difference. Windows only; elsewhere the snapshots are empty and the description is too. */

@@ -3363,7 +3363,34 @@ MixerComponent::MixerComponent (AppContext& a, const juce::Uuid& id)
     app.project.structure.addChangeListener (this);
     app.project.addChangeListener (this);
     startTimerHz (30);
+    if (auto it = app.project.windowBounds.find (viewKey()); it != app.project.windowBounds.end())      // 4.2.19: where this mixer's strips were left
+    {
+        const auto t = juce::StringArray::fromTokens (it->second, " ", "");
+        wantView = { juce::jmax (0, t[0].getIntValue()), juce::jmax (0, t[1].getIntValue()) };
+        wantLeftX = juce::jmax (0, t[2].getIntValue()); wantRightX = juce::jmax (0, t[3].getIntValue());
+        viewText = it->second;
+    }
+    viewSettle = 12;
     setSize (naturalContentW(), naturalContentH());
+}
+
+/** 4.2.19: the strips where they were left - the middle, and each pinned area that is there - as far as each can be scrolled now. */
+void MixerComponent::applyView()
+{
+    viewport.setViewPosition (wantView);
+    if (leftView.isVisible())  leftView.setViewPosition (wantLeftX, viewport.getViewPositionY());
+    if (rightView.isVisible()) rightView.setViewPosition (wantRightX, viewport.getViewPositionY());
+}
+
+/** 4.2.19: where the strips are scrolled to now is what is kept for next time (a pinned area that is not there keeps what it had). */
+void MixerComponent::keepView()
+{
+    const auto v = viewport.getViewPosition();
+    const int l = leftView.isVisible() ? leftView.getViewPositionX() : wantLeftX, r = rightView.isVisible() ? rightView.getViewPositionX() : wantRightX;
+    if (v == wantView && l == wantLeftX && r == wantRightX) return;           // (asked 30 times a second: nothing is written while nothing moves)
+    wantView = v; wantLeftX = l; wantRightX = r;
+    viewText = juce::String (v.x) + " " + juce::String (v.y) + " " + juce::String (l) + " " + juce::String (r);
+    app.project.windowBounds[viewKey()] = viewText;
 }
 
 MixerComponent::~MixerComponent()
@@ -3668,6 +3695,7 @@ void MixerComponent::layoutView()
     }
     placeTopBar();
     updateBars();
+    if (viewSettle > 0) applyView();                                           // (4.2.19: while the window opens, after each step of its sizing)
 }
 
 /** The top section's scroll bar beside it, at the right of the view (following the view when the whole mixer is scrolled up or down in a very short window). */
@@ -4319,6 +4347,8 @@ void MixerComponent::timerCallback()
         repaint();
     }
     if (shownFaderGen != faderPrefGen()) { shownFaderGen = faderPrefGen(); layoutView(); }      // 3.26.0: the fader line was moved in another mixer
+    if (viewSettle > 0) { if (isShowing()) { applyView(); --viewSettle; } }                      // 4.2.19: the view where it was left, while the window opens ...
+    else keepView();                                                                             // ... and from then on, where it is scrolled to is remembered
     if (viewport.getViewPositionY() != lastViewY) placeTopBar();
     holder->tick(); leftHolder->tick(); rightHolder->tick();
     const auto scan = app.plugins.scanStatus();

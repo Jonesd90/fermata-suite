@@ -69,6 +69,7 @@
 #include "../src/ui/TakeMatchService.h"
 #include "../src/ui/WaveThumb.h"
 #include "../src/ui/OnceSavedBin.h"
+#include "../src/core/PictureChannels.h"
 #include <cstdio>
 #include <thread>
 #include <set>
@@ -4340,6 +4341,229 @@ int main()
         CHECK (! text.contains ("pinnedLeft") && ! text.contains ("pinnedRight") && ! text.contains ("pinLeftWidth") && ! text.contains ("pinRightWidth"));
     }
 
+    SECTION ("4.2.20 a join whose fades meet across a space between its pieces is a join (the edit window drew a gap there); takes sent to the edit: equal-power fades on both sides");
+    {
+        const juce::int64 S = 48000;
+        auto near = [] (double a, double b) { return std::abs (a - b) < 1.0e-9; };
+        auto piece = [&] (juce::int64 in, juce::int64 len)
+        {
+            EditRegion r; r.id = juce::Uuid(); r.takeId = juce::Uuid(); r.takeName = "t"; r.sampleRate = 48000.0; r.srcIn = in; r.srcOut = in + len; r.sourceLength = S * 600;
+            RegionFile f; f.trackId = juce::Uuid(); f.file = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("t.wav"); r.files.push_back (f);
+            return r;
+        };
+        // ---- as in the user's edit: B begins 4426 samples (92.2 ms) after A ends, but B's fade-in was drawn back to lie on A's fade-out
+        auto make = [&] (juce::int64 gap, juce::int64 inBegin, juce::int64 inEnd)           // (B's fade-in, in samples from A's END)
+        {
+            EditDef e; e.sampleRate = 48000.0;
+            auto a = piece (S * 30, S * 10), b = piece (S * 60, S * 10);
+            a.startSample = 0; a.inStart = 0.0; a.inEnd = 0.025; a.outStart = -0.015; a.outEnd = 0.015;
+            b.startSample = S * 10 + gap; b.inStart = (double) (inBegin - gap) / 48000.0; b.inEnd = (double) (inEnd - gap) / 48000.0; b.outStart = -0.025; b.outEnd = 0.0;
+            e.regions.push_back (a); e.regions.push_back (b);
+            return e;
+        };
+        {
+            auto e = make (4426, -720, 720);
+            const auto was = e;
+            CHECK (e.soundMeets (1) && e.joinGapSeconds (1) > 0.09 && e.regions[1].fadeInBegin() == S * 10 - 720 && e.regions[1].fadeInFinish() == S * 10 + 720);
+            CHECK (e.commitJoin (1) == -4426);                                          // B's edge comes back to the middle of the crossfade: A's end
+            const auto& a = e.regions[0]; const auto& b = e.regions[1];
+            CHECK (a.endSample() == S * 10 && b.startSample == S * 10 && e.joinGapSeconds (1) == 0.0 && a.srcOut == was.regions[0].srcOut);
+            CHECK (b.srcIn == was.regions[1].srcIn - 4426 && b.startSample - b.srcIn == was.regions[1].startSample - was.regions[1].srcIn && b.endSample() == was.regions[1].endSample());     // every sample of B plays when it did
+            CHECK (b.fadeInBegin() == S * 10 - 720 && b.fadeInFinish() == S * 10 + 720 && a.fadeOutBegin() == S * 10 - 720 && a.fadeOutFinish() == S * 10 + 720);      // and both fades are when they were
+            CHECK (near (b.inStart, -0.015) && near (b.inEnd, 0.015) && e.commitJoin (1) == 0);                    // (a join like any other now: nothing more to do)
+            auto s = e; s.settleGapFades();                                             // ... which a piece slid in the edit window no longer undoes
+            CHECK (near (s.regions[1].inStart, -0.015) && near (s.regions[0].outEnd, 0.015));
+            auto old = was; old.settleGapFades();                                       // (uncommitted, it would have: the fade-in taken off, 92 ms of real silence)
+            CHECK (near (old.regions[1].inStart, 0.0) && ! old.soundMeets (1));
+        }
+        {   // the fades only just meet (3 ms): still a handover - the pieces' edges go to the middle of what they share, nothing is heard of it
+            auto e = make (S / 10, 576, S / 10 + 720);
+            const auto was = e;
+            CHECK (e.soundMeets (1) && e.commitJoin (1) != 0);
+            const auto& a = e.regions[0]; const auto& b = e.regions[1];
+            CHECK (a.endSample() == b.startSample && a.endSample() == S * 10 + (720 + 576) / 2);
+            CHECK (a.fadeOutBegin() == was.regions[0].fadeOutBegin() && a.fadeOutFinish() == was.regions[0].fadeOutFinish() && b.fadeInBegin() == was.regions[1].fadeInBegin() && b.fadeInFinish() == was.regions[1].fadeInFinish());
+            CHECK (b.startSample - b.srcIn == was.regions[1].startSample - was.regions[1].srcIn && a.startSample == 0 && a.srcIn == was.regions[0].srcIn);
+        }
+        {   // real silence - the piece before has faded out before the piece after begins: not a handover, left as it is
+            auto e = make (S / 10, S / 10 - 720, S / 10 + 720);                          // (B's usual crossfade-shaped fade-in round its own start, 100 ms on)
+            CHECK (! e.soundMeets (1) && e.commitJoin (1) == 0 && e.regions[1].startSample == S * 10 + S / 10);
+            auto t = make (0, -720, 720);                                               // pieces that touch: as it always was
+            CHECK (t.soundMeets (1) && t.commitJoin (1) == 0);
+            CHECK (! t.soundMeets (0) && ! t.soundMeets (2) && ! EditDef().soundMeets (1));
+        }
+        {   // B has not the audio before its start for all of it: left alone (and still said to be covered, which it is)
+            auto e = make (4426, -720, 720);
+            e.regions[1].srcIn = 4000; e.regions[1].srcOut = 4000 + S * 10;
+            CHECK (e.commitJoin (1) == 0 && e.soundMeets (1) && e.regions[1].startSample == S * 10 + 4426);
+        }
+        {   // through the project: any change commits it, and so does opening the file
+            Project q; q.setInputCount (2); q.setOutputCount (2); q.tracks.clear(); q.buses.clear();
+            const juce::Uuid tA = q.addTrack ("A", TrackFormat::Mono, 0).id;
+            auto& tw = q.addTakeWindow ("W");
+            const auto eid = q.addEdit ("E", tw.id).id;
+            auto src = make (4426, -720, 720);
+            for (auto& r : src.regions) r.files[0].trackId = tA;
+            q.findEdit (eid)->regions = src.regions; q.findEdit (eid)->sampleRate = 48000.0;
+            Project back; CHECK (back.fromVar (q.toVar()));
+            CHECK (back.findEdit (eid) != nullptr && back.findEdit (eid)->regions.size() == 2 && back.findEdit (eid)->regions[1].startSample == S * 10 && back.findEdit (eid)->joinGapSeconds (1) == 0.0);
+            q.changed();
+            CHECK (q.findEdit (eid)->regions[1].startSample == S * 10);
+        }
+        // ---- takes sent to the edit: both sides of both new joins are equal-power fades, the other ends keep their curves
+        {
+            auto filled = [&]
+            {
+                EditDef e;
+                e.insertRegion (piece (S * 30, S * 10)); e.insertRegion (piece (S * 30, S * 10)); e.insertRegion (piece (S * 30, S * 10));      // 0 - 10, 10 - 20, 20 - 30 s
+                for (auto& r : e.regions) { r.curve = FadeCurve::Linear; r.setOutCurve (FadeCurve::SCurve); }                                  // (the pieces' own: linear in, S-curve out)
+                return e;
+            };
+            auto ep = [] (const EditRegion& r, bool in, bool out) { return (! in || r.curve == FadeCurve::EqualPower) && (! out || r.outCurveValue() == FadeCurve::EqualPower); };
+            auto own = [] (const EditRegion& r, bool in, bool out) { return (! in || r.curve == FadeCurve::Linear) && (! out || r.outCurveValue() == FadeCurve::SCurve); };
+            {   // To edit, at the end: the join between the last piece and the new one
+                auto e = filled(); e.insertRegion (piece (S * 30, S * 5));
+                CHECK (e.regions.size() == 4 && ep (e.regions[2], false, true) && ep (e.regions[3], true, false) && own (e.regions[2], true, false) && own (e.regions[1], true, true) && own (e.regions[0], true, true));
+            }
+            {   // To edit, with the INSERT flag before the second piece: the new piece has a join each side
+                auto e = filled(); e.insertIndex = 1; e.insertRegion (piece (S * 30, S * 5));
+                CHECK (e.regions.size() == 4 && ep (e.regions[0], false, true) && ep (e.regions[1], true, true) && ep (e.regions[2], true, false) && own (e.regions[0], true, false) && own (e.regions[2], false, true) && own (e.regions[3], true, true));
+            }
+            {   // inserted at the playhead, in the middle of the second piece (which is cut in two)
+                auto e = filled(); const int at = e.insertRegionAt (piece (S * 30, S * 5), S * 15);
+                CHECK (at == 2 && e.regions.size() == 5 && ep (e.regions[1], false, true) && ep (e.regions[2], true, true) && ep (e.regions[3], true, false) && own (e.regions[1], true, false) && own (e.regions[3], false, true)
+                       && own (e.regions[0], true, true) && own (e.regions[4], true, true));
+            }
+            {   // To head: placed at the playhead over what was there
+                auto e = filled(); const int at = e.overwriteRegionAt (piece (S * 30, S * 5), S * 12);
+                CHECK (at == 2 && e.regions.size() == 5 && ep (e.regions[1], false, true) && ep (e.regions[2], true, true) && ep (e.regions[3], true, false) && own (e.regions[1], true, false) && own (e.regions[3], false, true)
+                       && own (e.regions[0], true, true) && own (e.regions[4], true, true));
+            }
+            {   // the very first take, and one at the very start: no join where the edit begins or ends - those fades keep what they have
+                EditDef e; e.insertRegion (piece (S * 30, S * 5));
+                CHECK (e.regions.size() == 1 && e.regions[0].curve == FadeCurve::EqualPower);
+                auto f = filled(); f.insertIndex = 0; f.insertRegion (piece (S * 30, S * 5));
+                CHECK (f.regions.size() == 4 && ep (f.regions[0], false, true) && ep (f.regions[1], true, false) && own (f.regions[1], false, true));
+            }
+        }
+    }
+
+    SECTION ("4.2.19 changes that are no undo step of their own (the trim editor before Accept): one step when it is accepted; Ctrl+Z before that takes them off");
+    {
+        const juce::int64 S = 48000;
+        Project q; q.setInputCount (2); q.setOutputCount (2); q.tracks.clear(); q.buses.clear();
+        const juce::Uuid tA = q.addTrack ("A", TrackFormat::Mono, 0).id;
+        auto piece = [&] (juce::int64 len)
+        {
+            EditRegion r; r.id = juce::Uuid(); r.takeId = juce::Uuid(); r.takeName = "t"; r.sampleRate = 48000.0; r.srcIn = S * 30; r.srcOut = S * 30 + len; r.sourceLength = S * 600;
+            RegionFile f; f.trackId = tA; f.file = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("t.wav"); r.files.push_back (f);
+            return r;
+        };
+        auto& tw = q.addTakeWindow ("W");
+        const auto eid = q.addEdit ("E", tw.id).id;
+        auto E = [&] () -> EditDef& { return *q.findEdit (eid); };
+        E().insertRegion (piece (S * 10)); E().insertRegion (piece (S * 10));
+        auto near = [] (double a, double b) { return std::abs (a - b) < 1.0e-9; };
+        auto outFade = [&] { return -E().regions[0].outStart; };
+        const double was = outFade();
+        q.undoReset();
+        // three small changes, each told to the windows but none an undo step: half a second later (the ticker), and forced, there is still no step
+        for (double len : { 0.1, 0.2, 0.3 }) { E().regions[0].outStart = -len; q.changedNoStep(); q.undoTick (false, true); }
+        E().regions[0].outStart = -0.35; q.changedLive (false); q.undoTick (false, true);
+        CHECK (q.undoDepth() == 0 && near (outFade(), 0.35) && q.dirty);
+        // Accept: one step, with everything done since
+        q.changed(); q.undoTick (false, true);
+        CHECK (q.undoDepth() == 1);
+        CHECK (q.undo() && near (outFade(), was) && q.undoDepth() == 0 && q.redoDepth() == 1);
+        CHECK (q.redo() && near (outFade(), 0.35) && q.undoDepth() == 1 && q.redoDepth() == 0);
+        // Ctrl+Z while there are changes no step has yet: THEY are taken off (back to what was accepted) - not the step before them
+        E().regions[0].outStart = -0.5; q.changedNoStep();
+        E().regions[1].inEnd = 0.4;     q.changedNoStep();
+        CHECK (q.undoDepth() == 1 && q.undo() && near (outFade(), 0.35) && E().regions[1].inEnd < 0.4 && q.undoDepth() == 1 && q.redoDepth() == 1);
+        CHECK (q.redo() && near (outFade(), 0.5) && near (E().regions[1].inEnd, 0.4) && q.undoDepth() == 2);
+        CHECK (q.undo() && q.undo() && near (outFade(), was) && q.undoDepth() == 0 && ! q.undo());        // ... then the accepted step, then nothing left
+        // changes without a step, then something else that IS a step: they are part of that step
+        CHECK (q.redo() && q.redo() && near (outFade(), 0.5));
+        E().regions[0].outStart = -0.6; q.changedNoStep();
+        E().regions[1].inEnd = 0.7; q.changed(); q.undoTick (false, true);
+        CHECK (q.undoDepth() == 3 && q.undo() && near (outFade(), 0.5) && near (E().regions[1].inEnd, 0.4));
+        // nothing changed since the last step: Ctrl+Z makes no step of nothing, redo after a new change has nothing to redo
+        const int depth = q.undoDepth();
+        q.undoTick (false, true); CHECK (q.undoDepth() == depth && q.redoDepth() == 1);
+        E().regions[0].outStart = -0.8; q.changedNoStep();
+        CHECK (! q.redo() && near (outFade(), 0.8) && q.undoDepth() == depth + 1 && q.redoDepth() == 0);    // (the change is a step now: what could be redone is gone, as after any change)
+        // a window closed without Accept (markDirtyForUndo): what was changed in it is one step at the next tick
+        E().regions[0].outStart = -0.9; q.changedNoStep(); q.markDirtyForUndo(); q.undoTick (false, true);
+        CHECK (q.undoDepth() == depth + 2 && q.undo() && near (outFade(), 0.8));
+    }
+
+    SECTION ("4.2.19 an overdub trimmed by its start or its end: its audio stays where it is, nothing else moves");
+    {
+        const juce::int64 S = 48000;
+        auto near = [] (double a, double b) { return std::abs (a - b) < 1.0e-9; };
+        auto piece = [&] (juce::int64 in, juce::int64 out)
+        {
+            EditRegion r; r.id = juce::Uuid(); r.takeId = juce::Uuid(); r.takeName = "t"; r.sampleRate = 48000.0; r.srcIn = in; r.srcOut = out; r.sourceLength = S * 60;
+            RegionFile f; f.trackId = juce::Uuid(); f.file = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("t.wav"); r.files.push_back (f);
+            return r;
+        };
+        EditDef e;
+        e.insertRegion (piece (0, S * 20));                                   // the edit itself: 20 s
+        e.addOverdub (piece (S * 10, S * 14), S * 5);                          // an overdub: 4 s of its take, from 10 s in, laid at 5 s
+        const auto id = e.overdubs[0].id;
+        auto& o = e.overdubs[0];
+        const auto base = o;
+        const auto lies = [&] { return o.startSample - o.srcIn; };              // (where sample 0 of its take would lie: the same as long as its audio has not moved)
+        // its start: 1 s later (less of its beginning), then 3 s earlier (what the take has before it)
+        CHECK (e.trimOverdub (id, true, S) == S && o.srcIn == S * 11 && o.startSample == S * 6 && o.srcOut == S * 14 && o.endSample() == S * 9 && lies() == -S * 5);
+        CHECK (e.trimOverdub (id, true, -S * 3) == -S * 3 && o.srcIn == S * 8 && o.startSample == S * 3 && o.endSample() == S * 9 && lies() == -S * 5);
+        // its end: 2 s further out, then 5 s in
+        CHECK (e.trimOverdub (id, false, S * 2) == S * 2 && o.srcOut == S * 16 && o.srcIn == S * 8 && o.startSample == S * 3 && o.endSample() == S * 11);
+        CHECK (e.trimOverdub (id, false, -S * 5) == -S * 5 && o.srcOut == S * 11 && o.length() == S * 3 && lies() == -S * 5);
+        // nothing else in the edit moved
+        CHECK (e.regions.size() == 1 && e.regions[0].startSample == 0 && e.regions[0].srcIn == 0 && e.regions[0].srcOut == S * 20 && e.overdubs.size() == 1);
+        // never shorter than 10 ms, from either end
+        CHECK (e.trimOverdub (id, true, S * 100) == S * 3 - 480 && o.length() == 480 && o.endSample() == S * 6 && lies() == -S * 5);
+        CHECK (e.trimOverdub (id, false, -S) == 0 && e.trimOverdub (id, true, 1) == 0 && o.length() == 480);
+        // not before the start of its take, nor before 0:00 on the timeline
+        o = base; o.srcIn = S * 2; o.srcOut = S * 6; o.startSample = S * 5;
+        CHECK (e.trimOverdub (id, true, -S * 10) == -S * 2 && o.srcIn == 0 && o.startSample == S * 3);
+        o = base; o.startSample = S;
+        CHECK (e.trimOverdub (id, true, -S * 10) == -S && o.srcIn == S * 9 && o.startSample == 0);
+        // not before what its files hold: a short file (a repaired piece) that begins 9.5 s into the take; a floor that is given (it waits for corrected audio)
+        o = base; o.files[0].fileStart = S * 9 + S / 2;
+        CHECK (e.trimOverdub (id, true, -S * 3) == -S / 2 && o.srcIn == S * 9 + S / 2);
+        o = base;
+        CHECK (e.trimOverdub (id, true, -S * 3, S * 9) == -S && o.srcIn == S * 9 && e.trimOverdub (id, true, -1, S * 9) == 0);
+        // not past the take's length; not past a ceiling that is given (a short file's end); a ceiling it is already past shortens nothing
+        o = base;
+        CHECK (e.trimOverdub (id, false, S * 100) == S * 46 && o.srcOut == S * 60);
+        o = base;
+        CHECK (e.trimOverdub (id, false, S * 100, 0, S * 15) == S && o.srcOut == S * 15);
+        CHECK (e.trimOverdub (id, false, S, 0, S * 12) == 0 && o.srcOut == S * 15 && e.trimOverdub (id, false, -S, 0, S * 12) == -S && o.srcOut == S * 14);
+        o = base; o.sourceLength = 0;                                          // (a take whose length is not known, and no ceiling: as far as it is drawn)
+        CHECK (e.trimOverdub (id, false, S * 100) == S * 100 && o.srcOut == S * 114);
+        // its fades keep their lengths (5 ms each, as an overdub is given), but are never longer than the piece
+        o = base;
+        e.trimOverdub (id, true, S); e.trimOverdub (id, false, -S);
+        CHECK (near (o.inStart, 0.0) && near (o.inEnd, 0.005) && near (o.outStart, -0.005) && near (o.outEnd, 0.0));
+        o = base; o.inEnd = 2.5; o.outStart = -3.0;                             // (long fades, dragged from its header's corners)
+        CHECK (e.trimOverdub (id, false, -S * 2) == -S * 2 && near (o.inEnd, 2.0) && near (o.outStart, -2.0) && near (o.inStart, 0.0) && near (o.outEnd, 0.0));
+        CHECK (e.trimOverdub (id, true, S) == S && near (o.inEnd, 1.0) && near (o.outStart, -1.0));
+        // its volume changes stay on their audio: one 2 s into it (to -6 dB)
+        o = base; o.setGainChange (S * 2, 0.0, { -6.0f });
+        CHECK (near (o.levelDbAt (0, S) , 0.0) && std::abs (o.levelDbAt (0, S * 3) + 6.0f) < 1.0e-4f);
+        CHECK (e.trimOverdub (id, true, S) == S && near (o.levelDbAt (0, S / 2), 0.0) && std::abs (o.levelDbAt (0, S + 10) + 6.0f) < 1.0e-4f && near (o.levelDbAt (0, S - 10), 0.0));      // the change is 1 s in now
+        CHECK (e.trimOverdub (id, true, S * 2) == S * 2 && std::abs (o.levelDbAt (0, 0) + 6.0f) < 1.0e-4f);                 // (the start is past it: the piece begins at the level it had there)
+        o = base; o.setGainChange (S * 2, 0.0, { -6.0f });
+        CHECK (e.trimOverdub (id, true, -S) == -S && near (o.levelDbAt (0, S * 2 + S / 2), 0.0) && std::abs (o.levelDbAt (0, S * 3 + 10) + 6.0f) < 1.0e-4f);      // 3 s in now
+        CHECK (e.trimOverdub (id, false, -S * 4) == -S * 4 && o.gains.size() == 1);                                           // (the end: its changes are counted from the start - untouched)
+        // only an overdub: not a piece of the edit, not an id that is not there; and no move at all asked for
+        o = base;
+        CHECK (e.trimOverdub (juce::Uuid(), true, S) == 0 && e.trimOverdub (e.regions[0].id, true, S) == 0 && e.regions[0].srcIn == 0 && e.trimOverdub (id, true, 0) == 0);
+        CHECK (o.srcIn == base.srcIn && o.srcOut == base.srcOut && o.startSample == base.startSample);
+    }
+
     SECTION ("4.2.18 the cores kept for the audio only while they are needed; the ReTouch picture on every core, and after a fix only the columns that changed - the same to the last bit");
     {
         // ---- when the engine needs its cores
@@ -4350,6 +4574,11 @@ int main()
             CHECK (! coresNeededNow (armed, false, true, false));                                                        // (Rec mode alone, nothing armed: nothing can be recorded)
             CHECK (! coresNeededNow (recm, false, false, false) && ! coresNeededNow (recm, true, false, false) && coresNeededNow (recm, false, true, false));
             CHECK (coresNeededNow (armed, false, false, true) && coresNeededNow (recm, false, false, true));             // a take records: never given away under it, whatever was disarmed or switched off
+            // 4.2.20: Pre holds them too, with either choice - and why they are needed is known, for the line that tells a fix tool
+            CHECK (coresNeededNow (armed, false, false, false, true) && coresNeededNow (recm, false, false, false, true) && ! coresNeededNow (armed, false, false, false, false));
+            CHECK (coresNeededWhy (armed, false, false, false, true) == CoresWhy::pre && coresNeededWhy (armed, true, false, false, true) == CoresWhy::armed
+                   && coresNeededWhy (recm, true, true, false, true) == CoresWhy::recMode && coresNeededWhy (recm, true, false, false, false) == CoresWhy::none
+                   && coresNeededWhy (armed, true, true, true, true) == CoresWhy::recording && coresNeededWhy (always, false, false, false, false) == CoresWhy::always);
             CHECK (coresInForce (always, false) && coresInForce (always, true) && ! coresInForce (armed, false) && coresInForce (armed, true) && ! coresInForce (recm, false) && coresInForce (recm, true));
             CoreReservationSettings a, b; CHECK (a.when == always && a == b);                                             // (settings made in code keep them all the time, as before)
             b.when = armed; CHECK (! (a == b));
@@ -4480,6 +4709,76 @@ int main()
         // too short for a picture, as before; one track
         { std::vector<std::vector<float>> tiny (2, std::vector<float> (1000, 0.1f)); CHECK (SpectralRepair::spectrogram (tiny, sr).frames == 0); }
         { std::vector<std::vector<float>> one (1, tracks[0]); CHECK (same (oldSpectrogram (one, sr, 1600, 0), SpectralRepair::spectrogram (one, sr, 1600, 0, nullptr, 0, -1, 4))); }
+        // ---- 4.2.21: the channels in the picture - a picture of some of the tracks is exactly the picture of those tracks alone
+        for (int mode = 0; mode < 3; ++mode)
+        {
+            const std::vector<char> use { 0, 1, 0, 1, 1 };
+            std::vector<std::vector<float>> alone { tracks[1], tracks[3], tracks[4] };
+            const auto ref = oldSpectrogram (alone, sr, 400, mode), all = oldSpectrogram (tracks, sr, 400, mode);
+            CHECK (! same (ref, all));                                                                                    // (the tracks left out do show in the whole picture)
+            for (int threads : { 1, 3 }) CHECK (same (ref, SpectralRepair::spectrogram (tracks, sr, 400, mode, nullptr, 0, -1, threads, &use)));
+            // every one ticked, no list, or a list that is not one entry per track: every track
+            const std::vector<char> every (5, (char) 1), wrong { 1, 0 };
+            CHECK (same (all, SpectralRepair::spectrogram (tracks, sr, 400, mode, nullptr, 0, -1, 2, &every)) && same (all, SpectralRepair::spectrogram (tracks, sr, 400, mode, nullptr, 0, -1, 2, &wrong)));
+            // only one: that track's own picture
+            { const std::vector<char> one { 0, 0, 1, 0, 0 }; std::vector<std::vector<float>> t2 { tracks[2] };
+              CHECK (same (oldSpectrogram (t2, sr, 400, mode), SpectralRepair::spectrogram (tracks, sr, 400, mode, nullptr, 0, -1, 2, &one))); }
+            // a fix goes to EVERY track: after it, the picture made from the one before (of the same channels) is the picture of the fixed channels alone
+            auto fixed = tracks;
+            const juce::int64 from = (juce::int64) (2.0 * sr), to = (juce::int64) (2.4 * sr);
+            for (auto& t : fixed) for (juce::int64 i = from; i < to; ++i) t[(size_t) i] *= 0.1f;
+            std::vector<std::vector<float>> fixedAlone { fixed[1], fixed[3], fixed[4] };
+            const auto whole = oldSpectrogram (fixedAlone, sr, 400, mode);
+            CHECK (! same (whole, ref));
+            CHECK (same (whole, SpectralRepair::spectrogram (fixed, sr, 400, mode, &ref, from, to, 2, &use)));
+            // ... and a change on tracks that are not in the picture leaves it as it was
+            auto others = tracks;
+            for (size_t t : { (size_t) 0, (size_t) 2 }) for (juce::int64 i = from; i < to; ++i) others[t][(size_t) i] = 0.5f;
+            CHECK (same (ref, SpectralRepair::spectrogram (others, sr, 400, mode, &ref, from, to, 2, &use)) && same (ref, SpectralRepair::spectrogram (others, sr, 400, mode, nullptr, 0, -1, 2, &use)));
+        }
+    }
+
+    SECTION ("4.2.21 the channels in the picture: which are in, the words for it, and how the choice is remembered with the project");
+    {
+        const juce::Uuid a, b, c, d, e;
+        const std::vector<juce::Uuid> ids { a, b, c, d };
+        using V = std::vector<char>;
+        CHECK (pictureChannels (4, ids, {}) == V ({ 1, 1, 1, 1 }) && pictureChannels (4, ids, { b, d }) == V ({ 1, 0, 1, 0 }));
+        CHECK (pictureChannels (4, ids, { e }) == V ({ 1, 1, 1, 1 }));                                 // (a track that is not here)
+        CHECK (pictureChannels (4, ids, { a, b, c, d }) == V ({ 1, 1, 1, 1 }));                        // never none of them
+        CHECK (pictureChannels (5, ids, { a }) == V ({ 0, 1, 1, 1, 1 }) && pictureChannels (2, ids, { a, d }) == V ({ 0, 1 }));     // (more or fewer rows than ids)
+        CHECK (pictureChannels (3, {}, { a }) == V ({ 1, 1, 1 }) && pictureChannels (0, ids, { a }).empty());
+        CHECK (pictureChannelCount ({ 1, 0, 1, 0 }) == 2 && pictureChannelCount ({}) == 0);
+        const juce::StringArray names { "Flute", "Violin 1", "", "Cello", "Bass", "Harp" };
+        CHECK (pictureChannelsText ({ 1, 1, 1 }, names) == "all 3 channels" && pictureChannelsText ({ 1 }, names) == "all 1 channel");
+        CHECK (pictureChannelsText ({ 0, 1, 0, 1 }, names) == "2 of the 4 channels (Violin 1, Cello)");
+        CHECK (pictureChannelsText ({ 1, 0, 1 }, names) == "2 of the 3 channels (Flute, Track 3)");    // (a track with no name)
+        CHECK (pictureChannelsText ({ 1, 1, 1, 1, 1, 1, 0 }, names) == "6 of the 7 channels (Flute, Violin 1, Track 3, Cello and 2 more)");
+        // remembered: the keys of what is left out, in one line; a window changes only what is remembered of its own channels
+        CHECK (picchan::keys (juce::String()).isEmpty() && picchan::keys ("  x   y x ").size() == 2 && picchan::ids ("nonsense").empty());
+        const auto line = picchan::merged ({}, picchan::keys (ids), picchan::keys (std::vector<juce::Uuid> { b, d }));
+        CHECK (picchan::ids (line) == std::vector<juce::Uuid> ({ b, d }));
+        CHECK (pictureChannels (4, ids, picchan::ids (line)) == V ({ 1, 0, 1, 0 }));
+        // a window on a and b only, with nothing left out: b is in again - d, which it was not opened on, stays out
+        const auto line2 = picchan::merged (line, picchan::keys (std::vector<juce::Uuid> { a, b }), {});
+        CHECK (picchan::ids (line2) == std::vector<juce::Uuid> ({ d }));
+        // ... the same window leaving a out; then one on c, d, e leaving out e (d is in again); a key that is not the window's own is not taken
+        const auto line3 = picchan::merged (line2, picchan::keys (std::vector<juce::Uuid> { a, b }), picchan::keys (std::vector<juce::Uuid> { a, e }));
+        CHECK (picchan::ids (line3) == std::vector<juce::Uuid> ({ d, a }));
+        const auto line4 = picchan::merged (line3, picchan::keys (std::vector<juce::Uuid> { c, d, e }), picchan::keys (std::vector<juce::Uuid> { e }));
+        CHECK (picchan::ids (line4) == std::vector<juce::Uuid> ({ a, e }));
+        CHECK (picchan::merged (line4, picchan::keys (std::vector<juce::Uuid> { a, e }), {}).isEmpty());             // every one in again: nothing to remember
+        // the ReHarmoniSer's keys - a track's id, a colon, the channel - go through the same line
+        const juce::StringArray chans { a.toString() + ":0", a.toString() + ":1", b.toString() + ":0" };
+        const auto hid = picchan::merged ({}, chans, { a.toString() + ":1" });
+        CHECK (picchan::keys (hid).size() == 1 && picchan::keys (hid).contains (a.toString() + ":1") && picchan::merged (hid, chans, {}).isEmpty());
+        // ... and through the project file
+        {
+            Project q; q.setInputCount (2); q.setOutputCount (2);
+            q.windowBounds["picturechannels:off"] = line;
+            Project back; CHECK (back.fromVar (q.toVar()));
+            CHECK (back.windowBounds.count ("picturechannels:off") == 1 && picchan::ids (back.windowBounds["picturechannels:off"]) == std::vector<juce::Uuid> ({ b, d }));
+        }
     }
 
     SECTION ("4.2.17 long fades: the fade at the end / the start of the edit across the joins; a volume change's glides outside the marked part");
@@ -7661,8 +7960,23 @@ int main()
             e.regions[1].fixIn = true; e.regions[0].fixOut = true;
             CHECK (e.commitAllJoins() == 0);
             e.regions[1].fixIn = false; e.regions[0].fixOut = false;
+            // 4.2.20: silence is when the SOUND does not meet. Here the pieces' own edges are 100 samples apart, but both fades lie 0.2 s later and
+            // still cross: the audio is handed over in a crossfade, so it is a join and is committed (this used to be left as "silence between them" -
+            // and the edit window drew a space where music played). The sound is the same.
             e.regions[1].startSample += 100;
-            CHECK (e.commitAllJoins() == 0);
+            {
+                const EditDef was = e;
+                CHECK (e.soundMeets (1) && e.commitAllJoins() == 1 && e.regions[0].endSample() == e.regions[1].startSample && e.joinGapSeconds (1) == 0.0);
+                CHECK (same (was, e, 0, 48000 * 40) && e.commitAllJoins() == 0);
+            }
+            // real silence between them - the piece before has faded out before the piece after begins: left alone
+            EditDef s; s.sampleRate = 48000.0;
+            s.regions.push_back (mk (0, 48000 * 10, 0)); s.regions.push_back (mk (48000 * 20, 48000 * 10, 48000 * 10));
+            s.setDefaultJoinFades (1);
+            s.regions[1].startSample += 48000;
+            CHECK (! s.soundMeets (1) && s.commitAllJoins() == 0 && s.regions[1].startSample == 48000 * 11);
+            s.settleGapFades();
+            CHECK (! s.soundMeets (1) && s.commitAllJoins() == 0 && s.regions[1].startSample == 48000 * 11);
         }
         // 4.2.2: nor two pieces that overlap by more than their crossfade (a layer: an AAF with a 66 s take on spare tracks, the next take 11.6 s into it
         // on the main ones). Their edges were moved to the middle of the overlap - each drawn some 27 s away from where it plays
@@ -11577,7 +11891,25 @@ int main()
             }
             auto e2 = e;
             e2.fixIn = 12.0; e2.fixOut = 20.0; e2.insertIndex = 2;                                      // (the insert point in front of C)
+            // 4.2.20: what lies over the music - markers, bar marks, comment flags, volume areas - one of each before the part, in it, and after it
+            for (double t : { 5.0000123, 16.0, 35.0 })
+            {
+                Marker m; m.id = juce::Uuid(); m.seconds = t; e2.markers.push_back (m);
+                BarMark b; b.id = juce::Uuid(); b.seconds = t; b.bar = (int) t; e2.barMarks.push_back (b);
+                FeedbackNote f; f.key = juce::String (t); f.seconds = t; e2.feedback.push_back (f);
+            }
+            { VolumeArea a; a.id = juce::Uuid(); a.setDb (tMain, -3.0f); a.from = sec (14); a.to = sec (18); e2.areas.push_back (a); a.id = juce::Uuid(); a.from = sec (30); a.to = sec (36); e2.areas.push_back (a);
+              a.id = juce::Uuid(); a.from = sec (2); a.to = sec (16); e2.areas.push_back (a); }
             applyPlan (e2, p);
+            {   // the part 12 - 20 s is 1.1 times as long: before it nothing moves (not by a hair), in it everything is as far through it as it was, after it 0.8 s later
+                auto at = [] (double a, double b) { return std::abs (a - b) < 1.0e-6; };
+                CHECK (e2.markers.size() == 3 && e2.markers[0].seconds == 5.0000123 && at (e2.markers[1].seconds, 16.4) && at (e2.markers[2].seconds, 35.8));
+                CHECK (e2.barMarks.size() == 3 && e2.barMarks[0].seconds == 5.0000123 && at (e2.barMarks[1].seconds, 16.4) && at (e2.barMarks[2].seconds, 35.8) && e2.barMarks[1].bar == 16);
+                CHECK (e2.feedback.size() == 3 && e2.feedback[0].seconds == 5.0000123 && at (e2.feedback[1].seconds, 16.4) && at (e2.feedback[2].seconds, 35.8));
+                CHECK (e2.areas.size() == 3 && e2.areas[0].from == sec (14.2) && e2.areas[0].to == sec (18.6));                 // an area inside the part: longer with its music
+                CHECK (e2.areas[1].from == sec (30.8) && e2.areas[1].to == sec (36.8));                                         // one after it: later, the same length
+                CHECK (e2.areas[2].from == sec (2) && e2.areas[2].to == sec (16.4));                                            // one that begins before it and ends in it
+            }
             CHECK (e2.regions.size() == 4 && e2.fixIn == 12.0 && e2.fixOut == 20.0);              // marks 1 - 2 stay what was marked (so Undo gives exactly that back)
             CHECK (e2.insertIndex == 3 && e2.regions[3].id == e.regions[2].id);                  // still in front of C (a piece more before it now)
             if (! e2.lanes.empty() && e2.lanes[0].pts.size() == 3)

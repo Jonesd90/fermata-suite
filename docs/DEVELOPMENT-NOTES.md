@@ -2620,6 +2620,113 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.2.21 - the channels in the picture (16 December 2026)
+
+- Three windows, three ways the picture is made, one idea: a track that is not in the picture costs nothing.
+  - **ReTouch** (`RepairDialog`, `src/ui/SpectralWindow.h`). Every track's sound is in memory (`origTracks`, one mono vector a track) -
+    a fix is made on all of them there. The overview picture: `SpectralRepair::spectrogram (..., use)` skips the tracks marked 0; the
+    result is bit for bit the picture of the other tracks alone (tested). The sharp picture: `PictureOptions::trackGain` 0 / 1 -
+    `picture::render` has skipped a level of 0 since 3.37.0.
+  - **Noise mode** (`NoiseModeDialog`, `src/ui/FixToolsEdits.cpp`). Nothing is in memory: `SpectralPyramid::addTrack` reads each track
+    from its files. The tracks left out are not read; `replace` goes with the first track that IS read. A new choice builds a new
+    pyramid BESIDE the one shown (`pyramidAside`: `sliceForView` goes on serving the old one) and swaps it in when done; the page
+    pictures made ahead are dropped (`++audioGen`).
+  - **The ReHarmoniSer** (`rehar::Spectrogram`). It keeps a picture per channel and adds them up at the See mixer's levels, so the
+    choice was always there - what cost the time was analysing all of them first. `build (..., only)` leaves the others out;
+    `analyse()` (const: it reads only what `build` set up, so it runs on a job thread beside the picture in use and the sharp picture's
+    thread) makes one later and `put()` brings it in on the message thread, with no job running. `ReHarmoniserEditor::recombine`
+    does that for the channels the mixer shows that `has()` says are missing, then adds the picture up. The sharp picture's key uses
+    `pictureGainsLin` - 0 for a channel not analysed yet, never an empty list while one is missing - so its thread never touches a
+    channel that `put` is about to fill. The per-channel work was moved out of `build` into `analyseChannel` unchanged: the new
+    `build` gives bit-identical pictures to 4.2.20's at 44.1, 48 and 96 kHz and all three Detail settings (compared with the old file
+    compiled under another namespace - not kept as a test; `tests/reharmoniser_picture_test.cpp` checks a channel is the same
+    whenever it is made).
+- What stays on every track in ReTouch and Noise mode, on purpose: the fix itself, lost-sample finding, the hum finder, the room
+  tone, consonant sides, what is heard. The answer was "It should go to every track that was selected".
+- `RepairDialog`: every picture that is kept (the current one, each Undo step's, each Redo step's) carries the number of the choice it
+  was made with (`gen` against `picGen`). `remakePicture (tracks, then)` makes the picture of one of those sounds with the choice of
+  now and puts it wherever that sound's picture is kept. Undo, Redo and Show before call it first when the number differs, then
+  themselves again. A fix copies from the picture before only when that one is of the same choice. `rescan` (Bass detail) takes a
+  new number too - before, Undo after a change of Bass detail showed a picture with the old one.
+- A choice made while a job runs waits (`pendingPic`) and is taken up from `jobEnded`, after the job's own ending (`callAsync`).
+- Where the button is: under the picture, in the strip that holds the colour roll (`kPictureChannelsX` from the picture's left; the right
+  of that strip is the read-out of what is under the mouse). It was first put beside Bass detail - but at the size the ReTouch window
+  opens at (1100 wide) the selection's read-out on that row had 338 pixels already, and would have been cut to 196.
+- Kept with the project in `Project::windowBounds` - not a change, not an undo step, like a window's place:
+  `"picturechannels:off"` (track ids, ReTouch and Noise mode), `"seemixer:hidden"` and `"seemixer:alone"` (track id, a colon, the
+  channel's number). `picchan::merged` replaces only what is kept of the window's own channels. An older program keeps the keys as
+  they are (it reads and writes the whole map).
+- `JobDialogBase::checkStep` is virtual now so tools/fit-check can reach Noise mode's window, whose class is in a .cpp.
+- tools/fit-check: scenes `retouch-channels`, `noisemode-channels`, `reharmoniser-see` (each window checks itself and writes
+  "check: ..." lines to the log), `channels-panel` (the list drawn with 5 and 48 made-up tracks: `channels-panel-5.png`, `-48.png`).
+  The editwindow-overdub scene takes the longest piece now (a scene before it could leave the first too short).
+- Not done: the Mastering window's spectrogram (it shows the mastered stereo render, not tracks). fermata:Live's Fixer keeps no
+  choice. The audio of every track is still read into memory when ReTouch or the ReHarmoniSer opens.
+
+## 4.2.20 - a join drawn as a gap; meters; Pre, equal power, the ReTimEr's markers (15 December 2026)
+
+- The gap. `commitJoin` refused when `b.startSample > a.endSample()` ("silence between them: not a handover"). In the user's edit B
+  began 92.2 ms after A ended and B's fade-in was -107.2 .. -77.2 ms from its own start - exactly on A's fade-out: the trim editor lets
+  a fade-in be drawn back across a space, and the player plays a piece from `fadeInBegin`, so it sounded and (in the trim editor)
+  looked joined; the edit window draws `[startSample, endSample)` and drew 92 ms of nothing. The test is now `soundMeets (k)`:
+  `b.fadeInBegin() < a.fadeOutFinish()`. `editPointSample` was already "the middle of the crossfade", so the rest of commitJoin did
+  the right thing unchanged. `Project::fromVar` has called `commitAllJoins` since long ago, so such a join is put right on opening.
+- `settleGapFades` is NOT changed: it still goes by the pieces' own edges, because it is called straight after pieces have been moved
+  apart on purpose (a slide with Slip off), where the two default crossfade halves still overlap for the first 30 ms of distance and
+  must become a hard stop and start. Order at mouse-up in the edit window is settleGapFades, then changed() -> commitAllJoins, so a
+  slide still ends as before. What changed is only a state that settleGapFades never made: fades drawn across a space by hand.
+- `equalPowerJoin (k)` replaces the three lines 4.2.16 put into `replaceRangeRippled` (which also touched the new piece's other fade
+  when it was the first or last piece of the edit: no longer) and is now called by the three ways a take goes in.
+- `applyPlan`: `moved (seconds)` - untouched at or before `p.t0` (not rounded to a sample: a marker before the part keeps its exact
+  time), `+ delta` after `p.t1`, `p.map.map` between. `applyFit` saves and restores the same things round its `applyPlan`, so a
+  fitted version still moves nothing.
+- Pre: `coresNeededWhy` returns the reason (`CoresWhy`), `CoreReservation::setNeeded (needed, why)` keeps it, `workers::coresLine`
+  reads it - the line used to go by the setting ("while a track is armed") and would have named the wrong thing while Pre held them.
+- Meters: `trackhead::paintMeterBar` only (the take window and the edit window both draw through it since 4.2.13). The clip light is
+  lit from the hold value, so it goes out with it after a second and a half - there is no latch to clear on a track row. The mixer's
+  own meters (`LevelMeter`) are not touched. tools/fit-check writes `meter-bars.png` (scene `meter-bars`) - nothing plays off-screen,
+  so the meters in the windows are empty there.
+
+## 4.2.19 - overdubs float (15 December 2026)
+
+- What was already there: an overdub moved freely once armed with Ctrl + click (`dragOverdub`, "nothing else in the edit moves"), and
+  it rides with the music under it when pieces slide or shuffle (3.47.0, `editversions::Riders`). What was asked for was the plain
+  click, the header, and the trimming. So the build is small: `overdubGrab` in the timeline (1 = move, 2 / 3 = trim start / end), set
+  in mouseDown where a plain click used to start a mark drag; `overdubAt` already answered for the header lane as well as the band.
+- The 3-pixel threshold (`overdubMoved`) is new and matters: with a plain click now a grab, a click that only wants to SELECT the
+  overdub must not shift it by a sample - and must not stop the playback, which the Ctrl + click path does at mouseDown.
+- Trimming is `EditDef::trimOverdub` (core, tested): the left end moves `srcIn` and `startSample` together and calls `rebaseGains`,
+  as anchorStart does for the first piece; the right end moves `srcOut`. During a drag the overdub is put back to how it was at
+  mouseDown (`overdubOld`) and trimmed by the WHOLE distance each time, so `rebaseGains` (which writes a level at the new start) never
+  piles up step upon step.
+- How far an end goes: the floor is the latest `fileStart` of its files (core); the ceiling is looked up when the end is taken hold of
+  (`overdubCeiling`: each file's `fileStart` + length, read from the file; `sourceLength`; and while the piece waits for corrected
+  audio, the range of the files that will come back - `WaitingPiece::filesFrom / filesLength`).
+- The header's first and last 12 px stay the fade corners (`fadeHandleAt` is asked first in mouseDown), so trimming is by the clip in
+  the rows only. A clip narrower than 21 px has trim zones of a third of its width each, the middle third moves it.
+- NOT done: no numbers while trimming (how long it is now); an overdub cannot be trimmed from its header.
+- The mixer's view: `MixerComponent::keepView / applyView`, kept in `Project::windowBounds` under "mixerview:<mixer id>" as
+  "x y leftX rightX" - the map a window's place is kept in, so nothing new in the file's format, an older fermata carries the entry
+  along unread, and (like a window's place) it does not mark the project changed. A window finds its size in several steps as it
+  opens (setSize in the constructor, the remembered bounds, fitWindowToStrips), and a view can only be scrolled as far as the size of
+  the moment allows: so for 12 ticks of the 30 Hz timer after it is on screen (`viewSettle`) the view is put where it was left after
+  every layout, and only then does `keepView` start to record. Recording from the first tick would have written 0 over the value
+  before it was ever used.
+- The Trim window and undo. A step is made by `Project::undoTick` half a second after anything sets `undoPending` (changed,
+  changedLive ...), by comparing hashes with the last snapshot. Every button and every mouse-up in the trim editor called `changed()`,
+  so each was a step. Not `AppContext::undoHold` (the dialogs' way): the Trim window is not modal, and a hold stops EVERY step in the
+  program while it is up. Instead its changes call `Project::changedNoStep()` / `changedLive (false)` - the same as changed() without
+  `undoPending` - and Accept and the [ / ] buttons call `changed()` and then `AppContext::undoStepNow`, which makes the step AT ONCE:
+  left to the ticker, a drag begun on the next join within half a second of "]" would have been caught half-way in the step.
+  Accept anchors the edit first (`anchorEdits (true)`) so that is in the same step, as it was when the ticker did both; "]" does not
+  (the ticker never anchored an edit whose trim window is open).
+- `unsteppedChanges`: set by changedNoStep, cleared when a step is looked for. `Project::undo` / `redo` set `undoPending` from it
+  before their own forced tick, so Ctrl+Z first makes a step of what has no step - else it would pop the step BEFORE those changes
+  and they would be gone with no redo. It is a flag and not "always look" because looking unasked finds differences that are not
+  the user's: straight after an undo the mastering list's hash differs from its snapshot (found by the new test - a forced look
+  there made a step and emptied the redo stack). That drift was there before and is still folded into the next real step.
+- The Trim window's destructor calls `markDirtyForUndo()`: closed without Accept, the changes stay (as always) and become one step.
+
 ## 4.2.18 - the fix tools on many tracks; the cores kept only while a track is armed (15 December 2026)
 
 - MEASURE FIRST. The user said the fix itself was the long wait on 48 tracks and asked for more cores. A ten-minute bench

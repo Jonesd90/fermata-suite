@@ -196,6 +196,16 @@ private:
     void checkAtmos();
     juce::String atmosNote;
     MixerLookAndFeel mixLook;             // declared before the viewport: it must outlive it
+    // 4.2.19 (asked for on 15 December 2026: "for the mixer to remember where it was on the ... scroll bar and load up each time where the user
+    // left the view, at the moment it just goes back to the far left each time"): where the strips were scrolled to - the middle, and each pinned
+    // area - is kept with the project the way a window's place is (Project::windowBounds, under viewKey: nothing is "changed" by scrolling), and
+    // put back when the mixer is opened. A window finds its size in several steps as it opens, so for the first moments ('viewSettle' ticks of
+    // the timer, once it is on screen) the view is put where it was left after every step; from then on where it is scrolled to is remembered.
+    juce::Point<int> wantView; int wantLeftX = 0, wantRightX = 0, viewSettle = 0;
+    juce::String viewText;
+    juce::String viewKey() const { return "mixerview:" + mixerId.toString(); }
+    void applyView();
+    void keepView();
     bool shownDark = false;
     int shownGen = 0;
     int shownWidthGen = 0;                                  // the strip width (see stripWidthGen) when the strips were last laid out                                       // theme::generation() when the colours were last taken

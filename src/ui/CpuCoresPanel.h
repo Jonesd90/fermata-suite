@@ -51,14 +51,15 @@ public:
         // 4.2.18: when the cores are kept (CoreReservationSettings::when)
         whenLabel.setText ("Keep them", juce::dontSendNotification);
         whenLabel.setFont (juce::FontOptions (13.5f)); whenLabel.setColour (juce::Label::textColourId, theme::text);
-        whenBox.addItem ("only while a track is armed (or a take records)", 1 + CoreReservationSettings::kArmed);
-        whenBox.addItem ("only while Rec mode is on (or a take records)", 1 + CoreReservationSettings::kRecMode);
+        whenBox.addItem ("only while a track is armed (or Pre is on, or a take records)", 1 + CoreReservationSettings::kArmed);
+        whenBox.addItem ("only while Rec mode is on (or Pre is on, or a take records)", 1 + CoreReservationSettings::kRecMode);
         whenBox.addItem ("all the time", 1 + CoreReservationSettings::kAlways);
         whenBox.setSelectedId (1 + cur.when, juce::dontSendNotification);
         whenBox.setTooltip ("While the cores are kept, nothing else in Fermata may use them - so ReTouch, the ReHarmoniSer, bounces and exports have only the other cores. "
                             "Kept only while a track is armed (or only in Rec mode), the cores are the audio engine's whenever something can be recorded, and the rest of the time "
                             "the whole PC works on a fix. The switch is made as you arm the first track (or switch Rec on) - before a take, never during one - and a take that is "
-                            "recording keeps its cores whatever is disarmed. Tracks stay armed when a project is saved: Arm None when you edit.");
+                            "recording keeps its cores whatever is disarmed. Pre (the seconds kept ahead of a take) holds them as well, for as long as it is on. "
+                            "Tracks stay armed when a project is saved, and Pre is remembered: Arm None, and Pre off, when you edit.");
         whenBox.onChange = [this] { commit(); };
         addAndMakeVisible (whenLabel); addAndMakeVisible (whenBox);
 
@@ -103,7 +104,7 @@ public:
         r.removeFromTop (rowsNeeded() * 46 + 4);
         othersBox.setBounds (r.removeFromTop (28));
         r.removeFromTop (6);
-        { auto w2 = r.removeFromTop (26); whenLabel.setBounds (w2.removeFromLeft (84)); whenBox.setBounds (w2.removeFromLeft (360)); }
+        { auto w2 = r.removeFromTop (26); whenLabel.setBounds (w2.removeFromLeft (84)); whenBox.setBounds (w2.removeFromLeft (440)); }
         r.removeFromTop (8);
         auto bottom = r.removeFromBottom (grid::rowH);
         closeButton.setBounds (bottom.removeFromRight (grid::btnW));

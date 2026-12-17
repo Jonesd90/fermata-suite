@@ -99,10 +99,13 @@ inline juce::String coresLine()
     juce::String t = "on " + juce::String (threadsFor (1 << 20)) + " of this PC's " + juce::String (hw) + " processors";
     if (kept > 0)
     {
-        const int when = CoreReservation::get().when();
+        const auto why = CoreReservation::get().why();                         // (4.2.20: what holds them just now, as the program last said)
         t << ": " << kept << (kept == 1 ? " is" : " are") << " kept for the audio"
-          << (when == CoreReservationSettings::kArmed ? " while a track is armed - Arm None gives them to this"
-            : when == CoreReservationSettings::kRecMode ? " while Rec mode is on" : " (Audio settings > CPU cores: they can be kept only while a track is armed)");
+          << (why == CoresWhy::armed ? " while a track is armed - Arm None gives them to this"
+            : why == CoresWhy::recMode ? " while Rec mode is on"
+            : why == CoresWhy::pre ? " while Pre is on - switch Pre off and they are this work's"
+            : why == CoresWhy::recording ? " while a take records"
+            : " (Audio settings > CPU cores: they can be kept only while a track is armed)");
     }
     return t;
 }
