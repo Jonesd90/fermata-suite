@@ -369,6 +369,57 @@ public:
                     panel.setLookAndFeel (nullptr);
                 }
             });
+            // 4.2.22: a track's name line and its meter either side of the middle of its box, and the solid line between tracks. The boxes drawn
+            // at a row of heights (track-heads.png: with the meter; with the edit window's lane label), then both windows with tall rows - each
+            // checks where the lines stand and that a click on the M takes where it is drawn and not where it used to be (in the log).
+            add ("track-heads", [this]
+            {
+                const int heights[] = { 14, 22, 30, 44, 51, 56, 70, 100, 150, 210 };
+                const int W = 190, pad = 12;
+                int total = 0; for (int h : heights) total = juce::jmax (total, h);
+                juce::Image img (juce::Image::ARGB, (W + pad) * (int) std::size (heights) + pad, (total + 30) * 2 + 40, true);
+                juce::Graphics g (img); g.fillAll (juce::Colour (0xff14181d));
+                g.setFont (juce::FontOptions (11.0f));
+                for (int pass = 0; pass < 2; ++pass)                             // 0: with the meter; 1: with the lane's label line
+                    for (int k = 0; k < (int) std::size (heights); ++k)
+                    {
+                        const int h = heights[k], x = pad + k * (W + pad), y0 = 22 + pass * (total + 36);
+                        g.setColour (juce::Colours::white.withAlpha (0.7f)); g.drawText (juce::String (h) + (pass == 0 ? " px, meter" : " px, lane label"), x, y0 - 16, W, 14, juce::Justification::centredLeft);
+                        for (int rowN = 0; rowN < (h <= 70 ? 2 : 1); ++rowN)
+                        {
+                            const int top = y0 + rowN * h;
+                            if (top + h > y0 + total) break;
+                            const auto tc = rowN == 0 ? juce::Colour (0xff3d8bd4) : juce::Colour (0xffd4873d);
+                            juce::Rectangle<int> r (x, top, W, h);
+                            g.setColour (theme::panel); g.fillRect (r); g.setColour (tc.withAlpha (0.20f)); g.fillRect (r); g.setColour (tc); g.fillRect (r.removeFromLeft (6));
+                            const auto H = trackhead::row (x, top, W, h, pass == 0 ? 32 : 0, pass == 0, 6, pass == 0 ? 0 : 18);
+                            trackhead::paintName (g, H.name, rowN == 0 ? "Clarinet 1" : "Clarinet 2");
+                            trackhead::paintMute (g, H.mute, false, H.letters); trackhead::paintSolo (g, H.solo, rowN == 1, H.letters);
+                            if (pass == 0) { trackhead::paintMeterBar (g, trackhead::meterBar (H.meter, 0, 1), -14.0f, -9.0f); trackhead::paintArm (g, H.right, rowN == 0, H.rightLetters); }
+                            else { g.setColour (theme::border); g.drawRoundedRectangle (H.under.withTrimmedRight (50).toFloat(), 3.0f, 1.0f); }
+                            g.setColour (juce::Colours::red.withAlpha (0.35f)); g.fillRect (x + W - 3, top + h / 2, 3, 1);          // (the middle of the box)
+                            trackhead::paintDivider (g, x, top + h, W, h);
+                        }
+                    }
+                const auto f = out.getChildFile ("track-heads.png"); f.deleteFile();
+                if (auto os = f.createOutputStream()) { juce::PNGImageFormat png; png.writeImageToStream (img, *os); }
+            });
+            add ("takewindow-heads", [this, take]
+            {
+                if (app.showTakeWindow) app.showTakeWindow (take);
+                juce::Timer::callAfterDelay (700, [] { if (auto* w = findTakeWindow()) w->checkStep ("heads"); });
+            });
+            add ("editwindow-heads", [this, edit]
+            {
+                if (app.showEdit) app.showEdit (edit);
+                juce::Timer::callAfterDelay (700, [] { if (auto* w = findEditWindow()) w->checkStep ("heads"); });
+            });
+            add ("editwindow-heads-lanes", [this, edit]
+            {
+                if (app.showEdit) app.showEdit (edit);
+                juce::Timer::callAfterDelay (700, [] { if (auto* w = findEditWindow()) w->checkStep ("heads-lanes"); });
+                juce::Timer::callAfterDelay (6000, [this, edit] { if (auto* e = app.project.findEdit (edit)) e->automationOn = false; });       // (the lanes away again, for the scenes after this one)
+            });
             add ("takelist", [this]
             {
                 if (app.project.takeWindows.empty() || ! app.showTakeList) return;

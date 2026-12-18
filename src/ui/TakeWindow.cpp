@@ -384,6 +384,41 @@ public:
     int heightLevel = 3;
     int rowH = 56;
 
+    /** For the small-screen check (4.2.22): tall rows, then where the first row's name line and meter stand, and a click on its M - where it is
+        drawn (it must take) and where it used to be (it must not). */
+    void checkHeads()
+    {
+        const auto shown = shownTracks();
+        if (shown.empty()) { juce::Logger::writeToLog ("check: heads (take window) - WRONG: no rows"); return; }
+        rowH = 150; updateSize();
+        const int sx = viewport.getViewPositionX(), rowTop = rulerH + laneH, mid = rowTop + rowH / 2;
+        const auto H = trackhead::row (sx, rowTop, kNameW, rowH, 32, true);
+        const bool placed = H.name.getBottom() == mid - 2 && H.meter.getY() == mid + 2 && H.meter.getHeight() == 24 && H.mute.getY() == H.name.getY() && H.right.getY() == H.name.getY();
+        juce::String clicks = "no M here"; bool clicked = true;
+        if (auto* st = stripOf (shown[0]->id))
+        {
+            auto click = [this] (juce::Point<int> at)
+            {
+                const auto now = juce::Time::getCurrentTime();
+                const juce::MouseEvent e (juce::Desktop::getInstance().getMainMouseSource(), at.toFloat(), juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier),
+                                          juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, juce::MouseInputSource::defaultRotation,
+                                          juce::MouseInputSource::defaultTiltX, juce::MouseInputSource::defaultTiltY, this, this, now, at.toFloat(), now, 1, false);
+                mouseDown (e); mouseUp (e);
+            };
+            const bool was = st->mute.get();
+            click ({ H.mute.getCentreX(), rowTop + 3 + 8 });                                 // where the M used to be, at the top of the box
+            const bool oldPlace = st->mute.get() != was;
+            st->mute.set (was);
+            click (H.mute.getCentre());
+            const bool newPlace = st->mute.get() != was;
+            st->mute.set (was);
+            clicked = newPlace && ! oldPlace;
+            clicks = juce::String ("a click on the M where it is drawn ") + (newPlace ? "takes" : "does NOT take") + ", one where it used to be " + (oldPlace ? "STILL takes" : "does not");
+        }
+        juce::Logger::writeToLog ("check: heads (take window) - rows " + juce::String (rowH) + " high: the name line ends " + juce::String (mid - H.name.getBottom()) + " px above the middle, the meter begins "
+                                  + juce::String (H.meter.getY() - mid) + " px below it; " + clicks + (placed && clicked ? ": as it should be" : ": WRONG"));
+        repaint();
+    }
     /** Row height for a level: geometric steps between "32 rows fill the page" and "one row fills the page, with a peek of the next". */
     void applyHeightLevel()
     {
@@ -1022,6 +1057,7 @@ public:
                 }
             }
             trackhead::paintArm (g, H.right, tracks[i]->isArmed(), H.rightLetters);      // lit red = it records
+            trackhead::paintDivider (g, sx, top + (int) i * rowH + rowH, kNameW, rowH);  // (4.2.22: a solid line between one track and the next)
         }
         g.setColour (theme::panel.withAlpha (0.96f)); g.fillRect (sx, rowsBottom, kNameW, juce::jmax (0, getHeight() - rowsBottom));     // the name column carries on to the bottom
         g.setColour (theme::panel.withAlpha (0.96f)); g.fillRect (sx, 0, kNameW, top);
@@ -3664,6 +3700,7 @@ void TakeWindowComponent::toggleTakeChart()
 
 void TakeWindowComponent::checkStep (const juce::String& what)
 {
+    if (what == "heads") { if (timeline != nullptr) timeline->checkHeads(); return; }       // (4.2.22: the name line and the meter either side of the middle)
     if (! what.startsWith ("chart")) return;
     if (chart == nullptr) toggleTakeChart();
     if (chart != nullptr && what == "chart-zoomed") chart->checkStep();

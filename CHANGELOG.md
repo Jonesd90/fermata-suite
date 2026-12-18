@@ -6,6 +6,43 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.2.22
+Built 18 December 2026 (the conversation for both programs), with Claude Fable. fermata only: which track is which, in the left-hand
+column of the take and edit windows.
+
+Asked on 18 December 2026, with a picture of an edit window with tall tracks: "I've realised why I'm finding it tricky to track which
+audio region belongs to which track. In the screen shot you can see the name of the audio track with the M and S buttons is at the top of
+the track box on the left side and it's meter is at the bottom. Could we make it so that those things appear in the middle. So like there
+is an imaginary line in the middle of the box (vertically) and the M and S box and the track title sit just above it and the meter sits
+just below it and as the track height scales bigger and smaller, the two lines always sit either side of that central strip (where
+possible)." And: "I think I also need more of a defining line between each audio track in the left side bit. Maybe a solid line there to
+distinguish between each audio track". Then: "Build it - best do the checks this time too (though send the zip before the checks and then
+tell me if they fail and do another zip with the fix)".
+
+- **The name line and the meter stand either side of the middle of a track's box**, two pixels from it each - M, S and the name (and in
+  the take window the Rec button) just above the middle, the meter just below. They stay there as the tracks are made taller or shorter,
+  for as long as the box has the room.
+- **Where it has not**: under about 56 pixels the meter is at the bottom of the box, where it was, with the name line close above it;
+  under about 51 the box is as it always was. So at the heights the two windows open with, nothing has moved.
+- **The edit window with its lanes shown** has no meter in the box - the lane's label, magnet and padlock are the second line. They
+  now stand just under the middle the same way, with the name line (and the + and - boxes) just above it.
+- **A solid line between one track and the next**, right across the left-hand column of both windows: one light colour whatever the
+  tracks' own, two pixels thick (one when the boxes are very low). In the edit window with lanes shown it is between TRACKS: a track's
+  own extra lane rows keep the faint line between them.
+- Nothing else moved: the buttons are the size they were, the meter as high (up to 24 pixels) and as wide, and a click goes where the
+  button is drawn.
+
+### Checked here
+- Off-screen, at 1920x1040 and 1280x720: both windows with tall rows, and the edit window with its lanes shown - each said where its
+  first row's lines stand (the name line ending 2 pixels above the middle, the meter or the lane's label beginning 2 below) and that a
+  click on the M takes where it is drawn and not where it used to be: all as they should be. The boxes drawn at ten heights from 14 to
+  210 pixels, with the meter and with the lane label, and the three windows, looked at.
+- Compiled: both windows. Nothing outside them and `TrackHead.h` changed (fermata:Live does not use it: its version stays).
+- The six pre-delivery checks were started AFTER this zip was made, as asked ("send the zip before the checks and then tell me if they
+  fail"): their result was told in the conversation.
+- NOT checked: a real hand on the buttons (the checks send the clicks themselves); the meters moving at their new place with real
+  audio. At 1280x720 the edit window's "1 Take, 00:14 [1] ... [2] ..." label is cut short, as it was before this build.
+
 ## 4.2.21
 Built 16 December 2026 (the conversation for both programs), with Claude Fable. The channels in the picture.
 

@@ -1822,7 +1822,8 @@ public:
             g.setColour (theme::panel); g.fillRect (r);
             g.setColour (tc.withAlpha (extra ? 0.12f : 0.20f)); g.fillRect (r);
             g.setColour (tc); g.fillRect (r.removeFromLeft (extra ? 3 : 6));
-            g.setColour (tc.darker (0.3f).withAlpha (0.8f)); g.fillRect (sx, rowTop + rowH - 1, kNameW, 1);
+            const bool lastOfNode = i + 1 >= tracks.size() || info[i + 1].lane == 0;         // (4.2.22: the next row is another track's - a solid line there, drawn last; between one track's own lane rows the faint one stays)
+            if (! lastOfNode) { g.setColour (tc.darker (0.3f).withAlpha (0.8f)); g.fillRect (sx, rowTop + rowH - 1, kNameW, 1); }
             if (trackRow && trackSelected (inf.node))                                       // a selected name (right-click: remove the selected tracks)
             {
                 const auto sel = juce::Rectangle<int> (sx, rowTop, kNameW, rowH);
@@ -1842,15 +1843,15 @@ public:
             {
                 const bool boxes = inf.kind != NodeKind::Vca || extra;                      // + and - boxes: not for a VCA (its fader is all it has)
                 auto nameArea = r.reduced (8, 0);
-                nameArea.removeFromBottom (juce::jmin (20, nameArea.getHeight() / 2 + 2));      // (the label and padlock live there)
+                const auto H = headRow (sx, rowTop);                                         // (4.2.22: the name line just above the middle of the box, the lane's label just under it)
                 if (extra)                                                                  // an extra lane row: the owner's name, small and dim, so it is clear whose lane it is
                 {
                     g.setColour (theme::dimText); g.setFont (juce::FontOptions (11.5f));
-                    g.drawText (tracks[i].name, nameArea.withTrimmedRight (60).withHeight (juce::jmin (18, nameArea.getHeight())).translated (0, 2), juce::Justification::centredLeft, true);
+                    g.drawText (tracks[i].name, nameArea.withTrimmedRight (60).withY (H.name.getY()).withHeight (juce::jmin (18, juce::jmax (H.name.getHeight(), nameArea.getHeight() / 2 - 2))), juce::Justification::centredLeft, true);
                     g.setColour (theme::text);
                 }
                 else                                                                        // (4.1.0: on the one line with M and S, in front of the + and - boxes)
-                    trackhead::paintName (g, trackhead::row (sx, rowTop, kNameW, rowH, 0, false).name.withRight (boxes ? plusRect (sx, rowTop).getX() - 4 : sx + kNameW - 6), tracks[i].name);
+                    trackhead::paintName (g, H.name.withRight (boxes ? plusRect (sx, rowTop).getX() - 4 : sx + kNameW - 6), tracks[i].name);
                 const auto shown = e->laneShown (inf.node, inf.lane);
                 const auto* lane = e->findLane (inf.node, shown.param, shown.mixer);
                 const bool locked = lane != nullptr && lane->locked;
@@ -1885,10 +1886,11 @@ public:
             }
             else
             {
-                trackhead::paintName (g, trackhead::row (sx, rowTop, kNameW, rowH, 0, true).name, tracks[i].name);      // (4.1.0: one line - M, S, the name - and the meter under it)
+                trackhead::paintName (g, headRow (sx, rowTop).name, tracks[i].name);      // (4.1.0: one line - M, S, the name - and the meter under it)
                 paintStripBits (g, tracks[i].id, sx, rowTop, true);
             }
             if (lanesOn (*e)) paintStripBits (g, tracks[i].id, sx, rowTop, false);
+            if (lastOfNode) trackhead::paintDivider (g, sx, rowTop + rowH, kNameW, rowH);
         }
         // 4.2.11: the bar marks - their flags in the bars lane, a faint line down from each (the lines stay when the lane is folded away, as the markers' do)
         if (! e->barMarks.empty())
@@ -2733,8 +2735,16 @@ private:
     // What each row shows (which lane) is kept by the edit (EditDef::laneRows) and saved with the project; the lanes themselves are the edit's (EditDef::lanes) and play whatever the rows show.
     juce::Uuid autoDragLane = juce::Uuid::null(); int autoDragIndex = -1; int autoDragRow = 0; float autoPrevY = 0.0f;
     bool autoDragHold = false;        // 3.48.0: the point being dragged is its lane's first, just made: its height stays where the control stood for as long as the click is held
-    juce::Rectangle<int> plusRect (int sx, int rowTop) const  { return { sx + kNameW - 52, rowTop + 3, 20, 16 }; }
-    juce::Rectangle<int> minusRect (int sx, int rowTop) const { return { sx + kNameW - 28, rowTop + 3, 20, 16 }; }
+    /** 4.2.22: a row's box as it is NOW - with the meter, or (the lanes shown) with the lane's label line: everything in the box is placed, drawn
+        and clicked through this, so the name line and the line under it move together (either side of the middle - TrackHead.h). */
+    trackhead::Row headRow (int sx, int rowTop) const
+    {
+        const auto* e = edit();
+        const bool lanes = e != nullptr && lanesOn (*e);
+        return trackhead::row (sx, rowTop, kNameW, rowH, 0, ! lanes, 6, lanes ? 18 : 0);
+    }
+    juce::Rectangle<int> plusRect (int sx, int rowTop) const  { return { sx + kNameW - 52, headRow (sx, rowTop).name.getY(), 20, 16 }; }      // (on the name line)
+    juce::Rectangle<int> minusRect (int sx, int rowTop) const { return { sx + kNameW - 28, headRow (sx, rowTop).name.getY(), 20, 16 }; }
     /** The small box with a + or a - in it (a - that has nothing to take away is dim). */
     static void drawLaneBox (juce::Graphics& g, juce::Rectangle<int> r, bool plus, bool enabled)
     {
@@ -2746,8 +2756,8 @@ private:
         g.drawLine (c.x - 4.5f, c.y, c.x + 4.5f, c.y, 1.8f);
         if (plus) g.drawLine (c.x, c.y - 4.5f, c.x, c.y + 4.5f, 1.8f);
     }
-    juce::Rectangle<int> muteRect (int sx, int rowTop) const { return trackhead::row (sx, rowTop, kNameW, rowH, 0, false).mute; }      // (4.1.0: TrackHead.h; the same with or without the meter)
-    juce::Rectangle<int> soloRect (int sx, int rowTop) const { return trackhead::row (sx, rowTop, kNameW, rowH, 0, false).solo; }
+    juce::Rectangle<int> muteRect (int sx, int rowTop) const { return headRow (sx, rowTop).mute; }      // (4.1.0: TrackHead.h; 4.2.22: where the name line is now)
+    juce::Rectangle<int> soloRect (int sx, int rowTop) const { return headRow (sx, rowTop).solo; }
     StripState* stripOf (const juce::Uuid& trackId) const
     {
         auto* m = mixerFor (juce::Uuid::null());
@@ -2775,7 +2785,7 @@ private:
     {
         const auto st = msOf (trackId);
         if (st.mute == nullptr) return;
-        const auto H = trackhead::row (sx, rowTop, kNameW, rowH, 0, withMeter);
+        const auto H = headRow (sx, rowTop);                                      // (4.2.22: withMeter is what headRow goes by too - the lanes are not shown)
         trackhead::paintMute (g, H.mute, st.mute->get(), H.letters);
         trackhead::paintSolo (g, H.solo, st.solo->get(), H.letters);
         if (! withMeter) return;
@@ -2848,9 +2858,11 @@ private:
         }
         return moving;
     }
-    juce::Rectangle<int> lockRect (int sx, int rowTop) const { return { sx + kNameW - 24, rowTop + rowH - 22, 18, 18 }; }
-    juce::Rectangle<int> snapRect (int sx, int rowTop) const { return { sx + kNameW - 47, rowTop + rowH - 22, 20, 18 }; }     // 3.60.0: the magnet
-    juce::Rectangle<int> paramRect (int sx, int rowTop) const { return { sx + 12, rowTop + rowH - 22, kNameW - 63, 18 }; }
+    // (4.2.22: the lane's label line - just under the middle of the box, or at its old place at the bottom of a low one: TrackHead.h)
+    int labelY (int sx, int rowTop) const { return trackhead::row (sx, rowTop, kNameW, rowH, 0, false, 6, 18).under.getY(); }
+    juce::Rectangle<int> lockRect (int sx, int rowTop) const { return { sx + kNameW - 24, labelY (sx, rowTop), 18, 18 }; }
+    juce::Rectangle<int> snapRect (int sx, int rowTop) const { return { sx + kNameW - 47, labelY (sx, rowTop), 20, 18 }; }     // 3.60.0: the magnet
+    juce::Rectangle<int> paramRect (int sx, int rowTop) const { return { sx + 12, labelY (sx, rowTop), kNameW - 63, 18 }; }
 
     // ---- 3.60.0 (asked for on 23 November 2026): snap. With a lane's magnet on (it is on unless switched off), a click anywhere in the lane puts
     // the point ON the line - at the value already there at that moment, however high or low the click was - so a level can be held and then
@@ -3719,11 +3731,53 @@ private:
     }
 
 public:
+    /** For the small-screen check (4.2.22): tall rows, then where the first row's name line and the line under it stand, and a click on its M -
+        where it is drawn (it must take) and where it used to be (it must not). With 'lanes': the lanes shown - the lane's label under the middle. */
+    void checkHeads (bool lanes)
+    {
+        auto* ed = edit();
+        const auto rows = rowTracks();
+        if (ed == nullptr || rows.empty()) { juce::Logger::writeToLog ("check: heads (edit window) - WRONG: no rows"); return; }
+        ed->automationOn = lanes;
+        rowH = 150; updateSize();
+        const int sx = viewport.getViewPositionX(), rowTop = bandH(), mid = rowTop + rowH / 2;
+        const auto H = headRow (sx, rowTop);
+        const bool placed = H.name.getBottom() == mid - 2 && H.under.getY() == mid + 2 && H.mute.getY() == H.name.getY() && H.solo.getY() == H.name.getY()
+                         && (lanes ? paramRect (sx, rowTop).getY() == mid + 2 && lockRect (sx, rowTop).getY() == mid + 2 && plusRect (sx, rowTop).getY() == H.name.getY() && H.meter.isEmpty()
+                                   : H.meter.getY() == mid + 2 && H.meter.getHeight() == 24);
+        juce::String clicks = "no M here";
+        bool clicked = true;
+        if (const auto ms = msOf (rows[0].id); ms.mute != nullptr)
+        {
+            auto click = [this] (juce::Point<int> at)
+            {
+                const auto now = juce::Time::getCurrentTime();
+                const juce::MouseEvent e (juce::Desktop::getInstance().getMainMouseSource(), at.toFloat(), juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier),
+                                          juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, juce::MouseInputSource::defaultRotation,
+                                          juce::MouseInputSource::defaultTiltX, juce::MouseInputSource::defaultTiltY, this, this, now, at.toFloat(), now, 1, false);
+                mouseDown (e); mouseUp (e);
+            };
+            const bool was = ms.mute->get();
+            click ({ H.mute.getCentreX(), rowTop + 3 + 8 });                                 // where the M used to be, at the top of the box
+            const bool oldPlace = ms.mute->get() != was;
+            ms.mute->set (was);
+            click (H.mute.getCentre());
+            const bool newPlace = ms.mute->get() != was;
+            ms.mute->set (was);
+            clicked = newPlace && ! oldPlace;
+            clicks = juce::String ("a click on the M where it is drawn ") + (newPlace ? "takes" : "does NOT take") + ", one where it used to be " + (oldPlace ? "STILL takes" : "does not");
+        }
+        juce::Logger::writeToLog (juce::String ("check: heads (edit window") + (lanes ? ", lanes shown" : "") + ") - rows " + juce::String (rowH) + " high: the name line ends " + juce::String (mid - H.name.getBottom())
+                                  + " px above the middle, the " + (lanes ? "lane's label" : "meter") + " begins " + juce::String (H.under.getY() - mid) + " px below it; " + clicks
+                                  + (placed && clicked ? ": as it should be" : ": WRONG"));
+        repaint();
+    }
     /** For the small-screen check (EditWindowComponent::checkStep, 4.2.19): the mouse worked on the last overdub with the events a hand would
         send - through mouseDown / mouseDrag / mouseUp themselves - and what came of each written to the log. */
     void checkStep (const juce::String& what)
     {
         auto* ed = edit();
+        if (what.startsWith ("heads")) { checkHeads (what == "heads-lanes"); return; }       // (4.2.22: the name line and the meter either side of the middle)
         if (what != "overdub" || ed == nullptr || ed->overdubs.empty() || ed->sampleRate <= 0.0) return;
         const double rate = ed->sampleRate;
         const auto id = ed->overdubs.back().id;

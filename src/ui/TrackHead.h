@@ -18,15 +18,38 @@ namespace trackhead
 struct Row
 {
     juce::Rectangle<int> mute, solo, name, right, meter;    // right: the button at the right-hand end (empty when there is none)
+    juce::Rectangle<int> under;                             // 4.2.22: the line under the name line - the meter, or the edit window's lane label (empty: neither)
     bool letters = true, rightLetters = true;               // false: too narrow (or too low) for writing - a lamp
 };
+
+/** 4.2.22 (asked for on 18 December 2026, with a picture of tall tracks - the name at the top of its box, the meter at the bottom, far apart:
+    "like there is an imaginary line in the middle of the box (vertically) and the M and S box and the track title sit just above it and the
+    meter sits just below it and as the track height scales bigger and smaller, the two lines always sit either side of that central strip
+    (where possible)").
+
+    Where a box's two lines stand: the name line (lineH high) and the line under it (underH high - the meter, or the lane's label). Either side of
+    the middle of the box, kHalfGap pixels from it, for as long as the box has the room. A lower box has them where they always were: the under
+    line at the bottom (bottomGap from the box's lower edge) with the name line close above it, and the name line never higher than its old place
+    at the top - so at the heights the windows open with, nothing has moved. */
+constexpr int kHalfGap = 2;
+struct Lines { int nameY = 0, underY = 0; };
+inline Lines lines (int rowTop, int rowH, int lineH, int underH, int bottomGap)
+{
+    const int top = rowTop + (rowH >= 24 ? 3 : 1);                       // the name line's old place: as high as it goes
+    const int low = rowTop + rowH - underH - bottomGap;                  // the under line's old place: as low as it goes
+    if (underH <= 0) return { top, low };
+    const int underY = juce::jmin (low, rowTop + rowH / 2 + kHalfGap);
+    return { juce::jmax (top, underY - 2 * kHalfGap - lineH), underY };
+}
 
 /** 0 at the narrowest names column (110 px), 1 from 160 px up. */
 inline float widthScale (int nameW) { return juce::jlimit (0.0f, 1.0f, (float) (nameW - 110) / 50.0f); }
 
 /** The parts of a row's box. sx: the box's left edge; rightFullW: the width of the right-hand button at full size (0: none); stripe: the colour
-    stripe at the left. */
-inline Row row (int sx, int rowTop, int nameW, int rowH, int rightFullW, bool withMeter, int stripe = 6)
+    stripe at the left. labelH (4.2.22; only without the meter): the height of another line under the name line - the edit window's lane label -
+    which stands kLabelGap above the box's lower edge when the box is low. */
+constexpr int kLabelGap = 4;
+inline Row row (int sx, int rowTop, int nameW, int rowH, int rightFullW, bool withMeter, int stripe = 6, int labelH = 0)
 {
     Row R;
     const float t = widthScale (nameW);
@@ -34,7 +57,8 @@ inline Row row (int sx, int rowTop, int nameW, int rowH, int rightFullW, bool wi
     const int rW = rightFullW > 0 ? juce::roundToInt (8.0f + (float) (rightFullW - 8) * t) : 0;       // 8 (a lamp) .. its full width
     const int meterH = withMeter ? juce::jlimit (2, 24, rowH - 25) : 0;
     const int lineH = juce::jlimit (6, 18, rowH - meterH - (withMeter ? 5 : 4));
-    const int y = rowTop + (rowH >= 24 ? 3 : 1);
+    const auto L = withMeter ? lines (rowTop, rowH, lineH, meterH, 2) : lines (rowTop, rowH, lineH, labelH, kLabelGap);      // (4.2.22: either side of the middle)
+    const int y = L.nameY;
     R.letters = msW >= 13 && lineH >= 10;
     R.rightLetters = rightFullW > 0 && rW >= rightFullW - 10 && lineH >= 10;
     const int x0 = sx + stripe + 4, x1 = sx + nameW - 4;
@@ -43,8 +67,19 @@ inline Row row (int sx, int rowTop, int nameW, int rowH, int rightFullW, bool wi
     if (rW > 0) R.right = { x1 - rW, y, rW, lineH };
     const int nameL = R.solo.getRight() + 5, nameR = rW > 0 ? R.right.getX() - 4 : x1 - 2;
     R.name = { nameL, y, juce::jmax (0, nameR - nameL), lineH };
-    if (withMeter) R.meter = { x0, rowTop + rowH - meterH - 2, juce::jmax (4, x1 - x0), meterH };
+    if (withMeter) R.under = R.meter = { x0, L.underY, juce::jmax (4, x1 - x0), meterH };
+    else if (labelH > 0) R.under = { x0, L.underY, juce::jmax (4, x1 - x0), labelH };
     return R;
+}
+
+/** 4.2.22 (asked for on 18 December 2026: "I think I also need more of a defining line between each audio track in the left side bit. Maybe a
+    solid line there to distinguish between each audio track"): the line under a track's box, right across the names column - one solid, light
+    colour whatever the track's own, two pixels thick (one when the boxes are very low). Drawn last, over whatever else the box shows. */
+inline void paintDivider (juce::Graphics& g, int sx, int rowBottom, int nameW, int rowH)
+{
+    const int th = rowH >= 26 ? 2 : 1;
+    g.setColour (juce::Colour (0xffc9d3df));
+    g.fillRect (sx, rowBottom - th, nameW, th);
 }
 
 /** The master M and S above the first row: at the same places across as the rows' own. */

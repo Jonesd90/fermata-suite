@@ -2620,6 +2620,25 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.2.22 - the name and the meter at the middle of the box; a line between tracks (18 December 2026)
+
+- One place: `trackhead::lines (rowTop, rowH, lineH, underH, bottomGap)` in `src/ui/TrackHead.h`. The under line (the meter, or the lane
+  label) begins `kHalfGap` under the middle, or at its old place at the bottom if that is higher; the name line ends `2 * kHalfGap`
+  above it, or stays at its old place at the top if that is lower. Both old places are limits, so the layout runs without a jump into
+  what it was for low boxes (the same rectangles as 4.2.21 below 51 px with the meter).
+- The meter (24) is higher than the name line (18), so with the gap ON the middle - what was asked for - the pair is 3 px lower than
+  centred as a block. Between about 51 and 56 px the meter is already at the bottom and the name line sits on it.
+- `trackhead::Row::under` is the second line's rectangle. `row (..., labelH)` is for a box without the meter whose second line is
+  something else: the edit window with lanes shown passes 18 (the label, magnet and padlock, which were at `rowH - 22`).
+- The edit window: `EditTimeline::headRow (sx, rowTop)` is the box as it is NOW (meter, or lanes) and everything is placed, drawn and
+  clicked through it - `muteRect` / `soloRect` used to ask for the box "without the meter" whatever was shown, which was right only
+  while the name line's place did not depend on it. `plusRect` / `minusRect` take the name line's y, `paramRect` / `snapRect` /
+  `lockRect` take `labelY`.
+- `trackhead::paintDivider` is drawn LAST in each row (over a selected name's frame, which reaches the same pixels).
+- tools/fit-check: `track-heads` (the boxes at ten heights, with the meter and with the lane label: `track-heads.png`),
+  `takewindow-heads`, `editwindow-heads`, `editwindow-heads-lanes` (rows made 150 high; each says in the log where the lines stand and
+  whether a click on the M takes where it is drawn and not where it used to be).
+
 ## 4.2.21 - the channels in the picture (16 December 2026)
 
 - Three windows, three ways the picture is made, one idea: a track that is not in the picture costs nothing.
