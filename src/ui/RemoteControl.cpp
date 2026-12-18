@@ -131,7 +131,7 @@ juce::String RemoteControlServer::collectDesk()
         w->setProperty (what, app.deskWindowState ? app.deskWindowState (what) : 0);
     o->setProperty ("win", juce::var (w));
     o->setProperty ("arm", app.armState());                                // 0 none, 1 some, 2 all
-    o->setProperty ("wc", app.waveColour);
+    o->setProperty ("wc", app.waveColourOn (app.counterTakeWindow()));      // (4.2.23: the take window's own - the one the remote's button switches)
     o->setProperty ("loop", app.deskLoopState ? app.deskLoopState() : -1);
     auto* wa = new juce::DynamicObject();                                  // -1 not available now (no such window), 0 off, 1 lit
     for (auto* what : remote::kWindowActs) wa->setProperty (what, app.deskActState ? app.deskActState (what) : -1);

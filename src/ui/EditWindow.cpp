@@ -1483,7 +1483,7 @@ public:
                 {
                     setWaveColour (g, chan::waveColour (tc));
                     juce::Graphics::ScopedSaveState ss (g); g.reduceClipRegion (wr);
-                    const auto wcd = app.waveColourOf (rf->file);
+                    const auto wcd = app.waveColourOf (editId, rf->file);
                     if (! directWave.draw (g, wr, rf->file, (double) (srcA - rf->fileStart) / rate, (double) (srcB - rf->fileStart) / rate, app.waveZoom, wcd.get(), rate, app.waveShape (AppContext::waveEdit)))
                         if (auto* th = thumbnailFor (rf->file)) drawThumbnailEnvelope (g, wr, *th, (double) (srcA - rf->fileStart) / rate, (double) (srcB - rf->fileStart) / rate, app.waveZoom, wcd.get(), app.waveShape (AppContext::waveEdit));
                 }
@@ -1543,7 +1543,7 @@ public:
                 {
                     juce::Graphics::ScopedSaveState ss (g); g.reduceClipRegion (inner);
                     setWaveColour (g, chan::waveColour (tc));
-                    const auto wcA = fa != nullptr ? app.waveColourOf (fa->file) : nullptr, wcB = fb != nullptr ? app.waveColourOf (fb->file) : nullptr;
+                    const auto wcA = fa != nullptr ? app.waveColourOf (editId, fa->file) : nullptr, wcB = fb != nullptr ? app.waveColourOf (editId, fb->file) : nullptr;
                     drawXfadeMix (g, inner, *mix, rate, wcA.get(), wcB.get(), sa, sb);
                     const bool hid = e->isHiddenJoin ((int) k);                          // (3.84.0: the sound through it still, but not marked as a crossfade)
                     g.setColour (theme::text.withAlpha (0.14f));                         // the hatching: a crossfade, not one take
@@ -1681,7 +1681,7 @@ public:
                 {
                     setWaveColour (g, chan::waveColour (tc));
                     juce::Graphics::ScopedSaveState ss (g); g.reduceClipRegion (rr.reduced (1));
-                    const auto wcd = app.waveColourOf (rf->file);
+                    const auto wcd = app.waveColourOf (editId, rf->file);
                     if (! directWave.draw (g, rr.reduced (1), rf->file, (double) (r.srcIn - rf->fileStart) / rate, (double) (r.srcOut - rf->fileStart) / rate, app.waveZoom, wcd.get(), rate, app.waveShape (AppContext::waveEdit)))
                         if (auto* th = thumbnailFor (rf->file)) drawThumbnailEnvelope (g, rr.reduced (1), *th, (double) (r.srcIn - rf->fileStart) / rate, (double) (r.srcOut - rf->fileStart) / rate, app.waveZoom, wcd.get(), app.waveShape (AppContext::waveEdit));
                 }
@@ -5466,9 +5466,9 @@ EditWindowComponent::EditWindowComponent (AppContext& a, const juce::Uuid& id) :
     playheadMode.setWantsKeyboardFocus (false);
     addAndMakeVisible (playheadMode);
     waveColourBtn.setTooltip ("WaveColour. Lit: the waveforms are coloured by their sound. The hue is the pitch (red low, green middle, blue high); vivid colour is a clear note, pale colour is noise; BLACK is a thump below 100 Hz, such as a kicked mic stand (right-click: how readily a quieter knock is drawn black - Normal, Light, Medium, Strong). Off: ordinary waveforms. (The same in every window.)");
-    waveColourBtn.onClick = [this] { app.setWaveColour (! app.waveColour); };
-    waveColourBtn.onMenu = [this] { app.showWaveColourMenu (&waveColourBtn); };      // 3.61.0: how readily a knock is drawn black
-    waveColourBtn.setToggleState (app.waveColour, juce::dontSendNotification);
+    waveColourBtn.onClick = [this] { app.setWaveColourOn (editId, ! app.waveColourOn (editId)); };      // (4.2.23: this window's own)
+    waveColourBtn.onMenu = [this] { app.showWaveColourMenu (&waveColourBtn, editId); };      // 3.61.0: how readily a knock is drawn black
+    waveColourBtn.setToggleState (app.waveColourOn (editId), juce::dontSendNotification);
     waveColourBtn.setWantsKeyboardFocus (false);
     addAndMakeVisible (waveColourBtn);
     waveCompressBtn.setTooltip ("Compressed waveforms (the picture only, never the sound). Lit: quiet passages are drawn much bigger and loud ones a little smaller, so music that swings from fff to ppp shows both. "
@@ -6479,7 +6479,7 @@ void EditWindowComponent::timerCallback()
     if (slipRightToggle.getToggleState() != app.trimSlipRight) { slipRightToggle.setToggleState (app.trimSlipRight, juce::dontSendNotification); timeline->slipRight = app.trimSlipRight; }
     playButton.setButtonText (app.isPlaying() ? "Stop [Space]" : "Play [Space]");
     if (playheadMode.getToggleState() != app.playheadFollows) playheadMode.setToggleState (app.playheadFollows, juce::dontSendNotification);
-    if (waveColourBtn.getToggleState() != app.waveColour) { waveColourBtn.setToggleState (app.waveColour, juce::dontSendNotification); repaint(); }
+    if (waveColourBtn.getToggleState() != app.waveColourOn (editId)) { waveColourBtn.setToggleState (app.waveColourOn (editId), juce::dontSendNotification); repaint(); }
     if (tuningBtn.getToggleState() != app.tuningShow) tuningBtn.setToggleState (app.tuningShow, juce::dontSendNotification);      // (3.63.0)
     if (shownKnock != knockweight::level().load()) { shownKnock = knockweight::level().load(); waveColourBtn.repaint(); }     // (3.61.0: its dots)
     if (waveCompressBtn.getToggleState() != (app.waveCompress[AppContext::waveEdit] > 0)) { waveCompressBtn.setToggleState (app.waveCompress[AppContext::waveEdit] > 0, juce::dontSendNotification); repaint(); }

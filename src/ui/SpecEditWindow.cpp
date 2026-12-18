@@ -2935,7 +2935,12 @@ void SpecEditComponent::resized()
 bool SpecEditComponent::keyPressed (const juce::KeyPress& k)
 {
     auto& m = *impl;
-    if (k == juce::KeyPress::spaceKey) { if (m.playing) m.stopPlay(); else m.startPlay(); return true; }
+    if (k == juce::KeyPress::spaceKey)                               // (4.2.23: asked first, as every window's Space is - a recording's Space, and a press already answered, do nothing here)
+    {
+        if (spaceIsForRecording()) return true;
+        if (m.playing) m.stopPlay(); else m.startPlay();
+        return true;
+    }
     if (k == juce::KeyPress::escapeKey)
     {
         if (m.view.hasSelection()) { m.view.clearSelection(); return true; }

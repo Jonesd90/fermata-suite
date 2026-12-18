@@ -2620,6 +2620,49 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.2.23 - Space while the screen is busy; the redraw storm; WaveColour per window; the Trim window's fixed size (18 December 2026)
+
+- The log that started it: 25 "Stall watch" lines in 12 s, "drawing the edit window, drawing a take window, a take window looking after
+  its waveforms", the main thread "working 10 - 26 % of it ... mostly waiting", fermata using 2 - 4 cores; "Slow drawing: take window
+  ... waveform lookup 224 ms (168)". The lookup is `thumbnailFor` (a map since 4.2.8) and `AppContext::waveColourOf` ->
+  `WaveColorCache::get` -> `juce::File::getSize()`: a question to the disk for every waveform of every redraw, slow while the colour
+  workers (up to 4) and a fix's writes kept the disk busy. And every file a worker finished called `onReady` ->
+  `project.sendChangeMessage()`: every window refreshed, once per file.
+- `AudioEngine::askQuickStop` (any thread) sets one atomic; the audio callback, where it loads `playback`, takes the session for absent
+  while the flag is set and no take records (`rs == nullptr`). That is exactly what the callback sees after `stopPlayback` has stored
+  null - the live inputs come back, tails die away - except that the session and its position stay, so
+  `AppContext::stopPlayback (true)` finds `isPlaying()` true and puts the playhead where the sound stopped. `stopPlayback` and
+  `startPlayback` clear the flag (after the session has gone / before the new one is stored).
+- `KeyWatch` (core, juce::Thread at high priority, a look every 4 ms): `keywatch::keyIsDown` is `GetForegroundWindow` -> our process,
+  then `GetAsyncKeyState` for the key and for Ctrl / Shift / Alt (exactly the modifiers of the "Everywhere" Space job's key). The key's
+  JUCE code is turned into a virtual key only where the two are known to agree (`keywatch::virtualKeyOf`: Space, letters, digits, the
+  extended keys); a key remapped to anything else is not watched and works through the main thread as before. The Windows calls are in
+  `CoreReservation.cpp` so that tools/check-windows-code.sh compiles them against the stand-in header.
+- `AppContext::watchedSpacePressed` runs ON THE WATCHER'S THREAD: `SpacePresses::watcherMayStop` (playing for 250 ms or more - the press
+  that STARTED a play is seen by the watcher too; not recording; `spaceIsTransport`, which `pollTransportKeys` keeps: not typing, no
+  menu open, a window of ours active), `engine.askQuickStop()`, two atomics, `callAsync (finishQuickStop)`. Nothing else is touched
+  from that thread. `finishQuickStop` (main thread) is the ordinary `stopPlayback (true)`.
+- One press is one action: every window's Space handler already asked `spaceIsForRecording()` first (ten places), which now asks
+  `AppContext::spacePressSkipped`. It reads when the key message was MADE (`GetMessageTime`), and `SpacePresses` keeps the time up to
+  which every press has been answered: carried out (then: now, plus 300 ms if the press had waited more than 150 ms - nobody presses
+  again on purpose before hearing what the first did - and again when the window has carried it out, by `callAsync`), or silenced by
+  the watcher (then: when the watcher saw it - so a press made AFTER the sound stopped, to play on, is carried out however late).
+- The watcher's stop reaches the main thread before the press's own key message does, and that message is then dropped - so a window's
+  own Space handler never hears of it. Two things followed from that. `watcherStopped` is given the watcher's time plus `kSpaceSkewMs`
+  (32 ms, two ticks of the clock), in case the key message carries a time a tick later than the watcher read: taken for a new press it
+  would have started the play again. And the Trim window's Loop, which starts the audition again when it finds it ended, took the
+  watcher's stop for an end: `AppContext::quickStops` counts them, `TrimComponent::timerCallback` clears `wasAuditioning` when the count
+  has moved since the audition began. Every other window that plays loops inside the engine, or reads `app.isPlaying()`.
+- `SpecEditWindow.cpp` was the one Space handler that did not ask `spaceIsForRecording()`; it does now (eleven places).
+- `showArrivedColours` (the 10 Hz watcher): `onReady` only sets a flag.
+- `WaveColorCache::sizeOf`: path -> (size, when asked), 10 s. `put` and `forget` ask afresh (a file just finished or written again).
+- WaveColour per window: `Project::windowBounds["wavecolour:<id>"]`. `AppContext::waveColour` is now "some window shows colours" (for
+  the engine's live feeds, so a take is coloured while it records); `waveColourOf (windowId, file)`.
+- The Trim window: `TrimWaves::scale` was `0.92 / peak` of what was in view; it is `kFixedScale` (4: -12 dB fills a lane) times
+  `AppContext::trimWaveZoom`, which the . and , keys and now the Waves + / - buttons change.
+- Could not be tried here: the watcher itself (Windows only), the message times, any of it with sound. The engine's quick stop and the
+  press bookkeeping are in the core tests.
+
 ## 4.2.22 - the name and the meter at the middle of the box; a line between tracks (18 December 2026)
 
 - One place: `trackhead::lines (rowTop, rowH, lineH, underH, bottomGap)` in `src/ui/TrackHead.h`. The under line (the meter, or the lane

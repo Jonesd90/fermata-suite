@@ -28,7 +28,7 @@ AppContext::AppContext()
         }
     };
     waveColors.folder = [this] { return project.projectFolder().getChildFile ("Waveforms"); };
-    waveColors.onReady = [this] { if (waveColour) project.sendChangeMessage(); };          // a file's colours are ready: draw them
+    waveColors.onReady = [this] { coloursArrived = true; };                                // a file's colours are ready: drawn soon (4.2.23: showArrivedColours - not once for every file)
     // 3.58.0: several files at once (a take window of an orchestral session asks for hundreds), leaving two cores free; none while recording
     waveColors.setWorkers (juce::SystemStats::getNumCpus() - 2);
     // (3.67.0: or is being finished on the disk - takesBusy, kept by the watcher below: a file is not read in the moment between Stop and its header)
@@ -98,6 +98,7 @@ AppContext::AppContext()
     watcher.fn = [this]
     {
         updateCoreHold();                                                    // (4.2.18: the cores kept for the audio only while they are needed)
+        showArrivedColours();                                                // (4.2.23)
         tickRecordMonitor();
         if (engine.playbackFinished()) stopPlayback (true);                  // tidy up when a play-through reaches its end
         else if (! engine.isPlaying() && playInfo.kind != PlayInfo::Kind::None) stopPlayback (true);     // the engine stopped on its own (the device restarted: AudioEngine::prepare): the windows are told the same way (3.1.5)
@@ -150,7 +151,9 @@ AppContext::AppContext()
         applyTalkback();
         pollTransportKeys();
     };
-    spaceBelongsToRecordingHook() = [this] { return engine.isRecording() || spaceHeldAfterStop; };
+    spaceBelongsToRecordingHook() = [this] { return spacePressSkipped(); };      // (4.2.23: a recording's Space as before - and one press is one action)
+    keyWatch.onPress = [this] (juce::uint32 at) { watchedSpacePressed (at); };
+    keyWatch.start();
     talkbackPoller.startTimerHz (60);
     preampTicker.fn = [this] { preampMemoryTick(); };
     preampTicker.startTimer (1000);
@@ -183,6 +186,7 @@ AppContext::AppContext()
 
 AppContext::~AppContext()
 {
+    *watchAlive = false; keyWatch.stop();            // 4.2.23: the key watcher's thread, before anything it looks at goes
     liveColours.stop();                              // 3.59.0: the colours of a take being recorded (its thread)
     liveTuning.stop(); tuningStore.stop();           // 3.63.0: the tuning line's threads
     video::shutdown();                                // 3.68.0: the video lane's small pictures' thread
@@ -1066,17 +1070,58 @@ void AppContext::setWaveKnock (int weight)
     waveKnock = juce::jlimit (0, 3, weight);
     knockweight::level().store (waveKnock);
     if (auto* st = props.getUserSettings()) { st->setValue ("waveKnock", waveKnock); props.saveIfNeeded(); }
-    if (! waveColour) setWaveColour (true);                               // (a weighting chosen: the colours are wanted)
     project.sendChangeMessage();                                          // (the take and edit windows draw again: nothing is worked out again)
     trimWaveZoomChanged.sendChangeMessage();                              // (and the Trim windows)
 }
 
-void AppContext::showWaveColourMenu (juce::Component* target)
+void AppContext::showWaveColourMenu (juce::Component* target, const juce::Uuid& windowId)
 {
     juce::PopupMenu m;
     m.addSectionHeader (knockweight::menuHeading());
     for (int k = 0; k <= 3; ++k) m.addItem (k + 1, knockweight::menuItem (k), true, waveKnock == k);
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (target), [this] (int r) { if (r > 0) setWaveKnock (r - 1); });
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (target), [this, windowId] (int r)
+    {
+        if (r <= 0) return;
+        setWaveKnock (r - 1);
+        if (! windowId.isNull() && ! waveColourOn (windowId)) setWaveColourOn (windowId, true);      // (a weighting chosen: the colours are wanted - 4.2.23: in the window it was chosen in)
+    });
+}
+
+// ---------------------------------------------------------------------------------------------------- 4.2.23: WaveColour is each window's own
+void AppContext::setWaveColourOn (const juce::Uuid& windowId, bool on)
+{
+    if (windowId.isNull()) return;
+    if (on) project.windowBounds[waveColourKey (windowId)] = "1"; else project.windowBounds.erase (waveColourKey (windowId));      // (as a window's place is kept: not a change, not an undo step)
+    refreshAnyWaveColour();
+    project.sendChangeMessage();
+}
+
+void AppContext::refreshAnyWaveColour()
+{
+    bool any = false;
+    for (auto& kv : project.windowBounds)
+        if (kv.first.startsWith ("wavecolour:"))
+        {
+            const juce::Uuid id (kv.first.fromFirstOccurrenceOf (":", false, false));
+            if (project.findTakeWindow (id) != nullptr || project.findEdit (id) != nullptr) { any = true; break; }      // (a window that has gone left its line behind)
+        }
+    waveColour = any;
+    engine.setLiveFeeds (waveColour || tuningShow);                       // (takes started from now on are coloured while they record, if a window shows colours)
+}
+
+void AppContext::setWaveColour (bool on)
+{
+    const auto id = counterTakeWindow();
+    if (! id.isNull()) setWaveColourOn (id, on);
+}
+
+void AppContext::showArrivedColours()
+{
+    if (! coloursArrived) return;
+    const auto now = juce::Time::getMillisecondCounter();
+    if (now - coloursShownAt < (waveColors.waiting() > 0 ? 1000u : 500u)) return;      // (more on their way: once a second; the last ones within half a second)
+    coloursArrived = false; coloursShownAt = now;
+    if (waveColour) project.sendChangeMessage();
 }
 
 // ---------------------------------------------------------------------------------------------------- 3.63.0: the tuning line
@@ -1481,6 +1526,7 @@ void AppContext::undoStepNow (bool anchor)
 void AppContext::afterProjectReplaced()
 {
     ++saveGeneration;                                  // (what a save handed over before this did is not this project's)
+    refreshAnyWaveColour();                            // (4.2.23: which windows show colours is the project's)
     takeMatch.projectReplaced();                       // (the takes' fingerprints were the old project's; the new one's are found by its sweep)
     musicFind.projectReplaced();                       // (4.2.0)
     usedParts.projectReplaced();                       // (4.2.9)
@@ -2403,6 +2449,74 @@ void AppContext::remotePlayPause()
     if (err.isNotEmpty()) setNotice (err);
 }
 
+// ---------------------------------------------------------------------------------------------------- 4.2.23: Space while the screen is busy
+/** ON THE WATCHER'S THREAD: Space (the key that plays and stops) has just gone down. If something has been playing for a moment and no take
+    records, it falls silent at the audio thread's next block; this thread is asked to finish the stop when it is free. Nothing else is touched
+    from here: three atomics read, one flag set in the engine, one message posted. */
+void AppContext::watchedSpacePressed (juce::uint32 at)
+{
+    if (! SpacePresses::watcherMayStop (engine.isPlaying(), engine.isRecording(), engine.playedForMs(), spaceIsTransport.load (std::memory_order_relaxed),
+                                        engine.quickStopPending() || quickStopBegun.load (std::memory_order_relaxed))) return;
+    if (! engine.askQuickStop()) return;
+    quickStopTick.store (at, std::memory_order_relaxed);
+    quickStopBegun.store (true, std::memory_order_release);
+    auto alive = watchAlive;
+    auto* self = this;
+    juce::MessageManager::callAsync ([self, alive] { if (alive->load()) self->finishQuickStop(); });
+}
+
+/** This thread: the watcher silenced what played - the stop is finished as any Stop is (the playhead where the sound stopped, the windows told). */
+void AppContext::finishQuickStop()
+{
+    if (! quickStopBegun.exchange (false, std::memory_order_acq_rel)) return;
+    const auto at = quickStopTick.load (std::memory_order_relaxed), now = keywatch::tick();
+    spacePresses.watcherStopped (at + (juce::uint32) kSpaceSkewMs);          // (its own key message carries a time of its own: a tick or two of the clock either way)
+    ++quickStops;
+    stopPlayback (true);
+    spacePresses.quickStopFinished();
+    const int waited = (int) (now - at);
+    if (waited > 60) juce::Logger::writeToLog ("Transport: Space stopped the sound at once; the screen was busy for another " + juce::String (waited) + " ms");
+}
+
+/** A window's Space handler asks this before it plays or stops (spaceIsForRecording): true = do nothing with this press. A recording's Space as
+    it always was. Then: the press the watcher has already answered, and a press made while an earlier one had not been answered yet (the key
+    pressed again because nothing happened), are dropped - one press is one action. */
+bool AppContext::spacePressSkipped()
+{
+    if (engine.isRecording() || spaceHeldAfterStop) return true;
+    const auto pressedAt = keywatch::messageTick(), now = keywatch::tick();
+    finishQuickStop();                                                       // (should its own message not have been handled yet)
+    const int late = juce::jmax (0, (int) (now - pressedAt));
+    if (! spacePresses.take (pressedAt))
+    {
+        if (late > 60) juce::Logger::writeToLog ("Transport: a press of Space made " + juce::String (late) + " ms ago was not carried out - it was made before the press before it had been answered (one press is one action)");
+        return true;
+    }
+    // answered from now - and, when it had to wait, a moment longer: nobody presses again on purpose before they can hear what the first press did
+    spacePresses.done (late > kSpaceLateMs ? now + (juce::uint32) kSpaceGraceMs : now);
+    auto alive = watchAlive;
+    auto* self = this;
+    juce::MessageManager::callAsync ([self, alive] { if (alive->load()) self->spacePresses.done (keywatch::tick()); });      // (and until the window has carried it out)
+    if (late > kSpaceLateMs) juce::Logger::writeToLog ("Transport: Space waited " + juce::String (late) + " ms for the screen");
+    return false;
+}
+
+juce::String AppContext::checkQuickStopFinish()
+{
+    const auto t = keywatch::tick();
+    const bool refused = ! engine.askQuickStop() && ! engine.quickStopPending();          // nothing plays here: the engine says no
+    quickStopTick.store (t - 5, std::memory_order_relaxed); quickStopBegun.store (true, std::memory_order_release);
+    finishQuickStop();
+    const bool finished = ! quickStopBegun.load() && ! spacePresses.quickStopUnfinished() && ! engine.isPlaying();
+    const bool own = ! spacePresses.take (t - 10), next = spacePresses.take (t + 400);
+    finishQuickStop();                                                                    // (again: nothing more to finish)
+    const bool watching = keywatch::virtualKeyOf (juce::KeyPress::spaceKey) == 0x20 && keywatch::virtualKeyOf ('P') == 'P' && keywatch::virtualKeyOf (',') == 0;
+    const bool ok = refused && finished && own && next && watching;
+    return juce::String ("check: space - with nothing playing the engine refuses a quick stop: ") + (refused ? "yes" : "NO") + "; a stop the watcher began is finished by the main thread: "
+         + (finished ? "yes" : "NO") + "; the press it answered is not carried out again: " + (own ? "yes" : "NO") + "; a press made after it is: " + (next ? "yes" : "NO")
+         + (ok ? ": as it should be" : ": WRONG");
+}
+
 bool AppContext::typingInTextBox()
 {
     for (auto* c = juce::Component::getCurrentlyFocusedComponent(); c != nullptr; c = c->getParentComponent())
@@ -2449,6 +2563,12 @@ void AppContext::pollTransportKeys()
     if (! space) spaceHeldAfterStop = false;
     const bool spacePressed = space && ! spaceWasDown, rPressed = r && ! rWasDown;
     spaceWasDown = space; rWasDown = r;
+    {   // 4.2.23: what the key watcher goes by (it has its own thread: it may be read while this one is busy, so it is the state as it was last seen)
+        keyWatch.setKey (keywatch::virtualKeyOf (spaceKey.code), spaceKey.ctrl, spaceKey.shift, spaceKey.alt);
+        auto* modal = juce::Component::getCurrentlyModalComponent();
+        const bool menuOpen = modal != nullptr && dynamic_cast<juce::TopLevelWindow*> (modal) == nullptr;     // (a menu, a call-out: Space is theirs)
+        spaceIsTransport.store (fg && ! typingInTextBox() && ! menuOpen && juce::TopLevelWindow::getActiveTopLevelWindow() != nullptr, std::memory_order_relaxed);
+    }
     if ((! spacePressed && ! rPressed) || typingInTextBox()) return;
     if (juce::TopLevelWindow::getActiveTopLevelWindow() == nullptr) return;     // a Windows dialog of its own (a file chooser ...) is in front: typing there is typing
     if (spacePressed && engine.isRecording())

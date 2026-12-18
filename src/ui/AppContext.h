@@ -1,5 +1,7 @@
 #pragma once
 #include "../core/TalkbackKey.h"
+#include "../core/KeyWatch.h"
+#include "../core/SpacePresses.h"
 #include "../core/PreampMemory.h"
 #include "Uikit.h"
 #include "WaveColor.h"
@@ -76,12 +78,25 @@ struct AppContext : private juce::Timer, private juce::ChangeListener
     /** 3.67.0: a take records, or is being finished on the disk (kept by the watcher in AppContext's constructor): the background readers of take
         files - the waveform colours', the tuning line's - hold off while it is true. (Declared before them: they read it from their threads.) */
     std::atomic<bool> takesBusy { false };
-    bool waveColour = false;
+    bool waveColour = false;                             // (4.2.23: true while ANY window has its WaveColour on - see waveColourOn)
+    /** 4.2.23 (asked for on 18 December 2026: "can we make it so that the colour WAV profiles are switched on and off individually per take or edit
+        window, at the moment it seems like it is a global switch? each window should be able to display it's own preference"): WaveColour is each
+        take window's and each edit window's own, off until it is switched on there, and kept with the project the way a window's place is
+        (Project::windowBounds, "wavecolour:" and the window's id). */
+    bool waveColourOn (const juce::Uuid& windowId) const { return project.windowBounds.count (waveColourKey (windowId)) != 0; }
+    void setWaveColourOn (const juce::Uuid& windowId, bool on);
+    void refreshAnyWaveColour();                         // after a project is opened, or a switch: waveColour, and the engine's feed for takes being recorded
+    static juce::String waveColourKey (const juce::Uuid& windowId) { return "wavecolour:" + windowId.toString(); }
+    // 4.2.23: colours that arrive are shown at most twice a second (once a second while more are on their way). Every file that was ready used
+    // to tell every window at once - a take window of an orchestral project asks for hundreds, and the windows drew themselves over and over
+    // (the log of 18 December 2026: 25 slow redraws in 12 seconds, and Space waiting behind them).
+    bool coloursArrived = false; juce::uint32 coloursShownAt = 0;
+    void showArrivedColours();
     WaveColorCache waveColors;
     /** 3.59.0: WaveColour while a take records - the engine feeds what it records (setLiveFeeds, while WaveColour is on) and this colours it as
         it comes in; a finished take's colours go straight to waveColors (see takeInFinishedTakes). */
     LiveWaveColours liveColours;
-    void setWaveColour (bool on) { waveColour = on; engine.setLiveFeeds (waveColour || tuningShow); project.sendChangeMessage(); }
+    void setWaveColour (bool on);                        // (4.2.23: the window in front - or the take window used last; the remote control's button, and the weighting menu)
     /** 3.63.0 (asked for on 23 November 2026): the tuning line (src/ui/TuningLine.h) - the ensemble's tuning across each take, in a lane under the
         take banners of the take and edit windows. Shown or hidden (the Tuning button; remembered on this computer); Absolute (cents from A = the Hz
         set) or Relative (from the take's starting pitch; in an edit, from the edit's) and the tracks it is measured from are the project's own
@@ -107,9 +122,9 @@ struct AppContext : private juce::Timer, private juce::ChangeListener
         (knockweight, src/ui/WaveColor.h). The same in every window; remembered on this computer; the WaveColour button's right-click menu. */
     int waveKnock = 0;
     void setWaveKnock (int weight);
-    void showWaveColourMenu (juce::Component* target);
+    void showWaveColourMenu (juce::Component* target, const juce::Uuid& windowId = juce::Uuid::null());      // (4.2.23: the window whose colours a choice switches on)
     /** The colours of this file's waveform, or nothing while it is not wanted or not worked out yet (it is being worked out in the background). */
-    std::shared_ptr<const WaveColorData> waveColourOf (const juce::File& f) { return waveColour ? waveColors.get (f) : nullptr; }
+    std::shared_ptr<const WaveColorData> waveColourOf (const juce::Uuid& windowId, const juce::File& f) { return waveColourOn (windowId) ? waveColors.get (f) : nullptr; }
 
     // (3.15.0: the closing::Mark between the members log, as Fermata closes, how long each one took to go - see ClosingLog.h)
     closing::Mark closedProject { "project freed: mixers and plug-ins unloaded, preamp connections let go" };
@@ -242,6 +257,26 @@ struct AppContext : private juce::Timer, private juce::ChangeListener
         being typed in, not with Shift / Ctrl / Alt held, not in a window whose R has its own job (the edit window, the process windows), and only
         while Fermata is the program in front. */
     void pollTransportKeys();
+    // ---- 4.2.23: Space while the screen is busy (core/SpacePresses.h has the story). keyWatch sees the key from a thread of its own and silences
+    //      what plays at once (never a recording); the stop is finished here when this thread is free. And one press is one action: every window's
+    //      Space goes through spacePressSkipped() (it is what spaceIsForRecording() asks), which drops a press made while an earlier one had not
+    //      been answered yet. A press that had to wait is written to the log with how long.
+    KeyWatch keyWatch;
+    SpacePresses spacePresses;                                        // (this thread's)
+    static constexpr int kSpaceLateMs = 150, kSpaceGraceMs = 300;     // a press that waited this long "had to wait"; then a moment more counts as before its answer
+    static constexpr int kSpaceSkewMs = 32;                           // the watcher's clock reading and the time on the press's own key message: two ticks apart at most
+    int quickStops = 0;                                               // the stops the watcher made, counted: a window that plays again by itself when its sound ENDS (the Trim
+                                                                      // window's Loop) does not after one of these - it was a stop by hand
+    std::atomic<bool> spaceIsTransport { false };                     // Space would play or stop now: no text box has the keyboard, no menu is open, a window of ours is in front
+    std::atomic<bool> quickStopBegun { false };                       // the watcher silenced what played: finishQuickStop has it to finish
+    std::atomic<juce::uint32> quickStopTick { 0 };                    // ... for a press it saw then
+    std::shared_ptr<std::atomic<bool>> watchAlive = std::make_shared<std::atomic<bool>> (true);
+    void watchedSpacePressed (juce::uint32 at);                       // ON THE WATCHER'S THREAD
+    void finishQuickStop();
+    bool spacePressSkipped();                                         // a window's Space handler asks before it plays or stops: true = not this window's to act on
+    /** For tools/fit-check only: the watcher's stop finished by this thread with nothing playing (it must not mind), and the presses it then
+        answers - the one the watcher saw is dropped, one made after it is carried out. What it found, for the log. */
+    juce::String checkQuickStopFinish();
     bool spaceWasDown = false, rWasDown = false;
     bool spaceHeldAfterStop = false;                     // the Space that stopped a recording is still held: no window acts on it
     static bool typingInTextBox();
@@ -266,7 +301,7 @@ struct AppContext : private juce::Timer, private juce::ChangeListener
     /** Arm All / Arm None in one key: 0 no track is armed, 1 some are, 2 all are; the toggle arms all, or disarms all when they all are armed (not while recording). */
     int armState() const;
     void remoteArmToggle();
-    void remoteWaveColour() { setWaveColour (! waveColour); }
+    void remoteWaveColour() { const auto id = counterTakeWindow(); if (! id.isNull()) setWaveColourOn (id, ! waveColourOn (id)); }      // (4.2.23: the take window in front, or the one used last)
     /** The levels of the stage speaker panel were changed from outside (the Stream Deck): the engine takes them. */
     void applyStageMix() { engine.setStageMix (project.stageGainDb, project.stagePan, project.stagePlaybackDb, project.stageOutputDb, project.stageClickDb, project.stagePipeDb); }
     // ---- the control surface (an Avid S1 or any other Mackie Control surface, over MIDI): see Surface.h. Owned by the application. ----

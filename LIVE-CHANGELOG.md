@@ -8,6 +8,15 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.52
+Built 18 December 2026 (the conversation for both programs), with fermata 4.2.23. Nothing of fermata:Live's own changed.
+
+- **Shared:** `src/core/AudioEngine.h`, `.cpp` - a quick stop of what plays that any thread may ask for (`askQuickStop`; refused while
+  a take records, and ignored by the audio thread then); `src/core/SpacePresses.h`, `src/core/KeyWatch.h` (new) and the watcher's
+  Windows calls in `src/core/CoreReservation.cpp` - fermata's Space, watched from a thread of its own; `src/ui/WaveColor.h` - a file's
+  size is asked of the disk at most once in ten seconds, not at every redraw. fermata:Live starts no watcher and never asks for a
+  quick stop: its recorder is as it was.
+
 ## 0.10.51
 Built 16 December 2026 (the conversation for both programs), with fermata 4.2.21.
 

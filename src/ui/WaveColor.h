@@ -121,12 +121,31 @@ public:
         std::lock_guard<std::mutex> lock (m);
         done.clear();
         queue.clear(); pending.clear();                                       // (3.58.0: what was still waiting is not worked out for a project that has gone)
+        sizes.clear();
     }
+
+    /** 4.2.23: a file's size - it is part of the name its colours are kept under, so that a file written again is coloured again - as the disk
+        gave it at most kSizeAskMs ago. get() is called for every waveform of every redraw, and used to ask the disk every time: a take window
+        of an orchestral project asks 150 times a redraw, and while the disk was busy each question took milliseconds (the log of 18 December
+        2026: "waveform lookup 224 ms (168)", the main thread "mostly waiting"). Message thread (as get, put and forget are). */
+    juce::int64 sizeOf (const juce::File& f, bool askNow = false)
+    {
+        const auto path = f.getFullPathName();
+        const auto now = juce::Time::getMillisecondCounter();
+        if (! askNow) if (auto it = sizes.find (path); it != sizes.end() && now - it->second.second < (juce::uint32) kSizeAskMs) return it->second.first;
+        const auto size = f.getSize();
+        ++sizeQuestions;
+        if (sizes.size() > 20000) sizes.clear();                              // (a very long run over very many files: start again rather than grow for ever)
+        sizes[path] = { size, now };
+        return size;
+    }
+    static constexpr int kSizeAskMs = 10000;
+    int sizeQuestionsAsked() const noexcept { return sizeQuestions; }         // (the tests)
 
     std::shared_ptr<const WaveColorData> get (const juce::File& f)
     {
         if (! alive->load()) return nullptr;
-        const auto key = f.getFullPathName() + "|" + juce::String (f.getSize());
+        const auto key = f.getFullPathName() + "|" + juce::String (sizeOf (f));      // (4.2.23: not asked of the disk at every redraw)
         const auto dir = folder ? folder() : juce::File();                    // (here, on the message thread: never from the job)
         std::lock_guard<std::mutex> lock (m);
         auto it = done.find (key);
@@ -149,7 +168,7 @@ public:
     void put (const juce::File& f, std::shared_ptr<WaveColorData> d)
     {
         if (d == nullptr || d->argb.empty() || ! alive->load()) return;
-        const auto key = f.getFullPathName() + "|" + juce::String (f.getSize());
+        const auto key = f.getFullPathName() + "|" + juce::String (sizeOf (f, true));      // (a file just finished: its size now)
         const auto dir = folder ? folder() : juce::File();
         {
             std::lock_guard<std::mutex> lock (m);
@@ -164,7 +183,7 @@ public:
     /** Forgets what was worked out for this file (the next draw works it out again from the audio). */
     void forget (const juce::File& f)
     {
-        const auto key = f.getFullPathName() + "|" + juce::String (f.getSize());
+        const auto key = f.getFullPathName() + "|" + juce::String (sizeOf (f, true));      // (written again, perhaps: its size now)
         std::lock_guard<std::mutex> lock (m);
         done.erase (key);
     }
@@ -353,6 +372,8 @@ private:
     std::mutex m;
     std::map<juce::String, std::shared_ptr<const WaveColorData>> done;
     std::set<juce::String> pending;
+    std::map<juce::String, std::pair<juce::int64, juce::uint32>> sizes;       // 4.2.23 (message thread): path -> its size, and when the disk was asked
+    int sizeQuestions = 0;
     std::vector<Request> queue;                     // (3.58.0) waiting, the newest at the back
     int running = 0;                                // workers under way (both guarded by m)
     int maxWorkers = 1;

@@ -6,6 +6,77 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.2.23
+Built 18 December 2026 (the conversation for both programs), with Claude Fable. Space always answers; the redraw storm; WaveColour for
+each window; the Trim window's waveforms at a fixed size.
+
+Reported on 18 December 2026, with the log of it: "I just had a hang, again, where I pressed spacebar and the program didn't stop or
+pause." Then: "it may have been due to building colour wav profiles ... can't the colour wav profiles be built and then stored so it
+doesn't take loads of processing time each time they are turned on and off? And also, can we make it so that the colour WAV profiles are
+switched on and off individually per take or edit window, at the moment it seems like it is a global switch? each window should be able
+to display it's own preference. Finally, I want to have it so that in the trim window, the size of the waveform is fixed, it doesn't auto
+change size to fit the display which seems to happen. There could be some buttons there to change the size of both in and out streams
+together (they should always have the same relative size so the user can see any differences immediately)". And: "It's great that the
+audio never cracks BUT, how can we make sure that the spacebar stop & start / play and stop button doesn't stop working mid editing?"
+Then: "perfect, builld it please".
+
+**What the log showed.** For twelve seconds the main thread drew the edit window and a take window over and over - 25 slow redraws,
+each 0.2 to 0.9 s, most of that time spent waiting on the disk - and a press of Space waited its turn behind them. The audio thread was
+never late.
+
+- **Space stops what plays at once, however busy the screen is.** The key that plays and stops (Space, unless it was changed) is now
+  also watched from a thread of its own. When it goes down while something plays, the sound stops at the audio thread's next block;
+  the main thread finishes the stop - the playhead where the sound stopped, the windows told - as soon as it is free.
+- **Never a recording.** The watcher does nothing while a take records: Space stops a recording as it always has, through the main
+  thread. The engine refuses the quick stop while it records, and the audio thread ignores it then.
+- **One press is one action.** A press that could not be answered at once used to be pressed again - and when the screen was free both
+  were carried out: stop, and start again. A press made before the press before it had been answered is now dropped.
+- **In the Trim window, with Loop lit**, a stop the watcher made is a stop by hand: the audition does not start again. And the
+  spectral editor's Space now goes the same way as every other window's (it was the one that did not ask whether the press was a
+  recording's, or one already answered).
+- **Starting** still needs the main thread (the play is prepared there): in a busy moment it starts when the thread is free. The Play
+  and Stop buttons on the screen are mouse clicks and wait for the screen as before - less of a wait now:
+- **The redraw storm is gone.** Every file whose colours were ready told every window to draw itself, at once: a take window of an
+  orchestral project asks for hundreds. Colours that arrive are now shown at most twice a second (once a second while more are on
+  their way).
+- **Drawing no longer asks the disk about every file.** With WaveColour on, every waveform of every redraw asked the disk for its
+  file's size (it is part of the name the colours are kept under). The size is now asked at most once in ten seconds for a file.
+- **The colours were already stored** - each file is coloured once, kept in the project's Waveforms folder and in memory - so switching
+  WaveColour off and on did not build them again. That part needed no change.
+- **WaveColour is each window's own.** Every take window and every edit window has its own rainbow button, off until it is switched on
+  there, kept with the project. The remote control's button switches the take window used last.
+- **The Trim window's waveforms have a fixed size.** They used to be made as high as the loudest moment in view allowed, so the same
+  music grew and shrank with every move and zoom. Now the size stays as set; **Waves +** and **Waves -** (at the right-hand end of
+  the Accept row; also the . and , keys) change it for both streams together, which always have the same size, so a difference
+  between them shows. As it opens, a sound at -12 dB just fills its lane.
+- The log says when Space had to wait and for how long ("Transport: Space waited 412 ms for the screen"), when the watcher stopped the
+  sound first, and when a repeated press was dropped.
+- Not built, after a closer look: colouring a fix's new files from the sound in memory. Those files are a few seconds long and take a
+  fraction of a second to colour; what hurt was each of the 42 making every window redraw, which the rate limit above ends.
+- **Shared:** `src/core/AudioEngine.h`, `.cpp` - `askQuickStop`, `quickStopPending`, `playedForMs`; `src/core/SpacePresses.h` and
+  `src/core/KeyWatch.h` (new); `src/core/CoreReservation.cpp` - the watcher's Windows calls; `src/ui/WaveColor.h` -
+  `WaveColorCache::sizeOf`. fermata:Live does not start the watcher and never asks for a quick stop.
+
+### Checked here
+- The core tests, all of them (ALL TESTS PASSED), with a new part for this: something plays in a loop, the quick stop is asked from
+  another thread, the output is silent from the next block and the position stands still; a new play clears it; while a take records
+  it is refused and the recording goes on; and the bookkeeping of the presses (a press made before its predecessor was answered is
+  dropped, one made after it is carried out, also across the clock's wrap-around).
+- The windows, built and opened off screen at 1920 x 1040 and 1280 x 720, checking themselves in the log - all "as it should be" at
+  both sizes: WaveColour on in the edit window leaves the take window's off, and the other way round, and is kept with the project
+  for that window alone; the Trim window's waveforms are the same size as it opens, zoomed in and zoomed out (4.00, 4.00, 4.00) and
+  Waves + makes both streams 1.4 times as high, Waves - puts them back; with Loop lit, a stop made by the watcher does not start the
+  audition again; the main thread's half of the quick stop (the engine refuses with nothing playing, a stop the watcher began is
+  finished, the press it answered is not carried out again, a press made after it is). 4.2.22's track heads and 4.2.19's Trim undo
+  were checked again in the same run. Nothing new is cut off or overlapping at either size (at 1280 x 720 the edit window's
+  "1 Take ..." read-out is cut as it was before).
+- The Windows-only code compiled against stand-in headers ("Windows code: OK"); the key map, compatibility and fermata:Live tests
+  pass.
+- **Not checked, because it cannot be here:** the watcher itself. It is Windows' own way of reading a key and the time on a key
+  message, compiled against stand-ins and never run - the first real run is on your computer. Nothing was heard, no real hand
+  pressed a key or a button, and how much quicker the windows draw on a 42-track project was not measured.
+- The six pre-delivery checks were not run for this build (last run: 4.2.22, all passed).
+
 ## 4.2.22
 Built 18 December 2026 (the conversation for both programs), with Claude Fable. fermata only: which track is which, in the left-hand
 column of the take and edit windows.

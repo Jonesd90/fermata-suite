@@ -1,5 +1,6 @@
 #include "CoreReservation.h"
 #include "CrashReport.h"
+#include "KeyWatch.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -803,6 +804,38 @@ void CoreReservation::lowerThisThread() noexcept
 {
 #if FERMATA_CPU_WINDOWS
     SetThreadPriority (GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);       // (4.2.18) one step below the rest of the program; disk and memory as they are
+#endif
+}
+
+// ======================================================================================================= 4.2.23: a key watched from its own thread (KeyWatch.h)
+juce::uint32 keywatch::tick() noexcept
+{
+#if FERMATA_CPU_WINDOWS
+    return (juce::uint32) GetTickCount();
+#else
+    return juce::Time::getMillisecondCounter();
+#endif
+}
+juce::uint32 keywatch::messageTick() noexcept
+{
+#if FERMATA_CPU_WINDOWS
+    return (juce::uint32) GetMessageTime();                 // (the message this thread took from its queue last: the one being handled)
+#else
+    return juce::Time::getMillisecondCounter();
+#endif
+}
+bool keywatch::keyIsDown (int virtualKey, bool ctrl, bool shift, bool alt) noexcept
+{
+#if FERMATA_CPU_WINDOWS
+    if (virtualKey <= 0 || virtualKey > 0xff) return false;
+    DWORD pid = 0;
+    const HWND front = GetForegroundWindow();
+    if (front == nullptr || GetWindowThreadProcessId (front, &pid) == 0 || pid != GetCurrentProcessId()) return false;      // another program is in front: its key, not ours
+    auto down = [] (int vk) { return (GetAsyncKeyState (vk) & 0x8000) != 0; };                                              // (the key as it is NOW: no message queue is asked)
+    return down (virtualKey) && down (VK_CONTROL) == ctrl && down (VK_SHIFT) == shift && down (VK_MENU) == alt;
+#else
+    juce::ignoreUnused (virtualKey, ctrl, shift, alt);
+    return false;
 #endif
 }
 } // namespace td

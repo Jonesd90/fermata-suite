@@ -134,3 +134,12 @@ typedef long long LPARAM; typedef BOOL (*WNDENUMPROC) (HWND, LPARAM);
 #endif
 HWND GetForegroundWindow(); DWORD GetWindowThreadProcessId (HWND, LPDWORD); BOOL IsWindow (HWND); BOOL IsWindowVisible (HWND); BOOL IsIconic (HWND);
 BOOL SetForegroundWindow (HWND); BOOL EnumWindows (WNDENUMPROC, LPARAM); int GetWindowTextW (HWND, LPWSTR, int);
+// (fermata 4.2.23, KeyWatch.h: a key watched from its own thread, and the clock a key message carries)
+typedef short SHORT;
+SHORT GetAsyncKeyState (int); DWORD GetTickCount(); LONG GetMessageTime();
+#ifndef VK_CONTROL
+ #define VK_CONTROL 0x11
+#endif
+#ifndef VK_MENU
+ #define VK_MENU 0x12
+#endif

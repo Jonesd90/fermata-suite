@@ -420,6 +420,49 @@ public:
                 juce::Timer::callAfterDelay (700, [] { if (auto* w = findEditWindow()) w->checkStep ("heads-lanes"); });
                 juce::Timer::callAfterDelay (6000, [this, edit] { if (auto* e = app.project.findEdit (edit)) e->automationOn = false; });       // (the lanes away again, for the scenes after this one)
             });
+            // 4.2.23: WaveColour is each window's own - the edit window's switched on (the take window's stays off), then the other way round, read
+            // from the two windows' rainbow buttons. The Trim window's waveforms at a fixed size, and its Waves + / - buttons. And the main
+            // thread's part of Space's quick stop (the watcher itself is Windows' - and nothing plays here).
+            add ("wavecolour-windows", [this, take, edit]
+            {
+                if (app.showTakeWindow) app.showTakeWindow (take);
+                if (app.showEdit) app.showEdit (edit);
+                app.setWaveColourOn (take, false); app.setWaveColourOn (edit, true);
+                auto lit = [] (juce::Component* w) -> int
+                {
+                    std::function<RainbowButton* (juce::Component&)> in = [&] (juce::Component& c) -> RainbowButton*
+                    {
+                        if (auto* b = dynamic_cast<RainbowButton*> (&c)) return b;
+                        for (auto* k : c.getChildren()) if (auto* b = in (*k)) return b;
+                        return nullptr;
+                    };
+                    auto* b = w != nullptr ? in (*w) : nullptr;
+                    return b == nullptr ? -1 : b->getToggleState() ? 1 : 0;
+                };
+                juce::Timer::callAfterDelay (700, [this, take, edit, lit]
+                {
+                    const int e1 = lit (findEditWindow()), t1 = lit (findTakeWindow());
+                    const bool any1 = app.waveColour;
+                    app.setWaveColourOn (edit, false); app.setWaveColourOn (take, true);
+                    juce::Timer::callAfterDelay (600, [this, take, edit, lit, e1, t1, any1]
+                    {
+                        const int e2 = lit (findEditWindow()), t2 = lit (findTakeWindow());
+                        const bool kept = app.project.windowBounds.count ("wavecolour:" + take.toString()) == 1 && app.project.windowBounds.count ("wavecolour:" + edit.toString()) == 0;
+                        app.setWaveColourOn (take, false);
+                        const bool ok = e1 == 1 && t1 == 0 && e2 == 0 && t2 == 1 && any1 && kept && ! app.waveColour;
+                        juce::Logger::writeToLog (juce::String ("check: wavecolour - the edit window's on: its button ") + (e1 == 1 ? "lit" : "NOT lit") + ", the take window's " + (t1 == 0 ? "dark" : "NOT dark")
+                                                  + "; then the take window's on and the edit window's off: " + (t2 == 1 && e2 == 0 ? "the other way round" : "NOT the other way round")
+                                                  + "; kept with the project for the take window alone: " + (kept ? "yes" : "NO") + (ok ? ": as it should be" : ": WRONG"));
+                    });
+                });
+            });
+            if (! region.isNull()) add ("trim-waves", [this, edit]
+            {
+                fxJoins (edit, true);
+                if (auto* e = app.project.findEdit (edit); e != nullptr && e->regions.size() >= 2 && app.showTrim) app.showTrim (edit, e->regions[1].id, false);
+                juce::Timer::callAfterDelay (700, [] { if (auto* c = findTrim()) c->checkStep ("waves"); });
+            }, { "Loop" });
+            add ("space-quickstop", [this] { juce::Logger::writeToLog (app.checkQuickStopFinish()); });
             add ("takelist", [this]
             {
                 if (app.project.takeWindows.empty() || ! app.showTakeList) return;

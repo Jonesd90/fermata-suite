@@ -223,6 +223,23 @@ public:
         everything is done here, as it always was, and the sessions handed off earlier are waited for too: when it returns, no file that was
         playing is open any more (a process window deletes its preview files straight after). */
     void stopPlayback (bool handOff = false);
+    /** 4.2.23 (asked for on 18 December 2026: "how can we make sure that the spacebar stop & start / play and stop button doesn't stop working mid
+        editing?" - a press of Space had waited behind seconds of drawing). ANY THREAD: what plays falls silent at the next audio block, exactly
+        as it does when stopPlayback takes the session away - but the session stays, and its place stays where the sound stopped, until the
+        message thread calls stopPlayback (which it must: isPlaying() is still true). False, and nothing done, while a take records - nothing
+        new may reach a recording - or when nothing plays. The audio thread reads one flag more; nothing is allocated, locked or waited for. */
+    bool askQuickStop() noexcept
+    {
+        if (isRecording() || playback.load (std::memory_order_acquire) == nullptr) return false;
+        quickStop.store (true, std::memory_order_release);
+        return true;
+    }
+    bool quickStopPending() const noexcept { return quickStop.load (std::memory_order_acquire); }
+    /** How long what plays has been playing (ms; 0 when nothing plays). Any thread. */
+    int playedForMs() const noexcept
+    {
+        return playback.load (std::memory_order_acquire) != nullptr ? (int) juce::jmin ((juce::uint32) 0x3fffffff, juce::Time::getMillisecondCounter() - playStartedMs.load (std::memory_order_relaxed)) : 0;
+    }
     /** Waits (at most ms) until the sessions handed off by Stop have been freed, their files closed. True when none is left. */
     bool waitForStoppedPlays (int ms);
     /** 3.26.0: the automation of the edit that plays changed (a point drawn, moved or deleted): 'next' (null = it has none any more) takes over from the plan
@@ -624,6 +641,8 @@ private:
     std::atomic<juce::uint64> planLatencySig { 0 };
     std::atomic<RecordingSession*> rec { nullptr };
     std::atomic<PlaybackSession*> playback { nullptr };
+    std::atomic<bool> quickStop { false };            // 4.2.23: askQuickStop - the audio thread leaves the session alone from its next block (cleared by stopPlayback / startPlayback)
+    std::atomic<juce::uint32> playStartedMs { 0 };    //         when the session playing now was started (juce::Time::getMillisecondCounter)
     std::atomic<PreRoll*> preRollPtr { nullptr };
     std::atomic<bool> sessionMode { false };
     std::atomic<int> preRollSeconds { kPreRollDefault };

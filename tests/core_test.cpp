@@ -70,6 +70,7 @@
 #include "../src/ui/WaveThumb.h"
 #include "../src/ui/OnceSavedBin.h"
 #include "../src/core/PictureChannels.h"
+#include "../src/core/SpacePresses.h"
 #include <cstdio>
 #include <thread>
 #include <set>
@@ -1848,6 +1849,104 @@ int main()
             sf.deleteFile();
         }
         rig.inGain = 0.5f;
+    }
+
+    SECTION ("4.2.23 Space while the screen is busy: the engine's quick stop (any thread; never a recording), and one press is one action");
+    {
+        rig.inGain = 0.0f;                                    // silent inputs: any output now comes from the disk
+        auto* gg = tw.findGroup (gid1);
+        std::vector<int> counts; for (auto& t : p.tracks) counts.push_back (t.channelCount());
+        auto play = [&]                                       // (round and round: the take is only 100 blocks long)
+        {
+            const auto err = eng.startPlayback (std::make_unique<PlaybackSession> (counts, segmentsForTake (p, *gg), 0, gg->lengthSamples, 48000.0, eng.getMaxBlock()));
+            eng.setPlaybackLooping (true);
+            return err;
+        };
+        auto heard = [&] { std::vector<double> lv; rig.run (eng, 20, &lv); return lv[0] + lv[2]; };
+        CHECK (! eng.askQuickStop() && ! eng.quickStopPending() && eng.playedForMs() == 0);              // nothing plays: nothing to stop
+        CHECK (play().isEmpty() && eng.isPlaying());
+        rig.run (eng, 10);
+        CHECK (heard() > 1e-3);
+        juce::Thread::sleep (5); CHECK (eng.playedForMs() >= 5 && eng.playedForMs() < 60000);
+        // ---- asked from another thread (as the watcher does): silent from the next block, the session and its place kept
+        { std::thread t ([&] { CHECK (eng.askQuickStop()); }); t.join(); }
+        CHECK (eng.quickStopPending() && eng.isPlaying());                                               // (still "playing": the main thread has the stop to finish)
+        rig.run (eng, 2);
+        const double at = eng.playbackSeconds();
+        CHECK (heard() < 1e-6 && heard() < 1e-6);
+        CHECK (eng.playbackSeconds() == at && at > 0.0);                                                 // the place where the sound stopped: the playhead is put there
+        CHECK (! eng.playbackFinished());
+        // ---- the main thread finishes it: stopped as by any Stop, and the next play is heard
+        eng.stopPlayback (true);
+        CHECK (! eng.isPlaying() && ! eng.quickStopPending() && eng.playedForMs() == 0);
+        CHECK (heard() < 1e-6);
+        CHECK (play().isEmpty()); rig.run (eng, 10);
+        CHECK (heard() > 1e-3 && ! eng.quickStopPending());
+        eng.stopPlayback();
+        // a quick stop asked for when the play has just gone (the two threads at the same moment) does not silence the next play
+        CHECK (play().isEmpty()); rig.run (eng, 10);
+        CHECK (eng.askQuickStop()); eng.stopPlayback (true); CHECK (! eng.quickStopPending());
+        CHECK (! eng.askQuickStop());                                                                    // (nothing plays now)
+        CHECK (play().isEmpty()); rig.run (eng, 10);
+        CHECK (heard() > 1e-3);
+        // ---- never while a take records: refused, and what plays beside the recording plays on
+        p.findTrack (violinId)->setArmed (true);
+        CHECK (eng.startRecording (tw).isEmpty() && eng.isRecording() && eng.isPlaying());
+        CHECK (! eng.askQuickStop() && ! eng.quickStopPending());
+        rig.run (eng, 10);
+        CHECK (heard() > 1e-3);
+        { const auto gidQ = eng.stopRecording(); juce::ignoreUnused (gidQ); CHECK (eng.waitForFinishedTakes (10000)); eng.reapFinishedTakes(); }
+        p.findTrack (violinId)->setArmed (false);
+        eng.stopPlayback();
+        rig.inGain = 0.5f;
+
+        // ---- one press is one action (SpacePresses: the times are milliseconds on the key messages' clock)
+        using SP = SpacePresses;
+        {   // the screen is free: every press is carried out
+            SP s;
+            CHECK (s.take (1000)); s.done (1003);
+            CHECK (s.take (1400)); s.done (1402);
+            CHECK (s.take (1403));                                    // (a quick double press, each answered before the next was made: both count)
+        }
+        {   // the screen was busy for 900 ms: Space at 0, again at 400 and 700 because nothing happened - one action
+            SP s;
+            CHECK (s.take (5000)); s.done (5900);
+            CHECK (! s.take (5400) && ! s.take (5700));
+            CHECK (s.take (5950)); s.done (5951);                     // one made after the answer counts again
+            CHECK (! s.take (5951) && s.take (5952));
+        }
+        {   // it was playing: the watcher silenced it 5 ms after the press. The press's own message, when its turn comes, is dropped (the stop is
+            // finished without it) - and a press made AFTER the sound stopped is the user's next wish: it is carried out, however late its turn
+            SP s;
+            s.watcherStopped (7005);
+            CHECK (s.quickStopUnfinished() && s.quickStopAt() == 7005);
+            s.quickStopFinished();
+            CHECK (! s.quickStopUnfinished());
+            CHECK (! s.take (7000));                                  // the press the watcher answered
+            CHECK (s.take (8500)); s.done (9000);                     // Space again, 1.5 s later, to play on: carried out when the screen was free at 9000
+            CHECK (! s.take (8800));                                  // ... and its impatient repeat is not
+        }
+        {   // the main thread got there first (no wait), the watcher's look at the same press comes after: nothing is undone
+            SP s;
+            CHECK (s.take (100)); s.done (102);
+            s.watcherStopped (101);                                   // (it would not be asked to - nothing plays any more - but if it were)
+            CHECK (! s.take (100) && ! s.take (102) && s.take (103));
+        }
+        {   // the clock wraps after 49 days
+            SP s;
+            CHECK (s.take (0xfffffff0u)); s.done (0xfffffffau);
+            CHECK (! s.take (0xfffffff5u) && s.take (0x00000010u));
+            s.done (0x00000020u);
+            CHECK (! s.take (0x00000018u) && s.take (0x00000021u));
+            CHECK (SP::later (5u, 0xfffffff0u) && ! SP::later (0xfffffff0u, 5u) && ! SP::later (7u, 7u));
+        }
+        // when the watcher may act
+        CHECK (SP::watcherMayStop (true, false, 300, true, false));
+        CHECK (! SP::watcherMayStop (true, true, 300, true, false));              // a take records: never
+        CHECK (! SP::watcherMayStop (false, false, 300, true, false));            // nothing plays
+        CHECK (! SP::watcherMayStop (true, false, 100, true, false));             // the press that started this play
+        CHECK (! SP::watcherMayStop (true, false, 300, false, false));            // typing, or another program in front
+        CHECK (! SP::watcherMayStop (true, false, 300, true, true));              // asked already
     }
 
     SECTION ("remote control: the Talk key (1 s hold) and the messages");

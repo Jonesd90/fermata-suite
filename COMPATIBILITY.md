@@ -381,3 +381,9 @@ copies it like everything else, which is fine.
     `src/core/PictureChannels.h` (new: `pictureChannels`, `pictureChannelsText`, `picchan::merged`); `SpectralRepair::spectrogram`'s
     `use` (`src/core/SpectralRepair.h`); in `src/ui/SpectralWindow.h` `RepairContext::pictureOff` / `keepPictureOff` (a program that
     keeps no choice leaves both empty - fermata:Live's Fixer does), `PictureChannelsPanel`, and `JobDialogBase::checkStep`.
+  - Still contract 3 (fermata 4.2.23, fermata:Live 0.10.52): one more kind of key in a project file's `"windowBounds"`,
+    `"wavecolour:<window id>"` = `"1"` - that take or edit window shows its waveforms in colour (missing: it does not). Shared code:
+    `AudioEngine::askQuickStop` / `quickStopPending` / `playedForMs` (`src/core/AudioEngine.h`, `.cpp`: any thread may ask what plays to
+    fall silent; refused while a take records); `src/core/SpacePresses.h` and `src/core/KeyWatch.h` (new), with `keywatch::tick`,
+    `messageTick` and `keyIsDown` defined in `src/core/CoreReservation.cpp`; `WaveColorCache::sizeOf` (`src/ui/WaveColor.h`).
+    fermata:Live uses none of the new calls.

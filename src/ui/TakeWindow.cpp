@@ -534,7 +534,7 @@ public:
               << (parts > 1 ? juce::String (parts) + " separate parts drawn; " : juce::String())
               << rows << " tracks shown, rows " << rowH << " high, " << takes << " takes, " << juce::String (pixelsPerSecond, 2) << " pixels a second, window "
               << viewport.getWidth() << " x " << viewport.getHeight()
-              << (app.waveColour ? ", WaveColour on" : "") << (app.waveCompress[AppContext::waveTake] > 0 ? ", compressed waveforms on" : "")
+              << (app.waveColourOn (windowId) ? ", WaveColour on" : "") << (app.waveCompress[AppContext::waveTake] > 0 ? ", compressed waveforms on" : "")
               << (app.isPlaying() ? ", playing" : "") << (app.engine.isRecording() ? ", recording" : "");
             if (auto* peer = getPeer()) { const auto e = peer->getAvailableRenderingEngines(); const int i = peer->getCurrentRenderingEngine(); if (juce::isPositiveAndBelow (i, e.size())) n << ", drawn by " << e[i]; }
             return n;
@@ -783,7 +783,7 @@ public:
                     juce::Graphics::ScopedSaveState ss (g); g.reduceClipRegion (r.reduced (1));
                     auto* th = thumbnailFor (tf.file);
                     const double total = th != nullptr ? th->getTotalLength() : 0.0;
-                    const auto wcd = app.waveColourOf (tf.file);
+                    const auto wcd = app.waveColourOf (windowId, tf.file);
                     profWave.next ("waveforms"); ++wavesDrawn;
                     if (total > 0.0 && ! directWave.draw (g, r.reduced (1), tf.file, 0.0, total, app.waveZoom, wcd.get(), grp.sampleRate, app.waveShape (AppContext::waveTake)))
                         drawThumbnailEnvelope (g, r.reduced (1), *th, 0.0, total, app.waveZoom, wcd.get(), app.waveShape (AppContext::waveTake));
@@ -1753,7 +1753,7 @@ private:
         juce::Graphics::ScopedSaveState clipState (g); g.reduceClipRegion (r);
         const juce::Colour plain (0xffffd6cc);
         setWaveColour (g, plain);
-        const auto feed = app.waveColour ? app.engine.getLiveFeed (trackId, groupId) : nullptr;
+        const auto feed = app.waveColourOn (windowId) ? app.engine.getLiveFeed (trackId, groupId) : nullptr;
         std::vector<juce::Colour> cols; bool coloured = false;              // (worked out for the first lane, the same for the others)
         // only the columns inside the clip (3.27.1: the whole take was walked - 14,400 columns of a 20-minute take, per track, 30 times a second - though
         // only the part on the screen is drawn; the finished waveform's drawers start from the clip the same way)
@@ -2581,7 +2581,7 @@ private:
         // 3.52.0: held behind a process window that is playing (HeldPicture.h): nothing here asks for a redraw until the play is over. Never
         // while this window records - a recording is always drawn.
         held.notePlaying (app.isPlaying());
-        if (app.waveColour && (app.engine.isRecording() || app.engine.anyFinishing()))
+        if (app.waveColourOn (windowId) && (app.engine.isRecording() || app.engine.anyFinishing()))
             app.liveColours.watch (app.engine.liveFeeds());                   // 3.59.0: the takes recording now are coloured as they come in
         {   // 3.63.0: the tuning line - its lane shown or hidden; the take recording here measured as it comes in; drawn again when a line is new
             const int want = wantLaneH();                                       // (3.72.0: folded, one thin line)
@@ -2837,9 +2837,9 @@ TakeWindowComponent::TakeWindowComponent (AppContext& a, const juce::Uuid& wid) 
     playheadMode.setWantsKeyboardFocus (false);
     addAndMakeVisible (playheadMode);
     waveColourBtn.setTooltip ("WaveColour. Lit: the waveforms are coloured by their sound. The hue is the pitch (red low, green middle, blue high); vivid colour is a clear note, pale colour is noise; BLACK is a thump below 100 Hz, such as a kicked mic stand (right-click: how readily a quieter knock is drawn black - Normal, Light, Medium, Strong). A take is coloured while it records, too, when this is lit before Record. Off: ordinary waveforms. (The same in every window.)");
-    waveColourBtn.onClick = [this] { app.setWaveColour (! app.waveColour); };
-    waveColourBtn.onMenu = [this] { app.showWaveColourMenu (&waveColourBtn); };      // 3.61.0: how readily a knock is drawn black
-    waveColourBtn.setToggleState (app.waveColour, juce::dontSendNotification);
+    waveColourBtn.onClick = [this] { app.setWaveColourOn (windowId, ! app.waveColourOn (windowId)); };      // (4.2.23: this window's own)
+    waveColourBtn.onMenu = [this] { app.showWaveColourMenu (&waveColourBtn, windowId); };      // 3.61.0: how readily a knock is drawn black
+    waveColourBtn.setToggleState (app.waveColourOn (windowId), juce::dontSendNotification);
     waveColourBtn.setWantsKeyboardFocus (false);
     addAndMakeVisible (waveColourBtn);
     waveCompressBtn.setTooltip ("Compressed waveforms (the picture only, never the sound). Lit: quiet passages are drawn much bigger and loud ones a little smaller, so music that swings from fff to ppp shows both. "
@@ -3560,7 +3560,7 @@ void TakeWindowComponent::timerCallback()
                                         : (recKey.valid() ? "REC [" + keymap::describe (recKey) + "]" : juce::String ("REC")));
     }
     if (playheadMode.getToggleState() != app.playheadFollows) playheadMode.setToggleState (app.playheadFollows, juce::dontSendNotification);
-    if (waveColourBtn.getToggleState() != app.waveColour) { waveColourBtn.setToggleState (app.waveColour, juce::dontSendNotification); repaint(); }
+    if (waveColourBtn.getToggleState() != app.waveColourOn (windowId)) { waveColourBtn.setToggleState (app.waveColourOn (windowId), juce::dontSendNotification); repaint(); }
     if (tuningBtn.getToggleState() != app.tuningShow) tuningBtn.setToggleState (app.tuningShow, juce::dontSendNotification);      // (3.63.0)
     if (shownKnock != knockweight::level().load()) { shownKnock = knockweight::level().load(); waveColourBtn.repaint(); }     // (3.61.0: its dots)
     if (waveCompressBtn.getToggleState() != (app.waveCompress[AppContext::waveTake] > 0)) { waveCompressBtn.setToggleState (app.waveCompress[AppContext::waveTake] > 0, juce::dontSendNotification); repaint(); }

@@ -1083,6 +1083,7 @@ void AudioEngine::process (const float* const* in, int numIn, float* const* out,
 
     // mixers (in chunks no larger than the scratch buffers)
     auto* ps = playback.load (std::memory_order_acquire);
+    if (ps != nullptr && rs == nullptr && quickStop.load (std::memory_order_relaxed)) ps = nullptr;      // 4.2.23: askQuickStop - as if it had been stopped (never while a take records)
     // Talkback playback: only while something is playing back. The processing mixer is then run with every live input OFF, so what it
     // produces can only be recorded audio, and its main output is copied aside for the TB pair.
     const bool tbPlayNow = ps != nullptr && tbPlay.load (std::memory_order_relaxed) && tbAny.load (std::memory_order_relaxed)
@@ -1959,6 +1960,8 @@ juce::String AudioEngine::startPlayback (std::unique_ptr<PlaybackSession> s, boo
     s->autoNow.store (s->automation.get(), std::memory_order_release);
     s->start (waitForPreload);
     playSession = std::move (s);
+    quickStop.store (false, std::memory_order_release);                     // (4.2.23: a quick stop asked for after the last play had gone)
+    playStartedMs.store (juce::Time::getMillisecondCounter(), std::memory_order_relaxed);
     playback.store (playSession.get(), std::memory_order_release);
     return {};
 }
@@ -2047,8 +2050,9 @@ void AudioEngine::serviceReplacedAutomation()
 
 void AudioEngine::stopPlayback (bool handOff)
 {
-    if (playSession == nullptr) { if (! handOff && ! destroying) waitForStoppedPlays (3000); return; }
+    if (playSession == nullptr) { quickStop.store (false, std::memory_order_release); if (! handOff && ! destroying) waitForStoppedPlays (3000); return; }
     playback.store (nullptr, std::memory_order_release);
+    quickStop.store (false, std::memory_order_release);                     // (4.2.23: after the session has gone - the audio thread never sees it back)
     if (handOff && playSession->automation == nullptr && replacedPlans.empty() && running.load() && ! destroying)
     {
         // a transport press: nothing to put back on this thread (automation hands its controls back here, once the audio thread has left it),

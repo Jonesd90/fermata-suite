@@ -288,6 +288,9 @@ public:
 
     void invalidate() { cacheKey = {}; repaint(); }
     float extraZoom = 1.0f;                                  // the . and , keys
+    /** For tools/fit-check only: how many lane-halves a full-scale sample is drawn (the fixed size times the chosen one), and the cache made now. */
+    float checkSize() const { return scale * extraZoom; }
+    void checkBuild() { juce::Image img (juce::Image::ARGB, juce::jmax (1, getWidth()), juce::jmax (1, getHeight()), true); juce::Graphics g (img); paint (g); }
     float shape = 1.0f;                                      // 3.27.0: compressed waveforms (waveshape; 1 = plain)
 
 private:
@@ -404,10 +407,15 @@ private:
         auto blank = [&] (Cache& c) { c.lo.assign ((size_t) juce::jmax (1, w), 0.0f); c.hi = c.lo; };
         if (hasA) build (owner.readerA(), A, owner.fileStartA(), cacheA); else blank (cacheA);
         if (hasB) build (owner.readerB(), B, owner.fileStartB(), cacheB); else blank (cacheB);
-        float peak = 0.05f;
-        for (auto* c : { &cacheA, &cacheB }) for (size_t i = 0; i < c->lo.size(); ++i) peak = juce::jmax (peak, std::abs (c->lo[i]), std::abs (c->hi[i]));
-        scale = 0.92f / peak;
+        // 4.2.23 (asked for on 18 December 2026: "in the trim window, the size of the waveform is fixed, it doesn't auto change size to fit the
+        // display which seems to happen. There could be some buttons there to change the size of both in and out streams together (they should
+        // always have the same relative size so the user can see any differences immediately)"): the waveforms used to be made as high as the
+        // loudest moment IN VIEW allowed, so the same music was drawn larger or smaller with every move and zoom of the view. Now one fixed size
+        // - a sound at a quarter of full scale (-12 dB) just fills its lane - times the size the user chose (the Waves + / - buttons, the . and ,
+        // keys: AppContext::trimWaveZoom, remembered). Both lanes have always shared one size, and still do.
+        scale = kFixedScale;
     }
+    static constexpr float kFixedScale = 4.0f;
 
     void drawLane (juce::Graphics& g, juce::Rectangle<int> lane, const Cache& c, const EditRegion& r, double centre, double viewSamples,
                    juce::Colour colour, const juce::String& title)
@@ -539,6 +547,12 @@ TrimComponent::TrimComponent (AppContext& a, const juce::Uuid& eid, const juce::
 
     zoomIn.onClick = [this] { zoomBy (1.0 / 1.5); };
     zoomOut.onClick = [this] { zoomBy (1.5); };
+    // 4.2.23: the waveforms' size - both streams together, always the same for the two, so a difference in level between them shows
+    wavesBigger.onClick = [this] { app.changeTrimWaveZoom (1.4f); };
+    wavesSmaller.onClick = [this] { app.changeTrimWaveZoom (1.0f / 1.4f); };
+    wavesBigger.setTooltip ("Bigger waveforms - both streams together, so their sizes can always be compared. The size stays as you set it: it no longer changes with what is in view. Key: .");
+    wavesSmaller.setTooltip ("Smaller waveforms - both streams together. Key: ,");
+    for (auto* b : { &wavesBigger, &wavesSmaller }) { addAndMakeVisible (b); b->setWantsKeyboardFocus (false); }
     centreButton.onClick = [this] { recentre(); };
     auditionButton.onClick = [this] { audition(); };
     origA.onClick = [this] { playOriginal (true); };
@@ -626,6 +640,44 @@ TrimComponent::TrimComponent (AppContext& a, const juce::Uuid& eid, const juce::
 
 void TrimComponent::checkStep (const juce::String& what)
 {
+    if (what == "waves")                                                  // 4.2.23: the waveforms' size is fixed - whatever is in view - and the two buttons change it for both streams
+    {
+        {   // a stop the Space watcher made is a stop by hand: with Loop lit, the audition does not start again
+            const bool loop = loopToggle.getToggleState(), was = wasAuditioning;
+            const int seen = seenQuickStops, asked = auditionsAsked;
+            loopToggle.setToggleState (true, juce::dontSendNotification);
+            wasAuditioning = true; seenQuickStops = app.quickStops; ++app.quickStops;
+            timerCallback();
+            const bool ok = auditionsAsked == asked && ! wasAuditioning;
+            juce::Logger::writeToLog (juce::String ("check: trim loop - after a stop made by the Space watcher, Loop does not start the audition again: ") + (ok ? "yes: as it should be" : "NO: WRONG"));
+            loopToggle.setToggleState (loop, juce::dontSendNotification); wasAuditioning = was; seenQuickStops = seen;
+        }
+        auto sizeNow = [this] { waves->repaint(); waves->checkBuild(); return waves->checkSize(); };
+        const float s0 = sizeNow();
+        zoomBy (1.0 / 1.5); const float s1 = sizeNow();
+        zoomBy (3.0);       const float s2 = sizeNow();
+        zoomBy (0.5);
+        const float z0 = app.trimWaveZoom;
+        wavesBigger.triggerClick();
+        juce::Component::SafePointer<TrimComponent> self (this);
+        juce::Timer::callAfterDelay (300, [self, s0, s1, s2, z0]
+        {
+            if (self == nullptr) return;
+            const float z1 = self->app.trimWaveZoom, s3 = self->waves->checkSize();
+            self->wavesSmaller.triggerClick();
+            juce::Timer::callAfterDelay (300, [self, s0, s1, s2, s3, z0, z1]
+            {
+                if (self == nullptr) return;
+                const float z2 = self->app.trimWaveZoom;
+                const bool fixed = s0 > 0.0f && s1 == s0 && s2 == s0;
+                const bool buttons = std::abs (z1 - z0 * 1.4f) < 0.01f * z0 && std::abs (z2 - z0) < 0.01f * z0 && std::abs (s3 - s0 * 1.4f) < 0.02f * s0;
+                juce::Logger::writeToLog ("check: trim waves - the size is " + juce::String (s0, 2) + " as it opens, " + juce::String (s1, 2) + " zoomed in and " + juce::String (s2, 2)
+                                          + " zoomed out (fixed: it used to follow the loudest moment in view); Waves + makes it " + juce::String (s3, 2) + " for both streams, Waves - puts it back"
+                                          + (fixed && buttons ? ": as it should be" : ": WRONG"));
+            });
+        });
+        return;
+    }
     const auto rf = refs();
     if (what != "undo" || ! rf.ok() || rf.A == nullptr || rf.B == nullptr) return;
     app.project.undoTick (false, true);                                   // (whatever was waiting from before the window opened)
@@ -965,6 +1017,9 @@ void TrimComponent::dragFinished()
 void TrimComponent::timerCallback()
 {
     const bool playing = app.isPlaying();
+    // 4.2.23: Space pressed while the screen was busy is answered by the watcher (AppContext::finishQuickStop), not by this window's own
+    // handler - a stop by hand all the same, so Loop must not take it for the audition reaching its end and start it again
+    if (wasAuditioning && seenQuickStops != app.quickStops) wasAuditioning = false;
     if (wasAuditioning && ! playing && loopToggle.getToggleState()) audition();    // loop
     wasAuditioning = wasAuditioning && playing;
     auditionButton.setButtonText (isAuditioning() ? "Stop  [F2]" : "Audition  [F2]");
@@ -1007,6 +1062,7 @@ void TrimComponent::closeGap()
 
 void TrimComponent::audition()
 {
+    ++auditionsAsked;
     const auto rf = refs();
     if (! rf.ok()) return;
     auto* e = rf.e;
@@ -1021,7 +1077,7 @@ void TrimComponent::audition()
     auto err = app.playEdit (editId, from, to);
     if (err.isEmpty()) app.playInfo.noFollow = true;          // auditioning a join must not move the edit window's playhead
     if (err.isNotEmpty()) { wasAuditioning = false; showError ("Audition", err); return; }
-    wasAuditioning = true;
+    wasAuditioning = true; seenQuickStops = app.quickStops;
 }
 
 void TrimComponent::playOriginal (bool outgoing)
@@ -1154,6 +1210,7 @@ void TrimComponent::resized()
     waveCompressBtn.setBounds (r1.removeFromLeft (34).reduced (0, 2));
 
     auto r2 = row (32);
+    wavesBigger.setBounds (r2.removeFromRight (76).reduced (2)); wavesSmaller.setBounds (r2.removeFromRight (76).reduced (2));      // (4.2.23: at the right-hand end - the row above is full at the size the window opens with)
     acceptButton.setBounds (r2.removeFromLeft (130).reduced (2));
     revertButton.setBounds (r2.removeFromLeft (125).reduced (2));
     r2.removeFromLeft (14);

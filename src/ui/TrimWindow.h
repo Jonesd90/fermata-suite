@@ -93,6 +93,7 @@ private:
     juce::Uuid levelRangeFor[2];                            // 3.43.0: the pieces the Level faders' ranges were last fitted to (a range widens for a piece raised beyond 12 dB)
     juce::Label levelACap, levelBCap;
     juce::ToggleButton normaliseBox { "Normalise volume over next take" };
+    juce::TextButton wavesBigger { "Waves +" }, wavesSmaller { "Waves -" };      // 4.2.23: the waveforms' size, both streams together
     juce::TextButton zoomIn { "Zoom +" }, zoomOut { "Zoom -" }, centreButton { "Centre on join" }, resetFade { "Reset crossfade" },
                      acceptButton { "Accept  [Enter]" }, revertButton { "Revert this join" },
                      prevButton { "<< Accept, previous fade  [" }, nextButton { "Accept, next fade  ] >>" },
@@ -103,5 +104,6 @@ private:
     juce::ToggleButton loopToggle { "Loop" }, slipLeftToggle { "Slip Left" }, slipRightToggle { "Slip Right" };
     CompressWaveButton waveCompressBtn;                     // 3.27.0: compressed waveforms (the picture only; the trim window's own setting since 3.90.0)
     bool wasAuditioning = false, updatingControls = false;
+    int seenQuickStops = 0, auditionsAsked = 0;                  // (4.2.23: the Space watcher's stops as they were when the audition began - see timerCallback)
 };
 } // namespace td
