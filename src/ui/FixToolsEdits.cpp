@@ -466,7 +466,8 @@ static void openRepair (AppContext& app, const juce::Uuid& eid, juce::Component*
     const auto fixFolder = app.project.audioFolder().getChildFile ("Fixes");
     const auto regionsCopy = std::make_shared<std::vector<EditRegion>> (e->regions);
     auto deleteFiles = [st] { for (auto& rj : st->jobs) for (auto& r : rj.results) r.file.deleteFile(); st->jobs.clear(); };
-    c.prepare = [fixFolder, regionsCopy, from, to, rate, st, only, deleteFiles, ss, tpArea, projectRT] (const std::vector<RepairOp>& ops, AudioJob& j) -> juce::String
+    auto* appForNotice = &app;                                         // (4.2.24: a denoise that leaves tracks out says so in the notice line)
+    c.prepare = [fixFolder, regionsCopy, from, to, rate, st, only, deleteFiles, ss, tpArea, projectRT, appForNotice] (const std::vector<RepairOp>& ops, AudioJob& j) -> juce::String
     {
         if (ops.empty()) return "Nothing to do.";
         deleteFiles();
@@ -520,8 +521,11 @@ static void openRepair (AppContext& app, const juce::Uuid& eid, juce::Component*
         }
         if (st->jobs.empty()) return "Nothing to do in this area.";
         {   // a denoise among the changes: every file's room-tone profiles (the project's, or learned from the box of this area)
-            const auto err = attachRoomTone (st->jobs, ops, *regionsCopy, *tpArea, projectRT, rate, j);
+            juce::StringArray left;                                              // (4.2.24: tracks with no audio under the room-tone box are left as they are - and the user is told)
+            const auto err = attachRoomTone (st->jobs, ops, *regionsCopy, *tpArea, projectRT, rate, j, &left);
             if (err.isNotEmpty()) { deleteFiles(); return err; }
+            if (const auto warn = denoiseLeftOutText (left); warn.isNotEmpty())
+                juce::MessageManager::callAsync ([appForNotice, warn] { appForNotice->setNotice (warn); });
         }
         for (size_t i = 0; i < st->jobs.size(); ++i)
         {
@@ -1373,7 +1377,12 @@ private:
                 {
                     if (self == nullptr) return;
                     self->pasteRunning = false;
-                    const auto note = self->nextNote; self->nextNote.clear();
+                    auto note = self->nextNote; self->nextNote.clear();
+                    if (self->denoiseLeft != nullptr)                            // 4.2.24: a denoise that left tracks out says which, first (the job is over: nothing writes to the list now)
+                    {
+                        if (err.isEmpty()) if (const auto warn = denoiseLeftOutText (*self->denoiseLeft); warn.isNotEmpty()) note = warn + "  ";
+                        self->denoiseLeft.reset();
+                    }
                     auto deleteFiles = [jobs] { for (auto& rj : *jobs) for (auto& r : rj.results) r.file.deleteFile(); jobs->clear(); };
                     if (err.isNotEmpty()) { deleteFiles(); self->status.setText (err, juce::dontSendNotification); self->refreshControls(); return; }
                     auto* ed = self->edit();
@@ -1614,13 +1623,15 @@ private:
         const juce::int64 t0 = opsStart (ops), t1 = opsEnd (ops);
         const auto folder = fixFolder; const double sr = rate; const auto len = length; const auto onlyT = only; auto prt = projectRT;
         auto parts = rtBoxT1 > rtBoxT0 && rtParts != nullptr ? rtParts : cur;      // (the room-tone box is learned from the sound as it was when it was marked)
+        auto left = std::make_shared<juce::StringArray>();                         // 4.2.24: the tracks left out - no audio under the room-tone box (filled by the job, read when it is done)
+        denoiseLeft = left;
         runFix ("Denoise", "denoise", (double) t0 / rate, (double) t1 / rate,
-                [folder, sr, len, onlyT, ops, parts, prt] (const std::vector<EditRegion>& regions, std::vector<RegionJob>& jobs, AudioJob& j)
+                [folder, sr, len, onlyT, ops, parts, prt, left] (const std::vector<EditRegion>& regions, std::vector<RegionJob>& jobs, AudioJob& j)
                 {
                     // the jobs are made (the files not yet): their room-tone profiles first, then the files
                     auto err = prepareRepairJobs (folder, regions, 0, len, sr, ops, onlyT, jobs, j, false);
                     if (err.isNotEmpty()) return err;
-                    err = attachRoomTone (jobs, ops, regions, *parts, prt, sr, j);
+                    err = attachRoomTone (jobs, ops, regions, *parts, prt, sr, j, left.get());
                     if (err.isNotEmpty()) { for (auto& rj : jobs) for (auto& r : rj.results) r.file.deleteFile(); jobs.clear(); return err; }
                     return runRepairJobs (jobs, j);
                 });
@@ -2130,6 +2141,7 @@ private:
     std::map<juce::String, std::shared_ptr<const ConsonantAudio>> consCache;    // the audio of the ones pasted while this window is open
     juce::String lastConsName { "t" };
     juce::String nextNote;                                              // said first when the fix under way is done (Copy and remove: what to do next)
+    std::shared_ptr<juce::StringArray> denoiseLeft;                     // 4.2.24: the denoise under way: the tracks it leaves out (see denoise())
     bool pasteRunning = false;                                          // the fix under way is a paste (or a nudge of one)
     juce::int64 pendingNudge = 0; bool pendingLevel = false;            // nudges / a level change pressed while it is being made
 };

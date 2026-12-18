@@ -21,6 +21,21 @@ struct MasterJobItem
     std::vector<reviewpage::PastLane> history;   // 3.51.0: a listening copy's conversation so far (reviewpage::historyFor): every version's comments
 };
 
+/** fermata 4.2.24 (asked for on 18 December 2026: "I'd like to be able to name the resulting file when exporting a 'Listening Copy' that
+    contains multiple Edit Windows. At the moment there is no reference to which Edit revision it is or anything like that, or a date"): what
+    the ONE listening copy with all the pieces in it is called, without ".html". 'typed' is the user's own name for it - used as it is, less
+    the characters no file's name may have, and less an ".html" or ".htm" typed at its end; empty (or nothing but such characters), the file
+    is called as it always was: the page's title (the album's, or the project's name) and " - listening copy". */
+inline juce::String listeningCopyFileBase (const juce::String& typed, const juce::String& title)
+{
+    auto t = typed.trim();
+    if (t.endsWithIgnoreCase (".html")) t = t.dropLastCharacters (5);
+    else if (t.endsWithIgnoreCase (".htm")) t = t.dropLastCharacters (4);
+    t = t.removeCharacters ("\\/:*?\"<>|\r\n\t").trim();
+    while (t.endsWithChar ('.')) t = t.dropLastCharacters (1).trim();       // (Windows drops a full stop at the end of a name)
+    return t.isNotEmpty() ? t : sanitiseForFile (title) + " - listening copy";
+}
+
 struct MasterJobSpec
 {
     enum class Kind { Files, Disc } kind = Kind::Files;
@@ -36,6 +51,7 @@ struct MasterJobSpec
     bool         formsOnly = false; // Files: make only the listening copies (one .html per piece, with its audio inside), no audio files
     bool         formSingle = false;// the listening copies: all the pieces in ONE .html (named after formTitle) instead of one per piece
     juce::String formTitle;         // the name of that one page (the album title, or the project's name)
+    juce::String formFileName;      // 4.2.24: the user's own name for that one FILE (empty: formTitle and " - listening copy") - see listeningCopyFileBase
     juce::String editorName;        // 3.61.0: the listening copies - the piece editor's name, shown with their replies ("Name (Piece Editor)")
     juce::String discName;
     /** 3.26.0, Files only: buses exported with the master, each as its own stereo file per piece (stems) in a "Stems" folder in destFolder - rendered in the

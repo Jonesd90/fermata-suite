@@ -147,6 +147,19 @@ public:
                 wasPlaying = true;
             }
         }
+        // ---- 4.2.24: where the shuttle dial was left - it starts from here the next time it is taken hold of (a broken line; nothing while it plays)
+        if (double place = 0.0; ! owner.getApp().isPlaying())
+        {
+            const int what = owner.shuttleParked (place);
+            if (what >= 0 && (what == 0 || (what == 1 && hasA) || (what == 2 && hasB)))
+            {
+                const EditRegion& R = what == 1 ? A : B;
+                const float x = what == 0 ? xAt (place * rate) : xAt ((double) R.startSample + place - (double) R.srcIn);
+                const auto lane = what == 0 ? juce::Rectangle<int> (0, kRulerH, w, h - kRulerH) : what == 1 ? lanes.a : lanes.b;
+                g.setColour (theme::playhead.withAlpha (0.7f));
+                for (int y = lane.getY(); y < lane.getBottom(); y += 8) g.fillRect (x - 0.5f, (float) y, 1.5f, 4.0f);
+            }
+        }
     }
 
     void mouseDown (const juce::MouseEvent& e) override
@@ -524,7 +537,7 @@ TrimComponent::TrimComponent (AppContext& a, const juce::Uuid& eid, const juce::
         const auto c = (FadeCurve) juce::jlimit (0, (int) FadeCurve::Count - 1, curveBox.getSelectedId() - 1);
         if (rf.A != nullptr) rf.A->setOutCurve (c);
         if (rf.B != nullptr) rf.B->setInCurve (c);
-        app.project.changedNoStep();                 // (4.2.19: not an undo step - only Accept is)
+        changedHere();                               // (4.2.24: in the window's copy - nothing is in the edit before Write Back To Clip)
     };
     trackBox.onChange = [this] { if (! updatingControls) { refreshReaders(); waves->invalidate(); } };
 
@@ -557,14 +570,41 @@ TrimComponent::TrimComponent (AppContext& a, const juce::Uuid& eid, const juce::
     auditionButton.onClick = [this] { audition(); };
     origA.onClick = [this] { playOriginal (true); };
     origB.onClick = [this] { playOriginal (false); };
+    // 4.2.24 (asked for on 18 December 2026: "I also want to have 'play in stream from edit' and 'play out stream until edit' which allows the user
+    // to hear exactly where the crossover point is"): each take's own sound, with no fade, up to the edit point and no further / from it and not before
+    outUntil.onClick = [this] { playStream (true); };
+    inFrom.onClick = [this] { playStream (false); };
+    outUntil.setTooltip ("The take going OUT (A) by itself, with no fade: from the pre-roll before the edit point up to the edit point, where it stops dead - so you hear exactly where the edit is.");
+    inFrom.setTooltip ("The take coming IN (B) by itself, with no fade: it starts dead on the edit point and plays for the post-roll - so you hear exactly where the edit is.");
+    origA.setTooltip ("The take going OUT (A) by itself, with no fade, through the edit point: the pre-roll before it and the post-roll after it.");
+    origB.setTooltip ("The take coming IN (B) by itself, with no fade, through the edit point: the pre-roll before it and the post-roll after it.");
     stopButton.onClick = [this] { stopAll(); };
     resetFade.onClick = [this] { resetFades(); };
     acceptButton.onClick = [this] { accept(); };
     revertButton.onClick = [this] { revert(); };
     prevButton.onClick = [this] { step (-1); };
     nextButton.onClick = [this] { step (1); };
-    prevButton.setTooltip ("Keep what you did on this fade - one undo step - and go to the fade on the LEFT (the previous join). Key: [");
-    nextButton.setTooltip ("Keep what you did on this fade - one undo step - and go to the fade on the RIGHT (the next join), so you can work through the whole piece. Key: ]");
+    prevButton.setTooltip ("Writes what you did on this fade back to the edit - one undo step - and goes to the fade on the LEFT (the previous join). Key: [");
+    nextButton.setTooltip ("Writes what you did on this fade back to the edit - one undo step - and goes to the fade on the RIGHT (the next join), so you can work through the whole piece. Key: ]");
+    acceptButton.setTooltip ("Writes what you did here into the edit - one undo step - and closes this window. Until you press it nothing you do here is in the edit: "
+                             "close the window instead and the fade stays as it was. Ctrl+Z and Ctrl+Y in this window undo and redo what you adjusted in it. Key: Enter");
+    revertButton.setTooltip ("Throws away what you adjusted here and shows the join as it is in the edit. The window stays open.");
+    pendingLabel.setFont (juce::FontOptions (13.0f, juce::Font::bold));
+    pendingLabel.setJustificationType (juce::Justification::centredLeft);
+    addAndMakeVisible (pendingLabel);
+    // 4.2.24: the shuttle dial (ShuttleDial.h)
+    dial.setTooltip ("Shuttle: hold the dial and turn it. Clockwise plays forwards, anticlockwise backwards - an eighth of normal speed at the first movement, "
+                     "normal speed at a quarter turn (3 and 9 o'clock), four times just short of 6 o'clock, and everything between. The pitch rises and falls "
+                     "with the speed, like tape. With the mouse further from the middle of the dial the same turn is easier to make small. Let go: it springs back and the sound stops. It plays what you played last - the join (Audition), the take "
+                     "going out or the take coming in - from where it was left (the broken line), or from the edit point. Nothing while a take records.");
+    dial.onGrab = [this] { return shuttleGrab(); };
+    dial.onSpeed = [this] (float v) { app.setShuttleSpeed (v); };
+    dial.onLetGo = [this] { shuttleLetGo(); };
+    addAndMakeVisible (dial);
+    dialCap.setText ("Shuttle", juce::dontSendNotification);
+    dialCap.setFont (juce::FontOptions (12.0f)); dialCap.setJustificationType (juce::Justification::centredRight);
+    dialCap.setColour (juce::Label::textColourId, theme::dimText);
+    addAndMakeVisible (dialCap);
     copyOutIn.onClick = [this] { copyFade (true); };
     copyInOut.onClick = [this] { copyFade (false); };
     closeGapButton.onClick = [this] { closeGap(); };
@@ -574,7 +614,7 @@ TrimComponent::TrimComponent (AppContext& a, const juce::Uuid& eid, const juce::
     acceptButton.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff1f7a46));
     auditionButton.setColour (juce::TextButton::buttonColourId, theme::accent);
     for (auto* b : std::initializer_list<juce::Button*> { &zoomIn, &zoomOut, &centreButton, &resetFade, &acceptButton, &revertButton, &prevButton, &nextButton,
-                                                          &auditionButton, &origA, &origB, &stopButton, &copyOutIn, &copyInOut, &closeGapButton, &loopToggle, &slipLeftToggle, &slipRightToggle })
+                                                          &auditionButton, &origA, &origB, &outUntil, &inFrom, &stopButton, &copyOutIn, &copyInOut, &closeGapButton, &loopToggle, &slipLeftToggle, &slipRightToggle })
     {
         addAndMakeVisible (b);
         b->setWantsKeyboardFocus (false);
@@ -611,7 +651,7 @@ TrimComponent::TrimComponent (AppContext& a, const juce::Uuid& eid, const juce::
         auto* r = isA ? rf.A : rf.B;
         if (r == nullptr) return;
         r->setPieceLevelDb ((float) (isA ? levelA : levelB).getValue());
-        app.project.changedLive (false);            // (4.2.19: not an undo step)
+        changedHere (false);                        // (4.2.24: in the copy; one step of the window's own when the fader has stood still)
     };
     levelA.onValueChange = [levelChanged] { levelChanged (true); };
     levelB.onValueChange = [levelChanged] { levelChanged (false); };
@@ -624,14 +664,20 @@ TrimComponent::TrimComponent (AppContext& a, const juce::Uuid& eid, const juce::
         const auto rf = refs();
         if (! rf.ok() || rf.B == nullptr) return;
         rf.B->normaliseIn = normaliseBox.getToggleState();
-        app.project.changedNoStep();
+        changedHere();
     };
     addAndMakeVisible (normaliseBox);
 
-    takeSnapshot();
+    takeCopy();                                    // 4.2.24: the edit as it is now - everything from here on is done to this copy
+    hold.editId = editId;
+    hold.step = [this] (bool redo) { return ownStep (redo); };
+    hold.inFront = [this] { return inFront(); };
+    hold.toFront = [this] { if (auto* w = findParentComponentOfClass<juce::DocumentWindow>()) DockHub::get().show (w); grabKeyboardFocus(); };
+    app.addTrimHold (&hold);
     recentre();
     refreshControls();
     refreshReaders();
+    showPending();
     app.project.addChangeListener (this);
     app.trimWaveZoomChanged.addChangeListener (this);
     startTimerHz (15);
@@ -678,36 +724,90 @@ void TrimComponent::checkStep (const juce::String& what)
         });
         return;
     }
+    if (what == "dial")                                                   // 4.2.24: the two stream buttons are there and fit, and the dial does what a hand would make it do
+    {
+        const auto rf = refs();
+        const bool there = outUntil.isShowing() && inFrom.isShowing() && dial.isShowing() && rf.ok() && outUntil.isEnabled() == (rf.A != nullptr) && inFrom.isEnabled() == (rf.B != nullptr)
+                           && getLocalBounds().contains (dial.getBounds()) && dial.getWidth() >= 48 && dial.getHeight() >= 48
+                           && ! dial.getBounds().intersects (postSlider.getBounds()) && ! dial.getBounds().intersects (stopButton.getBounds());
+        // the dial itself, worked as a hand would work it - with stand-ins for what it asks and tells (off screen there is no audio device to play through)
+        std::vector<float> told; int grabs = 0, letGo = 0;
+        auto g0 = dial.onGrab; auto s0 = dial.onSpeed; auto l0 = dial.onLetGo;
+        dial.onGrab = [&grabs] { ++grabs; return true; };
+        dial.onSpeed = [&told] (float v) { told.push_back (v); };
+        dial.onLetGo = [&letGo] { ++letGo; };
+        dial.checkTurn (90.0f, false);   const float v1 = dial.speed();   // taken hold of, a quarter turn clockwise: normal speed forwards
+        dial.checkTurn (-170.0f, false); const float v2 = dial.speed();   // right round the other way: four times, backwards
+        dial.checkTurn (1.0f, false);    const float v3 = dial.speed();   // back at the top, still held: standing still
+        dial.checkTurn (45.0f, true);                                     // turned again and let go
+        const bool rest = ! dial.held() && dial.speed() == 0.0f && letGo == 1 && grabs == 1 && ! told.empty() && told.back() == 0.0f;
+        dial.onGrab = g0; dial.onSpeed = s0; dial.onLetGo = l0;
+        const bool speeds = std::abs (v1 - 1.0f) < 0.001f && std::abs (v2 + 4.0f) < 0.001f && v3 == 0.0f;
+        // ... and the real thing: taken hold of here, where nothing can be played, the window is left as it was
+        const bool wasPlaying = app.isPlaying();
+        const bool began = shuttleGrab();
+        const bool on = app.isShuttling();
+        if (began) shuttleLetGo();
+        const bool clean = began == on && (began || ! shuttleOn) && ! wasPlaying;
+        juce::Logger::writeToLog (juce::String ("check: trim dial - the two stream buttons and the dial are there and inside the window: ") + (there ? "yes" : "NO")
+                                  + "; a quarter turn is x" + juce::String (v1, 2) + ", right round the other way x" + juce::String (v2, 2) + ", back at the top x" + juce::String (v3, 2)
+                                  + "; let go it is at rest and said so: " + (rest ? "yes" : "NO")
+                                  + "; the real shuttle " + (began ? "began" : "did not begin (no audio device here) and left the window as it was")
+                                  + (there && speeds && rest && clean ? ": as it should be" : ": WRONG"));
+        return;
+    }
     const auto rf = refs();
-    if (what != "undo" || ! rf.ok() || rf.A == nullptr || rf.B == nullptr) return;
+    auto* live = liveEdit();
+    if (what != "undo" || ! rf.ok() || rf.A == nullptr || rf.B == nullptr || live == nullptr) return;
     app.project.undoTick (false, true);                                   // (whatever was waiting from before the window opened)
     const int before = app.project.undoDepth();
-    const auto was = rf.A->outCurveValue();
+    const auto hashWas = Project::undoHash (*live);
+    const bool dirtyWas = app.project.dirty.load();
+    app.project.dirty = false;
+    const auto aid = rf.A->id;
+    auto curveOf = [aid] (EditDef* e) { auto* r = e != nullptr ? e->find (aid) : nullptr; return r != nullptr ? r->outCurveValue() : FadeCurve::Count; };
+    const auto was = curveOf (work.get());
     const auto other = was == FadeCurve::Linear ? FadeCurve::SCurve : FadeCurve::Linear;
     curveBox.setSelectedId ((int) other + 1, juce::sendNotificationSync);       // the Fade shape box, as a click in it does
-    copyFade (true);                                                      // "A -> B"
-    const bool changed = rf.A->outCurveValue() == other;
-    auto* appPtr = &app; const auto eid = editId; const auto aid = rf.A->id;
+    copyFade (true);                                                      // "Copy out-fade to in"
+    const bool changed = curveOf (work.get()) == other && pendingChanges();
+    // ... in the copy only: the project's edit, its history and whether it wants saving are as they were
+    app.project.undoTick (false, true);
+    const bool alone = Project::undoHash (*live) == hashWas && curveOf (live) == was && app.project.undoDepth() == before && ! app.project.dirty.load() && app.editHeldByTrim (editId);
+    // Ctrl+Z twice in the window: both adjustments off; Ctrl+Y twice: both back. The project's history is not touched by either.
+    app.undoStep(); app.undoStep();
+    const bool undone = curveOf (work.get()) == was && ! pendingChanges();
+    app.redoStep(); app.redoStep();
+    const bool redone = curveOf (work.get()) == other && pendingChanges() && app.project.undoDepth() == before && Project::undoHash (*live) == hashWas;
+    juce::Logger::writeToLog (juce::String ("check: trim copy - the fade's shape changed and a fade copied in the Trim window") + (changed ? "" : " (the shape did NOT change)")
+                              + "; the edit in the project, its history and its saved state were left alone: " + (alone ? "yes" : "NO")
+                              + "; Ctrl+Z in the window took both off: " + (undone ? "yes" : "NO") + "; Ctrl+Y put them back: " + (redone ? "yes" : "NO")
+                              + (changed && alone && undone && redone ? ": as it should be" : ": WRONG"));
+    if (dirtyWas) app.project.dirty = true;
+    auto* appPtr = &app; const auto eid = editId;
     juce::Component::SafePointer<TrimComponent> self (this);
-    juce::Timer::callAfterDelay (1100, [appPtr, eid, aid, before, changed, was, other, self]
+    juce::Timer::callAfterDelay (600, [appPtr, eid, aid, before, was, other, self]
     {
         if (self == nullptr) return;
-        const int waited = appPtr->project.undoDepth() - before;
-        juce::Logger::writeToLog ("check: trim undo - the fade's shape changed and a fade copied" + juce::String (changed ? "" : " (the shape did NOT change)") + "; a second later " + juce::String (waited)
-                                  + " undo steps had been made of it: " + (waited == 0 && changed ? "as it should be" : "WRONG"));
-        self->accept();                                                   // Accept: one step, at once
+        self->accept();                                                   // Write Back To Clip: one step, at once
         const int made = appPtr->project.undoDepth() - before;
         auto curveNow = [&] { auto* e = appPtr->project.findEdit (eid); auto* r = e != nullptr ? e->find (aid) : nullptr; return r != nullptr ? r->outCurveValue() : FadeCurve::Count; };
         const bool kept = curveNow() == other;
+        const bool held = appPtr->editHeldByTrim (eid);                   // (the window is closed a moment later: until then its hold stands, and the project's Ctrl+Z is the window's)
         const bool undone = appPtr->project.undo() && curveNow() == was;
-        juce::Logger::writeToLog ("check: trim undo - Accept made " + juce::String (made) + " undo step(s); Ctrl+Z after it " + (undone ? "put the fade back as it was" : "did NOT put the fade back")
-                                  + ": " + (made == 1 && kept && undone ? "as it should be" : "WRONG"));
+        juce::Logger::writeToLog ("check: trim copy - Write Back To Clip made " + juce::String (made) + " undo step(s) and the edit has the new shape: " + (kept ? "yes" : "NO")
+                                  + "; Ctrl+Z in the project after it " + (undone ? "put the fade back as it was" : "did NOT put the fade back")
+                                  + juce::String (held ? "" : " (the hold had gone early)") + ": " + (made == 1 && kept && undone ? "as it should be" : "WRONG"));
     });
 }
 
 TrimComponent::~TrimComponent()
 {
-    app.project.markDirtyForUndo();                    // 4.2.19: closed without Accept - what was changed here stays, as it always did, and is one undo step (after Accept there is nothing left to make one of)
+    // 4.2.24: closed without Write Back To Clip - nothing was ever in the edit, so there is nothing to take out: the copy simply goes
+    flushStep();
+    if (steps.pending()) app.setNotice ("Trim window closed without Write Back To Clip: the fade is as it was.");
+    app.removeTrimHold (&hold);
+    if (app.isShuttling()) app.stopPlayback();
     app.project.removeChangeListener (this);
     app.trimWaveZoomChanged.removeChangeListener (this);
     hScroll.removeListener (this);
@@ -729,9 +829,103 @@ TrimComponent::Refs TrimComponent::refs() const
 
 int TrimComponent::joinIndex() const { return refs().k; }
 
-void TrimComponent::takeSnapshot()
+// ------------------------------------------------------------------ 4.2.24: the window's own copy of the edit (core/TrimCopy.h)
+void TrimComponent::takeCopy()
 {
-    if (auto* e = edit()) snapshot = e->regions;
+    stepSoon = false;
+    shuttleKeep = {};
+    for (auto& pl : shuttlePlace) pl = -1.0;
+    if (auto* live = liveEdit()) { work = std::make_unique<EditDef> (*live); steps.reset (*work); }
+    else work.reset();
+}
+
+void TrimComponent::flushStep()
+{
+    if (stepSoon && work != nullptr) steps.add (*work);
+    stepSoon = false;
+}
+
+void TrimComponent::changedHere (bool stepNow)
+{
+    if (work == nullptr) return;
+    trimcopy::settle (*work);
+    if (stepNow) { steps.add (*work); stepSoon = false; }
+    else { stepSoon = true; stepAt = juce::Time::getMillisecondCounter() + 500u; }
+    shuttleKeep = {};                                  // (the dial's sound was made from the copy as it was)
+    for (auto& pl : shuttlePlace) pl = -1.0;
+    afterCopyChanged();
+}
+
+void TrimComponent::afterCopyChanged()
+{
+    refreshControls();
+    const auto rf = refs();
+    if (rf.ok() && ((rf.A != nullptr ? rf.A->id : juce::Uuid::null()) != readersForA || (rf.B != nullptr ? rf.B->id : juce::Uuid::null()) != readersForB || trackBox.getSelectedId() != readersTrack))
+        refreshReaders();
+    waves->repaint();                                  // (the waveforms are read again only when what they show has moved: TrimWaves::ensureCache looks)
+    syncScrollBar();                                   // (a slide changes where the takes lie, so how far the bar reaches)
+    showPending();
+}
+
+void TrimComponent::showPending()
+{
+    const bool p = steps.pending() || stepSoon;
+    pendingLabel.setText (p ? "Not in the edit yet" : "", juce::dontSendNotification);
+    pendingLabel.setColour (juce::Label::textColourId, theme::warn);
+    pendingLabel.setTooltip (p ? "What you adjusted here is in this window only. Write Back To Clip puts it into the edit; closing the window leaves the edit as it was." : juce::String());
+}
+
+bool TrimComponent::inFront() const
+{
+    if (hasKeyboardFocus (true)) return true;
+    if (auto* w = findParentComponentOfClass<juce::TopLevelWindow>()) return w->isActiveWindow();
+    return false;
+}
+
+/** Ctrl+Z / Ctrl+Y while this window is in front (AppContext::trimUndo): its own steps - what was adjusted here since the copy was taken. */
+bool TrimComponent::ownStep (bool redo)
+{
+    flushStep();
+    const EditDef* to = redo ? steps.redo() : steps.undo();
+    if (to == nullptr || work == nullptr)
+    {
+        app.setNotice (redo ? "Trim window: nothing to redo." : "Trim window: nothing more to undo here - the join is as it is in the edit.");
+        return true;
+    }
+    stopAll();
+    *work = *to;
+    shuttleKeep = {};
+    for (auto& pl : shuttlePlace) pl = -1.0;
+    afterCopyChanged();
+    app.setNotice (redo ? "Trim window: redone (" + juce::String (steps.redoCount()) + " more to redo)."
+                        : "Trim window: undone (" + juce::String (steps.undoCount()) + " more step" + (steps.undoCount() == 1 ? "" : "s") + " back; Ctrl+Y puts it back). Nothing is in the edit until Write Back To Clip.");
+    return true;
+}
+
+/** The one place the edit in the project is changed from this window: the copy goes into it (Project::writeBackEdit), as ONE undo step, and
+    the window takes a fresh copy. Should the edit have changed since the copy was taken (it is locked, and the history held, so it should
+    not), nothing is written: the window starts again from the edit as it is. */
+bool TrimComponent::writeBack (bool anchor)
+{
+    flushStep();
+    auto* live = liveEdit();
+    if (work == nullptr || live == nullptr || ! steps.pending()) return false;
+    if (Project::undoHash (*live) != steps.takenHash())
+    {
+        takeCopy(); afterCopyChanged();
+        app.setNotice ("The edit was changed outside the Trim window: nothing was written back, and the Trim window shows the edit as it is now.");
+        return false;
+    }
+    const auto* taken = steps.asTaken();
+    const bool ok = taken != nullptr && app.project.writeBackEdit (*work, *taken);
+    if (ok)
+    {
+        app.project.changed();
+        app.undoStepNow (anchor);                      // (anchor: the edit's start put back at 0:00 if the trim moved it - when the window closes, not between two fades)
+    }
+    takeCopy();
+    showPending();
+    return ok;
 }
 
 void TrimComponent::recentre()
@@ -808,7 +1002,7 @@ void TrimComponent::typedFadeLength (bool outFade)
         {
             if (got < want - 0.05)
                 app.setNotice (juce::String (outFade ? "The fade-out" : "The fade-in") + " could only be " + juce::String (got, 1) + " ms: there is no room for more (the take's own audio ends, or the piece's other fade is in the way).");
-            app.project.changedNoStep();
+            changedHere();
         }
     }
     describe();                                                             // (the box shows what the fade is now - also after something that was not a number)
@@ -934,6 +1128,7 @@ void TrimComponent::refreshControls()
         for (auto* b : std::initializer_list<juce::Component*> { &copyOutIn, &copyInOut, &origA, &origB, &slipLeftToggle, &slipRightToggle })
             b->setEnabled (both || b == &origA || b == &origB);
         origA.setEnabled (hasA); origB.setEnabled (hasB);
+        outUntil.setEnabled (hasA); inFrom.setEnabled (hasB);                  // (4.2.24)
         {
             const double gapMs = both ? rf.e->joinGapSeconds (rf.k) * 1000.0 : 0.0;
             const bool apart = both && std::abs (gapMs) >= 0.05;
@@ -980,12 +1175,24 @@ void TrimComponent::changeListenerCallback (juce::ChangeBroadcaster* src)
         waves->invalidate();
         return;
     }
-    refreshControls();
-    const auto rf = refs();
-    if (rf.ok() && ((rf.A != nullptr ? rf.A->id : juce::Uuid::null()) != readersForA || (rf.B != nullptr ? rf.B->id : juce::Uuid::null()) != readersForB || trackBox.getSelectedId() != readersTrack))
-        refreshReaders();
-    waves->invalidate();
-    syncScrollBar();                                   // (a slide changes where the takes lie, so how far the bar reaches)
+    // 4.2.24: the project changed. Nothing here is the project's - the window shows its own copy - unless the EDIT changed: it is locked while
+    // this window is open and the history is held, so that should not happen; but a take sent to the edit from a take window, or a fix that
+    // was still being made, can get there all the same. Then the copy no longer fits the edit: the window starts again from the edit as it is
+    // now, and what had not been written back is dropped (decided with the user on 18 December 2026).
+    auto* live = liveEdit();
+    if (live == nullptr) { work.reset(); afterCopyChanged(); return; }
+    if (work == nullptr || Project::undoHash (*live) != steps.takenHash())
+    {
+        flushStep();
+        const bool had = steps.pending();
+        stopAll();
+        takeCopy();
+        if (had) app.setNotice ("The edit was changed outside the Trim window: what had not been written back was dropped, and the Trim window shows the edit as it is now.");
+        afterCopyChanged();
+        waves->invalidate();
+        return;
+    }
+    refreshControls();                                 // (a track renamed, say: nothing of the copy changed)
 }
 
 void TrimComponent::viewMoved() { waves->invalidate(); syncScrollBar(); }
@@ -993,7 +1200,6 @@ void TrimComponent::refMoved() { describe(); }
 
 void TrimComponent::dragChanged()
 {
-    app.project.markDirty();
     waves->repaint();
     syncScrollBar();
     describe();
@@ -1011,7 +1217,7 @@ void TrimComponent::dragFinished()
             if (e->trimEdgeToFade (k, slipRight()) != 0) { riders.carry (*e); waves->invalidate(); }      // (3.47.0: with Slip right on the pieces after it move up - and what lies over them)
         }
     }
-    app.project.changedNoStep();                     // (4.2.19: the drag is in the project, but it is not an undo step - only Accept is)
+    changedHere();                                   // (4.2.24: the drag is in the copy - one step of the window's own; nothing is in the edit before Write Back To Clip)
 }
 
 void TrimComponent::timerCallback()
@@ -1022,7 +1228,12 @@ void TrimComponent::timerCallback()
     if (wasAuditioning && seenQuickStops != app.quickStops) wasAuditioning = false;
     if (wasAuditioning && ! playing && loopToggle.getToggleState()) audition();    // loop
     wasAuditioning = wasAuditioning && playing;
-    auditionButton.setButtonText (isAuditioning() ? "Stop  [F2]" : "Audition  [F2]");
+    auditionButton.setButtonText (isAuditioning() && ! shuttleOn ? "Stop  [F2]" : "Audition  [F2]");
+    // 4.2.24: a fader that has stood still for half a second is one step of the window's own
+    if (stepSoon && ! juce::ModifierKeys::getCurrentModifiersRealtime().isAnyMouseButtonDown() && (juce::int32) (juce::Time::getMillisecondCounter() - stepAt) >= 0) { flushStep(); showPending(); }
+    // ... and the dial: while it is held the place it has got to is noted; a shuttle that something else stopped (Space, a Stop key) is over
+    if (shuttleOn) { if (app.isShuttling()) notePlace(); else { shuttleOn = false; waves->repaint(); } }
+    dial.setEnabled (! app.engine.isRecording());
     // Slip Left / Right is one setting for the edit window, this window and the Stream Deck's keys: the boxes follow it
     if (slipLeftToggle.getToggleState() != app.trimSlipLeft)   slipLeftToggle.setToggleState (app.trimSlipLeft, juce::dontSendNotification);
     if (slipRightToggle.getToggleState() != app.trimSlipRight) slipRightToggle.setToggleState (app.trimSlipRight, juce::dontSendNotification);
@@ -1038,7 +1249,7 @@ void TrimComponent::resetFades()
     else rf.e->setEdgeFadeLength (true, kDefaultEdgeFade);                                  // the end: the default short fade-out
     if (rf.A != nullptr) rf.A->setOutCurve (FadeCurve::EqualPower);
     if (rf.B != nullptr) rf.B->setInCurve (FadeCurve::EqualPower);
-    app.project.changedNoStep();
+    changedHere();
 }
 
 void TrimComponent::copyFade (bool outToIn)
@@ -1047,7 +1258,7 @@ void TrimComponent::copyFade (bool outToIn)
     if (! rf.ok() || rf.A == nullptr || rf.B == nullptr) return;
     auto* e = rf.e; const int k = rf.k;
     if (outToIn) e->copyOutToIn (k); else e->copyInToOut (k);
-    app.project.changedNoStep();
+    changedHere();
 }
 
 void TrimComponent::closeGap()
@@ -1057,7 +1268,7 @@ void TrimComponent::closeGap()
     const auto d = rf.e->closeGap (rf.k);
     if (d != 0) app.setNotice ("B (and everything after it) moved " + juce::String (std::abs (d) / juce::jmax (1.0, rf.e->sampleRate) * 1000.0, 1) + " ms " + (d < 0 ? "earlier" : "later") + " so it meets A");
     recentre();
-    app.project.changedNoStep();
+    changedHere();
 }
 
 void TrimComponent::audition()
@@ -1074,7 +1285,8 @@ void TrimComponent::audition()
     const double from = juce::jmax (0.0, ((double) begin - preRoll() * rate) / rate);
     const double to = juce::jmin (e->lengthSeconds(), ((double) finish + postRoll() * rate) / rate);
     app.stopPlayback();
-    auto err = app.playEdit (editId, from, to);
+    shuttleOn = false; lastPlayed = Stream::Join;
+    auto err = app.playEditCopy (*e, from, to);               // (4.2.24: the copy, as the trim has it now - not the edit in the project)
     if (err.isEmpty()) app.playInfo.noFollow = true;          // auditioning a join must not move the edit window's playhead
     if (err.isNotEmpty()) { wasAuditioning = false; showError ("Audition", err); return; }
     wasAuditioning = true; seenQuickStops = app.quickStops;
@@ -1087,22 +1299,120 @@ void TrimComponent::playOriginal (bool outgoing)
     const auto& r = outgoing ? *rf.A : *rf.B;
     const juce::int64 centre = outgoing ? r.srcOut : r.srcIn;
     app.stopPlayback();
-    wasAuditioning = false;
-    auto err = app.playRegionOriginal (editId, r.id, centre - (juce::int64) (preRoll() * r.sampleRate), centre + (juce::int64) (postRoll() * r.sampleRate));
+    wasAuditioning = false; shuttleOn = false; lastPlayed = outgoing ? Stream::Out : Stream::In;
+    auto err = app.playRegionOriginal (editId, r, centre - (juce::int64) (preRoll() * r.sampleRate), centre + (juce::int64) (postRoll() * r.sampleRate));
     if (err.isNotEmpty()) showError ("Play", err);
 }
 
-void TrimComponent::stopAll() { wasAuditioning = false; app.stopPlayback(); }
+/** 4.2.24: "Play out stream until edit" - the take going out by itself, from the pre-roll up to the edit point and not a sample further - and
+    "Play in stream from edit" - the take coming in by itself, from the edit point on, for the post-roll. No fade of the join is in either (a
+    millisecond at the cut, so it does not click): where the sound stops, or starts, IS the edit point. */
+void TrimComponent::playStream (bool outgoing)
+{
+    const auto rf = refs();
+    if (! rf.ok() || (outgoing ? rf.A : rf.B) == nullptr) return;
+    const auto& r = outgoing ? *rf.A : *rf.B;
+    const juce::int64 point = outgoing ? r.srcOut : r.srcIn;
+    app.stopPlayback();
+    wasAuditioning = false; shuttleOn = false; lastPlayed = outgoing ? Stream::Out : Stream::In;
+    auto err = outgoing ? app.playRegionOriginal (editId, r, point - (juce::int64) (preRoll() * r.sampleRate), point, true)
+                        : app.playRegionOriginal (editId, r, point, point + (juce::int64) (postRoll() * r.sampleRate), true);
+    if (err.isNotEmpty()) showError ("Play", err);
+}
+
+void TrimComponent::stopAll() { wasAuditioning = false; shuttleOn = false; app.stopPlayback(); }
+
+// ------------------------------------------------------------------ 4.2.24: the shuttle dial
+/** How far either side of the edit point the dial may go (more when the pre- / post-roll is longer). */
+static constexpr double kShuttleSide = 10.0;
+
+int TrimComponent::shuttleParked (double& place) const
+{
+    const int i = (int) (shuttleOn ? shuttleStream : lastPlayed);
+    if (shuttlePlace[i] < 0.0) return -1;
+    place = shuttlePlace[i];
+    return i;
+}
+
+void TrimComponent::notePlace()
+{
+    if (! app.isShuttling()) return;
+    const auto rf = refs();
+    if (! rf.ok()) return;
+    if (shuttleStream == Stream::Join) { shuttlePlace[0] = app.playInfo.startSeconds + app.playedSeconds(); return; }
+    const auto* r = shuttleStream == Stream::Out ? rf.A : rf.B;
+    if (r != nullptr) shuttlePlace[(int) shuttleStream] = (app.playInfo.startSeconds + app.playedSeconds()) * r->sampleRate;
+}
+
+/** The dial is taken hold of: what was played last - the join as it will sound, or one of the two takes by itself - goes into memory about
+    the edit point (it is there already when the dial was used a moment ago) and stands still where that sound was playing just now, or where
+    the dial left it, or at the edit point. False: nothing can be played (a take is recording, the join has gone). */
+bool TrimComponent::shuttleGrab()
+{
+    const auto rf = refs();
+    if (! rf.ok() || work == nullptr) return false;
+    Stream what = lastPlayed;
+    if ((what == Stream::Out && rf.A == nullptr) || (what == Stream::In && rf.B == nullptr)) what = Stream::Join;
+    const auto key = juce::String ((int) what) + ":" + juce::String::toHexString ((juce::int64) Project::undoHash (*work));
+    juce::String err;
+    if (what == Stream::Join)
+    {
+        const double rate = work->sampleRate > 0.0 ? work->sampleRate : 48000.0;
+        juce::int64 begin = std::numeric_limits<juce::int64>::max(), finish = 0;
+        if (rf.A != nullptr) { begin = juce::jmin (begin, rf.A->fadeOutBegin()); finish = juce::jmax (finish, rf.A->fadeOutFinish()); }
+        if (rf.B != nullptr) { begin = juce::jmin (begin, rf.B->fadeInBegin());  finish = juce::jmax (finish, rf.B->fadeInFinish()); }
+        const double from = juce::jmax (0.0, (double) begin / rate - juce::jmax (kShuttleSide, preRoll()));
+        const double to = juce::jmin (work->lengthSeconds(), (double) finish / rate + juce::jmax (kShuttleSide, postRoll()));
+        const double point = (double) (rf.B != nullptr ? rf.B->startSample : rf.A->endSample()) / rate;
+        double at = isAuditioning() ? app.playheadSeconds() : shuttlePlace[0] >= 0.0 ? shuttlePlace[0] : point;
+        if (at < from || at > to) at = point;
+        app.stopPlayback();
+        err = app.shuttleEditCopy (*work, from, to, at, shuttleKeep, key);
+    }
+    else
+    {
+        const bool out = what == Stream::Out;
+        const auto& r = out ? *rf.A : *rf.B;
+        const juce::int64 point = out ? r.srcOut : r.srcIn;
+        const auto side = (juce::int64) (juce::jmax (kShuttleSide, preRoll(), postRoll()) * r.sampleRate);
+        const bool playingIt = app.isPlaying() && app.playInfo.kind == AppContext::PlayInfo::Kind::Other && app.playInfo.id == r.id;
+        juce::int64 at = playingIt ? (juce::int64) std::llround ((app.playInfo.startSeconds + app.playedSeconds()) * r.sampleRate)
+                                   : shuttlePlace[(int) what] >= 0.0 ? (juce::int64) std::llround (shuttlePlace[(int) what]) : point;
+        if (at < point - side || at > point + side) at = point;
+        app.stopPlayback();
+        err = app.shuttleRegionOriginal (editId, r, point - side, point + side, at, shuttleKeep, key);
+    }
+    wasAuditioning = false;
+    if (err.isNotEmpty()) { shuttleOn = false; app.setNotice ("Shuttle: " + err + "."); return false; }
+    shuttleStream = what; shuttleOn = true;
+    notePlace();
+    return true;
+}
+
+/** The dial is let go: where its sound has got to is where it starts next time; the sound glides to a standstill (a block) and the play is ended. */
+void TrimComponent::shuttleLetGo()
+{
+    if (! shuttleOn) return;
+    notePlace();
+    app.setShuttleSpeed (0.0f);
+    juce::Component::SafePointer<TrimComponent> self (this);
+    juce::Timer::callAfterDelay (80, [self]
+    {
+        if (self == nullptr || self->dial.held()) return;
+        if (self->shuttleOn && self->app.isShuttling()) { self->notePlace(); self->app.stopPlayback(); }
+        self->shuttleOn = false;
+        self->waves->repaint();
+    });
+}
 
 void TrimComponent::accept()
 {
     stopAll();
-    takeSnapshot();
     // 4.2.19 (asked for on 15 December 2026: "ONLY the action of Accept the trim edit is saved (so only the confirmed change) in the undo history
-    // (this includes Accept, next or previous fade which would also save that action as an undo step"): everything done on this join since it was
-    // opened or last accepted is one undo step, made now. The small changes on the way are no steps of their own (Project::changedNoStep).
-    app.project.changed();
-    app.undoStepNow (true);
+    // (this includes Accept, next or previous fade which would also save that action as an undo step"), and 4.2.24 (18 December 2026: "ONLY when
+    // the user selects 'Write back to clip' does it actually send that change to the edit window"): everything done on this join since the
+    // window opened or last wrote back goes into the edit now, as one undo step. With nothing adjusted, nothing is written and no step is made.
+    writeBack (true);
     const auto eid = editId;
     if (app.closeTrim) app.closeTrim (eid);          // closes this window (the component is deleted later)
     if (app.showEdit) app.showEdit (eid);            // back to the edit window
@@ -1110,25 +1420,28 @@ void TrimComponent::accept()
 
 void TrimComponent::revert()
 {
-    auto* e = edit();
-    if (e == nullptr || snapshot.size() != e->regions.size()) return;
     stopAll();
-    e->regions = snapshot;
-    e->clampAll();
-    app.project.changed();
+    flushStep();
+    const bool had = steps.pending();
+    takeCopy();                                       // (4.2.24: the edit was never touched - the copy is simply taken again)
+    afterCopyChanged();
+    if (had) app.setNotice ("Trim window: what you adjusted here was thrown away - the join is as it is in the edit.");
 }
 
 void TrimComponent::gotoJoin (const juce::Uuid& rid, bool atEnd)
 {
-    auto* e = edit();
-    if (e == nullptr || e->indexOf (rid) < 0) return;
+    auto* live = liveEdit();
+    if (live == nullptr || live->indexOf (rid) < 0) return;
     stopAll();
-    takeSnapshot();
+    flushStep();
+    if (steps.pending()) app.setNotice ("Trim window: what was adjusted on the fade before and not written back was dropped.");
+    takeCopy();                                       // (4.2.24: another join - from the edit as it is)
     regionBId = rid; endEdge = atEnd;
     recentre();
     refreshControls();
     refreshReaders();
     waves->invalidate();
+    showPending();
 }
 
 void TrimComponent::step (int delta)
@@ -1139,10 +1452,10 @@ void TrimComponent::step (int delta)
     int to = rf.k + delta;
     while (to >= 0 && to <= n && rf.e->isUnnumberedJoin (to)) to += delta;    // only the edits between takes: the joins made by offline fixes and the snips are skipped
     if (to < 0 || to > n) return;
-    app.project.changed();                            // what was done on this join is accepted:
-    app.undoStepNow (false);                          // one undo step, made now (4.2.19) - before anything is touched on the next join
-    if (to == n) gotoJoin (rf.e->regions.back().id, true);
-    else gotoJoin (rf.e->regions[(size_t) to].id, false);
+    const auto rid = to == n ? rf.e->regions.back().id : rf.e->regions[(size_t) to].id;      // (the pieces keep their ids through the write back)
+    stopAll();
+    writeBack (false);                                // what was done on this join goes into the edit: one undo step, made now - before anything is touched on the next join
+    gotoJoin (rid, to == n);
 }
 
 bool TrimComponent::keyPressed (const juce::KeyPress& k)
@@ -1190,7 +1503,7 @@ void TrimComponent::resized()
         outLenBox.setBounds (line.removeFromRight (84).reduced (0, 1)); outLenCap.setBounds (line.removeFromRight (110)); line.removeFromRight (10);
         fadeLabel.setBounds (line);
     }
-    auto controls = r.removeFromBottom (171);                                 // (3.16.0: 93 px less without the nudge rows - the waveforms have it)
+    auto controls = r.removeFromBottom (202);                                 // (3.16.0: 93 px less without the nudge rows - the waveforms have it; 4.2.24: one row more)
     hScroll.setBounds (r.removeFromBottom (14));                              // 3.20.0: under the waveforms
     r.removeFromBottom (2);
     waves->setBounds (r);
@@ -1211,14 +1524,13 @@ void TrimComponent::resized()
 
     auto r2 = row (32);
     wavesBigger.setBounds (r2.removeFromRight (76).reduced (2)); wavesSmaller.setBounds (r2.removeFromRight (76).reduced (2));      // (4.2.23: at the right-hand end - the row above is full at the size the window opens with)
-    acceptButton.setBounds (r2.removeFromLeft (130).reduced (2));
-    revertButton.setBounds (r2.removeFromLeft (125).reduced (2));
-    r2.removeFromLeft (14);
-    prevButton.setBounds (r2.removeFromLeft (200).reduced (2));
-    nextButton.setBounds (r2.removeFromLeft (200).reduced (2));
-    r2.removeFromLeft (14);
-    slipLeftToggle.setBounds (r2.removeFromLeft (95));
-    slipRightToggle.setBounds (r2.removeFromLeft (105));
+    acceptButton.setBounds (r2.removeFromLeft (204).reduced (2));             // (4.2.24: "Write Back To Clip")
+    revertButton.setBounds (r2.removeFromLeft (122).reduced (2));
+    r2.removeFromLeft (8);
+    prevButton.setBounds (r2.removeFromLeft (234).reduced (2));
+    nextButton.setBounds (r2.removeFromLeft (208).reduced (2));
+    r2.removeFromLeft (8);
+    pendingLabel.setBounds (r2);                                              // "Not in the edit yet"
 
     auto r3 = row (30);
     copyOutIn.setBounds (r3.removeFromLeft (190).reduced (2));
@@ -1234,14 +1546,28 @@ void TrimComponent::resized()
     rL.removeFromLeft (14);
     normaliseBox.setBounds (rL.removeFromLeft (250));
 
-    auto r6 = row (32);
-    auditionButton.setBounds (r6.removeFromLeft (150).reduced (2));
-    origA.setBounds (r6.removeFromLeft (135).reduced (2));
-    origB.setBounds (r6.removeFromLeft (135).reduced (2));
-    stopButton.setBounds (r6.removeFromLeft (65).reduced (2));
-    loopToggle.setBounds (r6.removeFromLeft (70));
-    rollCaption.setBounds (r6.removeFromLeft (160));
-    preSlider.setBounds (r6.removeFromLeft (200));
-    postSlider.setBounds (r6.removeFromLeft (200));
+    // 4.2.24: the playing row, and under it the pre- and post-roll; the shuttle dial at their right-hand end, as high as the two rows together
+    auto play = controls.removeFromTop (32 + 3 + 28);
+    {
+        auto d = play.removeFromRight (66);
+        dial.setBounds (d.withSizeKeepingCentre (62, 62));
+        dialCap.setBounds (play.removeFromRight (56).removeFromBottom (28));
+    }
+    auto r6 = play.removeFromTop (32);
+    play.removeFromTop (3);
+    auditionButton.setBounds (r6.removeFromLeft (132).reduced (2));
+    origA.setBounds (r6.removeFromLeft (124).reduced (2));
+    origB.setBounds (r6.removeFromLeft (124).reduced (2));
+    outUntil.setBounds (r6.removeFromLeft (200).reduced (2));
+    inFrom.setBounds (r6.removeFromLeft (186).reduced (2));
+    stopButton.setBounds (r6.removeFromLeft (60).reduced (2));
+    loopToggle.setBounds (r6.removeFromLeft (64));
+    auto r7 = play.removeFromTop (28);
+    rollCaption.setBounds (r7.removeFromLeft (160));
+    preSlider.setBounds (r7.removeFromLeft (200));
+    postSlider.setBounds (r7.removeFromLeft (200));
+    r7.removeFromLeft (14);
+    slipLeftToggle.setBounds (r7.removeFromLeft (95));                        // (4.2.24: the two Slip boxes are here now - the row with the Write Back buttons is full)
+    slipRightToggle.setBounds (r7.removeFromLeft (105));
 }
 } // namespace td

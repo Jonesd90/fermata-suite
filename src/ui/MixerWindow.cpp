@@ -3061,9 +3061,16 @@ public:
     }
     std::function<void()> onStart, onEnd, onReset;
     std::function<void (int)> onDrag;                       // how far the mouse has moved down since it was pressed
+    /** 4.2.24: the stretches of it (x in its parent) that lie over a strip without a fader - the METERS strip, which can be anywhere among the
+        strips now: there the line is not, for the eye or for the mouse (the strip's own buttons are under it). */
+    std::vector<juce::Range<int>> holes;
+    bool hitTest (int x, int) override { for (auto& h : holes) if (h.contains (x + getX())) return false; return true; }
     void paint (juce::Graphics& g) override
     {
-        if (isMouseOverOrDragging()) { g.setColour (theme::accent.withAlpha (0.45f)); g.fillRect (getLocalBounds().withSizeKeepingCentre (getWidth(), 3)); }
+        if (! isMouseOverOrDragging()) return;
+        juce::RectangleList<int> line (getLocalBounds().withSizeKeepingCentre (getWidth(), 3));
+        for (auto& h : holes) line.subtract (juce::Rectangle<int> (h.getStart() - getX(), 0, h.getLength(), getHeight()));
+        g.setColour (theme::accent.withAlpha (0.45f)); g.fillRectList (line);
     }
     void mouseDown (const juce::MouseEvent&) override { if (onStart) onStart(); }
     void mouseDrag (const juce::MouseEvent& e) override { if (onDrag) onDrag (e.getDistanceFromDragStartY()); }
@@ -3110,17 +3117,17 @@ public:
         const int g = gapAt (x);
         const auto id = s.getNodeId();
         dropGap = -1; movingId = juce::Uuid::null(); repaint();
-        auto after = juce::Uuid::null();                    // the strip left of the gap (not the one moved), or none: first
-        for (int i = juce::jmin (g, faderStrips()) - 1; i >= 0; --i)
-            if (strips[i] != &s) { after = strips[i]->getNodeId(); break; }
+        auto after = juce::Uuid::null();                    // the strip left of the gap (not the one moved, nor the METERS strip - it is no strip to come after), or none: first
+        for (int i = juce::jmin (g, strips.size()) - 1; i >= 0; --i)
+            if (strips[i] != &s && strips[i]->hasFader()) { after = strips[i]->getNodeId(); break; }
         if (onDrop) onDrop (id, after);
     }
     void paintOverChildren (juce::Graphics& g) override
     {
-        const int n = faderStrips();
+        const int n = strips.size();
         if (dropGap < 0 || n == 0) return;
         for (int i = 0; i < n; ++i)                         // the strip being moved: a veil over it
-            if (strips[i]->getNodeId() == movingId) { g.setColour (theme::accent.withAlpha (0.16f)); g.fillRoundedRectangle (strips[i]->getBounds().toFloat(), 6.0f); }
+            if (strips[i]->hasFader() && strips[i]->getNodeId() == movingId) { g.setColour (theme::accent.withAlpha (0.16f)); g.fillRoundedRectangle (strips[i]->getBounds().toFloat(), 6.0f); }
         const int x = dropGap <= 0 ? strips[0]->getX() - 4
                     : dropGap >= n ? strips[n - 1]->getRight() + 1
                                    : strips[dropGap - 1]->getRight() + 1;
@@ -3132,11 +3139,13 @@ public:
     void layout (int height, const StripLayout& L)
     {
         int x = 6, faderRight = 6;
+        faderLine.holes.clear();
         for (int i = 0; i < strips.size(); ++i)
         {
             strips[i]->setLayout (L);
             strips[i]->setBounds (x, kEdge, widths[i], height);
             strips[i]->resized();                             // (also when its size stayed: the layout may have changed)
+            if (! strips[i]->hasFader()) faderLine.holes.push_back ({ x - 2, x + widths[i] + 2 });      // (4.2.24: the METERS strip, wherever it is)
             x += widths[i] + kGap;
             if (strips[i]->hasFader()) faderRight = x - kGap;
         }
@@ -3168,15 +3177,19 @@ public:
         }), sel.end());
     }
     StripGang gang;                                        // (declared before the strips: it outlives them)
+    /** 4.2.24, for the checks: the strips' node ids in the order they stand ("METERS" for the strip without a fader). */
+    juce::StringArray orderText() const { juce::StringArray a; for (auto* s : strips) a.add (s->hasFader() ? s->getNodeId().toString() : juce::String ("METERS")); return a; }
 private:
-    /** The strips with a fader: all but the METERS strip at the end. */
-    int faderStrips() const { int n = 0; for (auto* s : strips) if (s->hasFader()) ++n; else break; return n; }
-    /** The gap nearest x: 0 = before the first strip, n = after the last one with a fader. */
+    /** The gap nearest x: 0 = before the first strip, n = after the last. (4.2.24: the METERS strip - the one without a fader - stands right
+        after the Main strip wherever that is, so it can be anywhere among the strips; there is no gap between the two: the one in front of the
+        METERS strip counts as the one after it.) */
     int gapAt (int x) const
     {
-        const int n = faderStrips();
-        for (int i = 0; i < n; ++i) if (x < strips[i]->getBounds().getCentreX()) return i;
-        return n;
+        const int n = strips.size();
+        int g = n;
+        for (int i = 0; i < n; ++i) if (x < strips[i]->getBounds().getCentreX()) { g = i; break; }
+        if (g < n && ! strips[g]->hasFader()) ++g;
+        return g;
     }
     juce::OwnedArray<StripBase> strips;
     juce::Array<int> widths;
@@ -3679,12 +3692,15 @@ void MixerComponent::layoutView()
     auto r = getLocalBounds().withTrimmedTop (30);
     stripsArea = r;
     placeAreas (r);
-    if (holder->getNumStrips() > 0)
+    // (4.2.24: any of the three areas - the middle used to have the METERS strip whatever else was pinned; that strip goes with the Main strip
+    // now, so with every strip pinned the middle is empty, and the strips of the pinned areas were never given their height)
+    const bool anyStrips = holder->getNumStrips() + leftHolder->getNumStrips() + rightHolder->getNumStrips() > 0;
+    if (anyStrips)
     {
         applyHeight();
         if (lastTopShown < lastTopContent) { placeAreas (r.withTrimmedRight (kTopBarW)); applyHeight(); }
     }
-    const bool bar = holder->getNumStrips() > 0 && lastTopShown < lastTopContent;
+    const bool bar = anyStrips && lastTopShown < lastTopContent;
     topBar.setVisible (bar);
     topBarX = r.getRight() - kTopBarW;                                         // (4.2.14: at the right of the window, past a pinned area there)
     if (bar)
@@ -3848,6 +3864,13 @@ void MixerComponent::rebuild()
     const auto mid = m->id;
     // 3.58.0: in the order the window shows them - the audio tracks in the project's order, then the Int Buses, the Ext Buses and the VCAs, each in its
     // usual place unless it has been moved among the strips (MixerState::stripPlaces, StripOrder.h)
+    bool metersPlaced = false;
+    auto addMeters = [&] (MixerStripsHolder* to)
+    {
+        auto* ms = new MeterSettingsStrip (app, mixerId, [this] { holder->resetPeaks(); leftHolder->resetPeaks(); rightHolder->resetPeaks(); });
+        to->add (ms, 112);
+        metersStrip = ms; metersPlaced = true;
+    };
     for (auto& it : striporder::order (striporder::itemsOf (app.project, *m), m->stripPlaces))
     {
         if (! it.shown) continue;                                 // a track taken out of this mixer (+ Strip shows it again); a VCA not in it
@@ -3870,6 +3893,11 @@ void MixerComponent::rebuild()
             busStrips.add (bs); maxDials = juce::jmax (maxDials, bs->dialCount());
             area->add (bs, stripWidth() + FaderBlock::extraWidthFor (b->format));     // (3.39.0: a surround bus is wider: a meter per channel)
             made = bs;
+            // 4.2.24 (asked for on 18 December 2026: "I want the meters strip to actually be kept with the Main strip at all times. So if I put
+            // the Main strip in the side allocation or simply reorder it in the centre, the meters strip goes with it"): the METERS strip stands
+            // right after the Main strip - the first one, when a mixer has several main outputs - in whichever area that strip is
+            if (it.kind == NodeKind::ExtBus && ! metersPlaced)
+                if (auto* st = m->busFor (it.id); st != nullptr && st->isMain.get()) addMeters (area);
         }
         else if (it.kind == NodeKind::Vca)
         {
@@ -3904,7 +3932,7 @@ void MixerComponent::rebuild()
         lyPostRow = app.project.postFaderSlots;                   // 3.40.0: the post-fader slot's row under every fader (Project menu > Post-fader slots)
         juce::ignoreUnused (busStrips, vcaStrips);
     }
-    holder->add (new MeterSettingsStrip (app, mixerId, [this] { holder->resetPeaks(); leftHolder->resetPeaks(); rightHolder->resetPeaks(); }), 112);
+    if (! metersPlaced) addMeters (holder.get());                 // (a mixer with no Main strip: at the end of the middle, where it always was)
     {   // no fader, pan or send dial in a mixer turns with the mouse wheel: it passes the wheel on to the view, which moves the strips left / right
         std::function<void (juce::Component&)> noWheel = [&noWheel] (juce::Component& c)
         {
@@ -3916,6 +3944,64 @@ void MixerComponent::rebuild()
     layoutView();
     updateWindowLimits();
     checkAtmos();
+}
+
+/** For tools/fit-check (4.2.24): see MixerWindow.h. */
+void MixerComponent::checkMeters()
+{
+    auto* m = mixer();
+    if (m == nullptr) return;
+    juce::Uuid mainId = juce::Uuid::null();
+    for (auto& it : striporder::order (striporder::itemsOf (app.project, *m), m->stripPlaces))
+        if (it.shown && it.kind == NodeKind::ExtBus && mainId.isNull())
+            if (auto* st = m->busFor (it.id); st != nullptr && st->isMain.get()) mainId = it.id;
+    // where the METERS strip stands now: the area, its place in it, and whether the strip right before it is the Main strip
+    auto look = [this, mainId] (int& area, int& index)
+    {
+        area = -1; index = -1;
+        MixerStripsHolder* hs[3] = { holder.get(), leftHolder.get(), rightHolder.get() };
+        for (int a = 0; a < 3; ++a)
+        {
+            const auto order = hs[a]->orderText();
+            const int at = order.indexOf ("METERS");
+            if (at < 0) continue;
+            area = a; index = at;
+            return mainId.isNull() ? at == order.size() - 1 : (at > 0 && order[at - 1] == mainId.toString());
+        }
+        return false;
+    };
+    int a0 = -1, i0 = -1;
+    const bool ok0 = look (a0, i0);
+    if (mainId.isNull())
+    {
+        juce::Logger::writeToLog (juce::String ("check: mixer meters - this mixer has no Main strip: the METERS strip is the last of the middle: ") + (ok0 && a0 == 0 ? "yes: as it should be" : "NO: WRONG"));
+        return;
+    }
+    const auto placesWas = m->stripPlaces; const int pinWas = m->pinOf (mainId);
+    juce::Component::SafePointer<MixerComponent> self (this);
+    moveStrip (mainId, juce::Uuid::null());                                // the Main strip dragged to first place among the strips
+    juce::Timer::callAfterDelay (350, [self, look, mainId, placesWas, pinWas, ok0, a0]
+    {
+        if (self == nullptr) return;
+        int a1 = -1, i1 = -1;
+        const bool ok1 = look (a1, i1) && a1 == 0 && i1 == 1;
+        self->pinStrips ({ mainId }, 1);                                   // ... and pinned at the left of the mixer
+        juce::Timer::callAfterDelay (350, [self, look, mainId, placesWas, pinWas, ok0, a0, ok1]
+        {
+            if (self == nullptr) return;
+            int a2 = -1, i2 = -1;
+            const bool ok2 = look (a2, i2) && a2 == 1;
+            const bool lineClear = self->metersStrip != nullptr && self->metersStrip->isShowing();
+            if (auto* mx = self->mixer()) { mx->stripPlaces = placesWas; mx->setPin (mainId, pinWas); }      // as it was
+            self->rebuild(); self->resized();
+            int a3 = -1, i3 = -1;
+            const bool ok3 = look (a3, i3) && a3 == a0;
+            juce::Logger::writeToLog (juce::String ("check: mixer meters - the METERS strip stands right after the Main strip: as the mixer opens ") + (ok0 ? "yes" : "NO")
+                                      + "; with the Main strip dragged to first place " + (ok1 ? "yes (Main, METERS, then the rest)" : "NO")
+                                      + "; with it pinned at the left " + (ok2 ? "yes, in the pinned area with it" : "NO") + "; put back " + (ok3 ? "yes" : "NO")
+                                      + (ok0 && ok1 && ok2 && ok3 && lineClear ? ": as it should be" : ": WRONG"));
+        });
+    });
 }
 
 void MixerComponent::moveStrip (const juce::Uuid& strip, const juce::Uuid& after)
@@ -4332,6 +4418,7 @@ void MixerComponent::timerCallback()
         auto* win = dynamic_cast<juce::DocumentWindow*> (getTopLevelComponent());
         const int oldRight = win != nullptr ? win->getRight() : 0;
         const int rightGap = juce::jmax (0, holder->getWidth() - (viewport.getViewPositionX() + viewport.getViewWidth()));
+        const int metersWas = metersStrip != nullptr && metersStrip->isShowing() ? metersStrip->getScreenX() : -1;      // (4.2.24: it need not be the last strip any more)
         mixLook.apply();
         rebuild(); updateAuditionButton(); resized();       // (a window that showed every strip takes their new width; a smaller one keeps its size)
         if (widthChanged)
@@ -4342,6 +4429,12 @@ void MixerComponent::timerCallback()
                 win->setTopLeftPosition (juce::jmax (area.getX(), oldRight - win->getWidth()), win->getY());     // growing / shrinking to the left
             }
             viewport.setViewPosition (juce::jmax (0, holder->getWidth() - viewport.getViewWidth() - rightGap), viewport.getViewPositionY());
+            // 4.2.24: ... and when the METERS strip is not at the right-hand end (it stands by the Main strip, which may have been moved or
+            // pinned), the area it is in is scrolled so that it is where it was - as far as that area can be scrolled
+            if (metersWas >= 0 && metersStrip != nullptr && metersStrip->isShowing())
+                if (auto* vp = metersStrip->findParentComponentOfClass<juce::Viewport>())
+                    if (const int dx = metersStrip->getScreenX() - metersWas; dx != 0)
+                        vp->setViewPosition (juce::jmax (0, vp->getViewPositionX() + dx), vp->getViewPositionY());
         }
         viewport.sendLookAndFeelChange(); leftView.sendLookAndFeelChange(); rightView.sendLookAndFeelChange();
         repaint();

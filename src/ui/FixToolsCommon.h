@@ -604,8 +604,15 @@ inline bool readTrackChannels (const std::vector<TrackPart>& parts, juce::int64 
     return any;
 }
 /** The files' room-tone profiles, per track per channel, from the parts of them that lie under the boxes (the boxes' times are seconds from the start of the
-    stretch). Empty + error if a track's files hold nothing under the boxes. */
-inline juce::String learnFileProfiles (const TrackParts& tp, const SpectralDenoiseSettings& s, double rate, std::vector<std::vector<denoise::Profile>>& out, AudioJob& j)
+    stretch).
+
+    4.2.24 (reported on 18 December 2026, with a picture of the Noise mode window saying "The boxes do not reach any audio of" one of twenty tracks:
+    "I have selected a quiet part where there is only noise and it won't process it?" - then: "please just leave that track out but give a warning"):
+    a track that has audio elsewhere in the edit but none under the room-tone box used to stop the whole denoise. Now it gets no profile (its entry in
+    'out' stays empty: a denoise leaves a file without a profile exactly as it is) and its name goes into 'leftOut' for the warning. An error only when
+    NO track has any audio under the boxes. */
+inline juce::String learnFileProfiles (const TrackParts& tp, const SpectralDenoiseSettings& s, double rate, std::vector<std::vector<denoise::Profile>>& out, AudioJob& j,
+                                       juce::StringArray* leftOut = nullptr)
 {
     out.assign (tp.ids.size(), {});
     // only the boxes are read from each piece (with a quarter of a second more each side, for the analysis window): the piece under a box can be a whole
@@ -633,16 +640,27 @@ inline juce::String learnFileProfiles (const TrackParts& tp, const SpectralDenoi
                 if (learners.size() < ch.size()) learners.resize (ch.size());
                 for (size_t cc = 0; cc < ch.size(); ++cc) learners[cc].add (ch[cc].data(), (juce::int64) ch[cc].size(), rate, s.params, s.sel, (double) d0 / rate);
             }
-        for (auto& l : learners) { if (l.covered() == 0) return "The boxes lie over a part of the edit that has no audio on " + tp.names[i] + "."; out[i].push_back (l.finish()); }
-        if (out[i].empty()) return "The boxes do not reach any audio of " + tp.names[i] + ".";
+        bool heard = ! learners.empty();                                                                           // (no piece of this track lies under the boxes at all)
+        for (auto& l : learners) heard = heard && l.covered() > 0;                                                 // (... or what lies there holds nothing to learn from)
+        if (! heard) { if (leftOut != nullptr) leftOut->addIfNotAlreadyThere (tp.names[i]); continue; }            // left out: no profile, named in the warning
+        for (auto& l : learners) out[i].push_back (l.finish());
     }
-    return {};
+    for (auto& t : out) if (! t.empty()) return {};
+    return "The room-tone box lies over a part of the edit where no track has any audio. Draw it over a quiet stretch where the tracks have sound, and press L again.";
+}
+/** 4.2.24: the warning for tracks a denoise left out (learnFileProfiles) - "" when there are none. */
+inline juce::String denoiseLeftOutText (const juce::StringArray& names)
+{
+    if (names.isEmpty()) return {};
+    return juce::String (names.size() == 1 ? "NOT denoised: " : "NOT denoised (" + juce::String (names.size()) + " tracks): ") + names.joinIntoString (", ")
+         + " - the room-tone box lies where " + (names.size() == 1 ? "it has" : "they have") + " no audio. To denoise "
+         + (names.size() == 1 ? "it" : "them") + " too, press L on a quiet stretch where " + (names.size() == 1 ? "it has" : "they have") + " sound.";
 }
 /** A denoise among the changes of an edit's pieces: gives every job the room-tone profiles of its files - the project's for the file's track, or, for a
     change whose room tone is a box of the loaded area, profiles learned from the real files under that box (once per box). The box's time is seconds from
     the start of the area 'tp' covers. */
 inline juce::String attachRoomTone (std::vector<RegionJob>& jobs, const std::vector<RepairOp>& ops, const std::vector<EditRegion>& regions, const TrackParts& tp,
-                                    std::shared_ptr<const Project::RoomTone> projectRT, double rate, AudioJob& j)
+                                    std::shared_ptr<const Project::RoomTone> projectRT, double rate, AudioJob& j, juce::StringArray* leftOut = nullptr)
 {
     bool any = false; for (auto& o : ops) any = any || o.spec.kind == FixSpec::Kind::Denoise;
     if (! any) return {};
@@ -656,8 +674,14 @@ inline juce::String attachRoomTone (std::vector<RegionJob>& jobs, const std::vec
         SpectralDenoiseSettings s; s.params = o.spec.dn;
         for (auto& sp : o.spec.roomSpans()) s.sel.push_back (denoise::SelRect { sp.first, sp.second, 0.0, 1.0e9, true });      // (3.29.0: every stretch of the selection)
         std::vector<std::vector<denoise::Profile>> out;
-        const auto err = learnFileProfiles (tp, s, rate, out, j);
+        juce::StringArray left;                                                   // (4.2.24: tracks with no audio under the box - left as they are, and named)
+        const auto err = learnFileProfiles (tp, s, rate, out, j, &left);
         if (err.isNotEmpty()) return err;
+        if (! left.isEmpty())
+        {
+            juce::Logger::writeToLog ("Denoise: the room-tone box reaches no audio of " + left.joinIntoString (", ") + " - left as " + (left.size() == 1 ? "it is" : "they are"));
+            if (leftOut != nullptr) for (auto& n : left) leftOut->addIfNotAlreadyThere (n);
+        }
         for (auto& t : out) for (auto& pr : t) pr.weight.clear();                 // (the whole spectrum: the box being denoised sets the range)
         (*boxes)[key] = std::move (out);
     }

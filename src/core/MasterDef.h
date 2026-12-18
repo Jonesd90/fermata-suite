@@ -61,6 +61,7 @@ struct MasterExportSettings
     int          formBits = 24;                 // 16 or 24 (WAV / FLAC)
     juce::String formFolder;                    // where the listening copies go (empty = the project's Mastered Audio / Listening copies folder)
     bool         formSingle = false;            // false = one listening copy per piece; true = all the pieces in ONE file (a list of pieces, played one after another)
+    juce::String formName;                      // 4.2.24: the user's own name for that ONE file (empty: the album title, or the project's name, and " - listening copy")
     juce::String folder;
     MasterTags   album;               // album, albumArtist, genre, year, comment, copyright: the defaults for every file
 };

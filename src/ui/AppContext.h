@@ -488,6 +488,46 @@ public:
     /** Plays one region's raw files (no fades, no neighbours) on the timeline of the file's own samples:
         the trim window's 'play original A / B'. */
     juce::String playRegionOriginal (const juce::Uuid& editId, const juce::Uuid& regionId, juce::int64 fromSample, juce::int64 toSample);
+    /** 4.2.24: the same for a piece that is given (the Trim window's own copy of it - where its edit point is now may not be where the project's
+        is). 'dead': the sound begins and ends within a millisecond of the two places asked for, without a click ("Play out stream until edit",
+        "Play in stream from edit" - so the edit point itself is heard as the place the sound stops, or starts). */
+    juce::String playRegionOriginal (const juce::Uuid& editId, const EditRegion& piece, juce::int64 fromSample, juce::int64 toSample, bool dead = false);
+    /** 4.2.24: plays an edit that is NOT the project's own - the Trim window's copy of it, as the trim has it now - through the edit's mixer,
+        from 'fromSec' to 'toSec' on the copy's timeline. The edit it is a copy of must still be there. */
+    juce::String playEditCopy (const EditDef& copy, double fromSec, double toSec);
+
+    // ---- 4.2.24: the shuttle (asked for on 18 December 2026: "a rotary dial that allows the user to fast forward and rewind the audio" - the dial is
+    //      ShuttleDial.h, its speeds core/Shuttle.h, the playing PlaybackSession's shuttle). A stretch of an edit (or of its copy), or of a piece's
+    //      own take, is read into memory and played from there at whatever speed setShuttleSpeed gives, forwards or backwards; it stands still
+    //      and silent until then, and is ended by stopPlayback like any play. 'keep' is the memory, kept by whoever owns the dial: with the same
+    //      'key' (what the sound is made from) and the same stretch, taking hold of the dial again reads nothing. A stretch too long for
+    //      kShuttleBytes is shortened about 'at'. Nothing while a take records. playInfo is set as for the ordinary play of the same thing, so the
+    //      windows' playheads follow the dial.
+    struct ShuttleKeep { std::shared_ptr<ShuttleAudio> audio; juce::String key; };
+    static constexpr juce::int64 kShuttleBytes = (juce::int64) 512 << 20;
+    juce::String shuttleEditCopy (const EditDef& copy, double fromSec, double toSec, double atSec, ShuttleKeep& keep, const juce::String& key);
+    juce::String shuttleRegionOriginal (const juce::Uuid& editId, const EditRegion& piece, juce::int64 fromSample, juce::int64 toSample, juce::int64 atSample,
+                                        ShuttleKeep& keep, const juce::String& key);
+    void setShuttleSpeed (float timesNormal) { engine.setShuttleSpeed (timesNormal); }
+    bool isShuttling() const { return engine.isShuttling(); }
+
+    // ---- 4.2.24: the Trim window works on its own copy of the edit (core/TrimCopy.h has the story). While one is open: its edit's window is
+    //      locked (EditWindowComponent asks editHeldByTrim), and the project's Ctrl+Z / Ctrl+Y are held - in front, the Trim window takes them
+    //      for its own steps; anywhere else a notice says to write back or close it first (trimUndo, asked by undoStep and redoStep).
+    struct TrimHold
+    {
+        juce::Uuid editId;
+        std::function<bool (bool redo)> step;         // Ctrl+Z (false) / Ctrl+Y (true) for the Trim window's own steps
+        std::function<bool()> inFront;                // its window is the one in use
+        std::function<void()> toFront;
+    };
+    std::vector<TrimHold*> trimHolds;                 // the Trim windows open now (each owns its entry: addTrimHold in its constructor, removeTrimHold in its destructor)
+    void addTrimHold (TrimHold* h) { removeTrimHold (h); trimHolds.push_back (h); }
+    void removeTrimHold (TrimHold* h) { trimHolds.erase (std::remove (trimHolds.begin(), trimHolds.end(), h), trimHolds.end()); }
+    bool editHeldByTrim (const juce::Uuid& editId) const { for (auto* h : trimHolds) if (h != nullptr && h->editId == editId) return true; return false; }
+    void trimToFront (const juce::Uuid& editId) { for (auto* h : trimHolds) if (h != nullptr && h->editId == editId && h->toFront) { h->toFront(); return; } }
+    /** True: this Ctrl+Z / Ctrl+Y was a Trim window's, or was refused because one is open - the project's history is left alone. */
+    bool trimUndo (bool redo);
     /** Playhead behaviour (all windows): on = after Stop the playhead stays where playback stopped, so the next Play goes on from there;
         off = it goes back to where playback started. Remembered between runs. */
     bool playheadFollows = true;

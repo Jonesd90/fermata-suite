@@ -223,6 +223,10 @@ public:
         everything is done here, as it always was, and the sessions handed off earlier are waited for too: when it returns, no file that was
         playing is open any more (a process window deletes its preview files straight after). */
     void stopPlayback (bool handOff = false);
+    /** 4.2.24: the shuttle - a session made with PlaybackSession::setShuttle is playing (standing still counts). Message thread. */
+    bool isShuttling() const noexcept { return playSession != nullptr && playSession->isShuttle() && playback.load() == playSession.get(); }
+    /** 4.2.24: the speed of the shuttle that is playing (times normal, negative = backwards, 0 = standing still); nothing otherwise. Message thread. */
+    void setShuttleSpeed (float timesNormal) noexcept { if (isShuttling()) playSession->setShuttleSpeed (timesNormal); }
     /** 4.2.23 (asked for on 18 December 2026: "how can we make sure that the spacebar stop & start / play and stop button doesn't stop working mid
         editing?" - a press of Space had waited behind seconds of drawing). ANY THREAD: what plays falls silent at the next audio block, exactly
         as it does when stopPlayback takes the session away - but the session stays, and its place stays where the sound stopped, until the

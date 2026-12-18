@@ -13,6 +13,8 @@
 #include "../../src/ui/VolumeDialog.h"
 #include "../../src/ui/FixTools.h"
 #include "../../src/ui/TrackHead.h"
+#include "../../src/ui/MixerWindow.h"                                     // 4.2.24 (mixer-meters: its check)
+#include "../../src/ui/FixToolsCommon.h"                                  // 4.2.24 (denoise-leftout: the room-tone learning itself)
 #include "../../src/ui/SpectralWindow.h"
 #include "../../src/core/EditVersions.h"
 #include "../../src/core/MasterRender.h"
@@ -158,8 +160,9 @@ public:
             add ("bounce-edit", [this, edit] { if (app.showBounce) { BounceContext b; b.kind = BounceContext::Kind::Edit; b.id = edit; b.defaultName = "Fit check"; app.showBounce (b); } });
             add ("volume-area", [this, edit] { showNewVolumeArea (app, edit, 0, 48000 * 4, false); });
             if (! region.isNull()) add ("trim", [this, edit, region] { if (app.showTrim) app.showTrim (edit, region, false); });
-            // 4.2.19: ... and its undo steps (TrimComponent::checkStep): changes made in it are no steps; Accept makes one. What happened is in the log.
-            // (On the join between the first two of the pieces fxJoins makes: it needs a piece each side.)
+            // 4.2.19, made again for 4.2.24: ... and its own copy of the edit (TrimComponent::checkStep): what is adjusted in it is in the window only -
+            // the edit, its history and its saved state untouched; Ctrl+Z / Ctrl+Y in the window step through it; Write Back To Clip is one step.
+            // What happened is in the log. (On the join between the first two of the pieces fxJoins makes: it needs a piece each side.)
             if (! region.isNull()) add ("trim-undo", [this, edit]
             {
                 fxJoins (edit, true);
@@ -175,6 +178,20 @@ public:
         {
             add ("help", [this] { if (app.showHelp) app.showHelp(); });           // 4.2.15: the help window (F12), at the main window's page
             add ("mixer", [this, mixer] { if (app.showMixer) app.showMixer (mixer); });
+            // 4.2.24: the METERS strip stands right after the Main strip, wherever that is - as the mixer opens, with the Main strip dragged to first
+            // place, with it pinned at the left, and put back (MixerComponent::checkMeters; the answer is in the log)
+            add ("mixer-meters", [this, mixer]
+            {
+                if (auto* m = app.findMixer (mixer))                 // (an Ext Bus - the first, or a new one called Main - is made this mixer's main output: the scenes after this one have a Main strip too)
+                {
+                    juce::Uuid ext = juce::Uuid::null();
+                    for (auto& b : app.project.buses) if (b.external && ext.isNull()) ext = b.id;
+                    if (ext.isNull()) { ext = app.project.addBus ("Main", true).id; app.project.syncMixers(); app.project.structureChanged(); }
+                    if (auto* st = m->busFor (ext)) st->isMain.set (true);
+                }
+                if (app.showMixer) app.showMixer (mixer);
+                juce::Timer::callAfterDelay (500, [] { if (auto* c = findMixerWindow()) c->checkMeters(); });
+            });
             // 4.2.14: strips pinned at both sides - the first track and the first bus at the left, the last track and the last bus at the right
             add ("mixer-pinned", [this, mixer]
             {
@@ -463,6 +480,87 @@ public:
                 juce::Timer::callAfterDelay (700, [] { if (auto* c = findTrim()) c->checkStep ("waves"); });
             }, { "Loop" });
             add ("space-quickstop", [this] { juce::Logger::writeToLog (app.checkQuickStopFinish()); });
+            // 4.2.24: the Trim window's two stream buttons and its shuttle dial (TrimComponent::checkStep "dial")
+            if (! region.isNull()) add ("trim-dial", [this, edit]
+            {
+                fxJoins (edit, true);
+                if (auto* e = app.project.findEdit (edit); e != nullptr && e->regions.size() >= 2 && app.showTrim) app.showTrim (edit, e->regions[1].id, false);
+                juce::Timer::callAfterDelay (700, [] { if (auto* c = findTrim()) c->checkStep ("dial"); });
+            });
+            // 4.2.24: the edit window is locked while its Trim window is open (the veil takes the mouse, the keys are refused, the project's Ctrl+Z is
+            // the Trim window's) - the picture shows the two together - and, in the scene after it, free again once the Trim window has closed
+            if (! region.isNull()) add ("trim-lock", [this, edit]
+            {
+                fxJoins (edit, true);
+                if (app.showEdit) app.showEdit (edit);
+                if (auto* e = app.project.findEdit (edit); e != nullptr && e->regions.size() >= 2 && app.showTrim) app.showTrim (edit, e->regions[1].id, false);
+                juce::Timer::callAfterDelay (700, [this, edit]
+                {
+                    auto* w = findEditWindow(); auto* e = app.project.findEdit (edit);
+                    const bool held = app.editHeldByTrim (edit), veiled = w != nullptr && w->checkLocked();
+                    const auto hash = e != nullptr ? td::Project::undoHash (*e) : 0;
+                    const size_t pieces = e != nullptr ? e->regions.size() : 0;
+                    bool keys = w != nullptr;
+                    if (w != nullptr) for (int k : { (int) juce::KeyPress::deleteKey, (int) 't', (int) 'g', (int) '5' }) keys = w->keyPressed (juce::KeyPress (k, juce::ModifierKeys(), (juce::juce_wchar) (k < 128 ? k : 0))) && keys;
+                    e = app.project.findEdit (edit);
+                    const bool same = e != nullptr && td::Project::undoHash (*e) == hash && e->regions.size() == pieces;
+                    juce::Logger::writeToLog (juce::String ("check: trim lock - with its Trim window open the edit window is held: ") + (held ? "yes" : "NO") + "; the veil is over all of it and takes the mouse: "
+                                              + (veiled ? "yes" : "NO") + "; Delete, T, G and 5 pressed in it are refused and the edit is as it was: " + (keys && same ? "yes" : "NO")
+                                              + (held && veiled && keys && same ? ": as it should be" : ": WRONG"));
+                });
+            });
+            if (! region.isNull()) add ("trim-unlock", [this, edit]
+            {
+                fxJoins (edit, true);
+                if (app.showEdit) app.showEdit (edit);
+                if (auto* e = app.project.findEdit (edit); e != nullptr && e->regions.size() >= 2 && app.showTrim) app.showTrim (edit, e->regions[1].id, false);
+                juce::Timer::callAfterDelay (500, [this, edit]
+                {
+                    const bool was = app.editHeldByTrim (edit);
+                    if (app.closeTrim) app.closeTrim (edit);
+                    juce::Timer::callAfterDelay (600, [this, edit, was]
+                    {
+                        auto* w = findEditWindow();
+                        const bool free = ! app.editHeldByTrim (edit) && w != nullptr && ! w->checkLocked();
+                        juce::Logger::writeToLog (juce::String ("check: trim unlock - held while the Trim window was open: ") + (was ? "yes" : "NO") + "; the Trim window closed without Write Back: the edit window is free again: "
+                                                  + (free ? "yes" : "NO") + (was && free ? ": as it should be" : ": WRONG"));
+                    });
+                });
+            });
+            // 4.2.24: a denoise whose room-tone box lies where one track has no audio leaves that track out and names it (it used to refuse the whole
+            // denoise) - the real learning, on the check project's own files: every track; one track's pieces taken away; every track's
+            add ("denoise-leftout", [this, edit]
+            {
+                using namespace td::fixtools;
+                auto* e = app.project.findEdit (edit);
+                if (e == nullptr || e->regions.empty() || e->sampleRate <= 0.0) { juce::Logger::writeToLog ("check: denoise left out - WRONG: no edit to learn from"); return; }
+                const double rate = e->sampleRate, len = e->lengthSeconds();
+                const auto tp = buildTrackParts (*e, 0, e->lengthSamples(), {});
+                SpectralDenoiseSettings s;
+                s.sel.push_back (td::denoise::SelRect { len * 0.25, juce::jmin (len, len * 0.25 + 1.5), 0.0, 1.0e9, true });
+                td::AudioJob job;
+                std::vector<std::vector<td::denoise::Profile>> all, some, none;
+                juce::StringArray left0, left1, left2;
+                const auto e0 = learnFileProfiles (tp, s, rate, all, job, &left0);
+                auto tp1 = tp; juce::String gone;
+                if (tp1.parts.size() >= 2) { gone = tp1.names.back(); tp1.parts.back().clear(); }
+                const auto e1 = learnFileProfiles (tp1, s, rate, some, job, &left1);
+                auto tp2 = tp; for (auto& p : tp2.parts) p.clear();
+                const auto e2 = learnFileProfiles (tp2, s, rate, none, job, &left2);
+                const bool whole = e0.isEmpty() && left0.isEmpty() && all.size() == tp.ids.size() && ! all.empty() && ! all.front().empty() && ! all.back().empty();
+                const bool one = gone.isNotEmpty() && e1.isEmpty() && left1.size() == 1 && left1[0] == gone && some.size() == tp.ids.size() && some.back().empty() && ! some.front().empty()
+                              && denoiseLeftOutText (left1).contains (gone) && denoiseLeftOutText ({}).isEmpty();
+                const bool refused = e2.isNotEmpty();
+                juce::Logger::writeToLog (juce::String ("check: denoise left out - ") + juce::String ((int) tp.ids.size()) + " tracks, each with audio under the room-tone box: all learned, none left out: "
+                                          + (whole ? "yes" : "NO") + "; one track with no audio there: the others learned, that one left out and named in the warning: " + (one ? "yes" : "NO")
+                                          + "; no track with any audio there: refused: " + (refused ? "yes" : "NO") + (whole && one && refused ? ": as it should be" : ": WRONG"));
+            });
+            // 4.2.24: a title in the edit window's name strip stays in view when its piece begins to the left of what is shown (EditTimeline::checkTitle)
+            add ("editwindow-title", [this, edit]
+            {
+                if (app.showEdit) app.showEdit (edit);
+                juce::Timer::callAfterDelay (700, [] { if (auto* w = findEditWindow()) w->checkStep ("title"); });
+            });
             add ("takelist", [this]
             {
                 if (app.project.takeWindows.empty() || ! app.showTakeList) return;
@@ -506,6 +604,17 @@ private:
     static SpecEditComponent* findSpecEdit()
     {
         for (auto* w : windowsNow()) if (auto* s = findIn (*w)) return s;
+        return nullptr;
+    }
+    static MixerComponent* findMixerWindow()
+    {
+        std::function<MixerComponent* (juce::Component&)> in = [&] (juce::Component& c) -> MixerComponent*
+        {
+            if (auto* e = dynamic_cast<MixerComponent*> (&c)) return e;
+            for (auto* k : c.getChildren()) if (auto* e = in (*k)) return e;
+            return nullptr;
+        };
+        for (auto* w : windowsNow()) if (auto* e = in (*w)) return e;
         return nullptr;
     }
     static TrimComponent* findTrim()

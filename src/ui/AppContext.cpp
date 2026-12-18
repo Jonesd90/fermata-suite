@@ -1242,8 +1242,22 @@ void AppContext::showWaveCompressMenu (WaveWin win, juce::Component* target)
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (target), [this, win] (int r) { if (r > 0) setWaveCompress (win, r - 1); });
 }
 
+/** 4.2.24: Ctrl+Z / Ctrl+Y while a Trim window is open. The one in front takes it for its own steps (what was adjusted in it, never the
+    project's history: nothing of it is in the project before Write Back To Clip). From any other window the project's history is held - an
+    undo there could change the edit under the Trim window's copy - and a notice says so. */
+bool AppContext::trimUndo (bool redo)
+{
+    if (trimHolds.empty()) return false;
+    for (auto* h : trimHolds)
+        if (h != nullptr && h->inFront && h->inFront() && h->step) { h->step (redo); return true; }
+    setNotice (juce::String (redo ? "Ctrl+Y" : "Ctrl+Z") + " is held while a Trim window is open: in the Trim window it undoes and redoes what you adjusted there. "
+               "Write Back To Clip or close the Trim window to undo anything else.");
+    return true;
+}
+
 void AppContext::undoStep()
 {
+    if (trimUndo (false)) return;
     const auto live = engine.isRecording() ? engine.currentTakeId() : juce::Uuid::null();
     if (project.undo (live)) setNotice (juce::String (project.lastStepWasMarks ? "Undone: marks 1 / 2 (" : "Undone (") + juce::String (project.undoDepth()) + " more step" + (project.undoDepth() == 1 ? "" : "s") + " back; Ctrl+Y puts it back)");
     else setNotice ("Nothing to undo");
@@ -1252,6 +1266,7 @@ void AppContext::undoStep()
 
 void AppContext::redoStep()
 {
+    if (trimUndo (true)) return;
     const auto live = engine.isRecording() ? engine.currentTakeId() : juce::Uuid::null();
     if (project.redo (live)) setNotice (juce::String (project.lastStepWasMarks ? "Redone: marks 1 / 2 (" : "Redone (") + juce::String (project.redoDepth()) + " more to redo)");
     else setNotice ("Nothing to redo");
@@ -3035,17 +3050,96 @@ juce::String AppContext::playRenders (const std::vector<RenderPlayItem>& items, 
 
 juce::String AppContext::playRegionOriginal (const juce::Uuid& editId, const juce::Uuid& regionId, juce::int64 fromSample, juce::int64 toSample)
 {
-    PlayStartTimer timing (*this);
     auto* e = project.findEdit (editId);
     if (e == nullptr) return "That edit no longer exists";
     auto* r = e->find (regionId);
     if (r == nullptr) return "That piece no longer exists";
-    const auto limit = r->sourceLength > 0 ? r->sourceLength : r->srcOut + (juce::int64) (60.0 * r->sampleRate);
+    return playRegionOriginal (editId, *r, fromSample, toSample);
+}
+
+juce::String AppContext::playRegionOriginal (const juce::Uuid& editId, const EditRegion& piece, juce::int64 fromSample, juce::int64 toSample, bool dead)
+{
+    PlayStartTimer timing (*this);
+    if (project.findEdit (editId) == nullptr) return "That edit no longer exists";
+    const auto limit = piece.sourceLength > 0 ? piece.sourceLength : piece.srcOut + (juce::int64) (60.0 * piece.sampleRate);
     const juce::int64 a = juce::jlimit ((juce::int64) 0, limit, fromSample);
     const juce::int64 b = juce::jlimit (a, limit, toSample);
     setAlignOwner (project.alignOwnerFor (true, editId));
-    auto err = beginSession (*this, segmentsForRegionOriginal (project, *r), a, b, r->sampleRate, nullptr, false, false, editId);
-    if (err.isEmpty()) playInfo = { PlayInfo::Kind::Other, juce::Uuid::null(), regionId, (double) a / r->sampleRate };
+    auto segs = segmentsForRegionOriginal (project, piece);
+    if (dead) transportFades (segs, a, b, piece.sampleRate);                // (4.2.24: a millisecond at each end - no click where the sound begins or stops)
+    auto err = beginSession (*this, std::move (segs), a, b, piece.sampleRate, nullptr, false, false, editId);
+    if (err.isEmpty()) playInfo = { PlayInfo::Kind::Other, juce::Uuid::null(), piece.id, (double) a / piece.sampleRate };
+    return err;
+}
+
+juce::String AppContext::playEditCopy (const EditDef& copy, double fromSec, double toSec)
+{
+    PlayStartTimer timing (*this);
+    if (project.findEdit (copy.id) == nullptr) return "That edit no longer exists";
+    double rate = copy.sampleRate > 0.0 ? copy.sampleRate : engine.getSampleRate();
+    if (rate <= 0.0) rate = 48000.0;
+    const juce::int64 a = juce::jmax ((juce::int64) 0, (juce::int64) std::llround (fromSec * rate));
+    const juce::int64 b = juce::jmax (a, (juce::int64) std::llround (toSec * rate));
+    auto segs = segmentsForEdit (project, copy);
+    setAlignOwner (project.alignOwnerFor (true, copy.id));
+    transportFades (segs, a, b, rate, true);
+    auto err = beginSession (*this, std::move (segs), a, b, rate, automationPlanFor (project, copy), false, true, copy.id, -1, false);     // (not followed: it is not the project's edit)
+    if (err.isEmpty()) { playInfo = { PlayInfo::Kind::Edit, copy.windowId, copy.id, (double) a / rate }; playInfo.loopLen = 0.0; }
+    return err;
+}
+
+// ---- 4.2.24: the shuttle (see AppContext.h) ----------------------------------------------------------------------------------------------------
+/** The stretch [a, b) of 'segs' goes into memory (or is there already: keep) and a session that plays it at the dial's speed is started, standing
+    still at 'at'. a and b come back as the stretch really made (shortened when it would not fit in kShuttleBytes). */
+static juce::String beginShuttle (AppContext& app, std::vector<PlaySegment> segs, juce::int64& a, juce::int64& b, juce::int64 at, double rate,
+                                  std::shared_ptr<AutomationPlan> automation, const juce::Uuid& editId, AppContext::ShuttleKeep& keep, const juce::String& key)
+{
+    if (app.engine.isRecording()) return "the dial does nothing while a take records";
+    if (b <= a || segs.empty()) return "there is nothing to play here";
+    app.noteTransport();
+    std::vector<int> counts;
+    for (auto& t : app.project.tracks) counts.push_back (t.channelCount());
+    at = juce::jlimit (a, b - 1, at);
+    ShuttleAudio::fit (counts, segs, a, b, at, AppContext::kShuttleBytes);
+    const auto k = key + ":" + juce::String (a) + ":" + juce::String (b) + ":" + juce::String ((int) counts.size());
+    if (keep.audio == nullptr || keep.key != k || keep.audio->start != a || keep.audio->length != b - a)
+    {
+        keep.audio = ShuttleAudio::make (counts, segs, a, b);
+        keep.key = k;
+    }
+    if (keep.audio == nullptr) return "there is nothing to play here";
+    auto session = std::make_unique<PlaybackSession> (counts, std::move (segs), a, b, rate, app.engine.getMaxBlock());
+    session->automation = std::move (automation);
+    session->editId = editId;                                              // (through the edit's own mixer, as its ordinary play)
+    session->setShuttle (keep.audio, at);
+    return app.engine.startPlayback (std::move (session), false);
+}
+
+juce::String AppContext::shuttleEditCopy (const EditDef& copy, double fromSec, double toSec, double atSec, ShuttleKeep& keep, const juce::String& key)
+{
+    PlayStartTimer timing (*this);
+    if (project.findEdit (copy.id) == nullptr) return "that edit no longer exists";
+    double rate = copy.sampleRate > 0.0 ? copy.sampleRate : engine.getSampleRate();
+    if (rate <= 0.0) rate = 48000.0;
+    juce::int64 a = juce::jmax ((juce::int64) 0, (juce::int64) std::llround (fromSec * rate));
+    juce::int64 b = juce::jmax (a, (juce::int64) std::llround (toSec * rate));
+    setAlignOwner (project.alignOwnerFor (true, copy.id));
+    auto err = beginShuttle (*this, segmentsForEdit (project, copy), a, b, (juce::int64) std::llround (atSec * rate), rate, automationPlanFor (project, copy), copy.id, keep, key);
+    if (err.isEmpty()) { playInfo = { PlayInfo::Kind::Edit, copy.windowId, copy.id, (double) a / rate }; playInfo.loopLen = 0.0; playInfo.noFollow = true; }
+    return err;
+}
+
+juce::String AppContext::shuttleRegionOriginal (const juce::Uuid& editId, const EditRegion& piece, juce::int64 fromSample, juce::int64 toSample, juce::int64 atSample,
+                                                ShuttleKeep& keep, const juce::String& key)
+{
+    PlayStartTimer timing (*this);
+    if (project.findEdit (editId) == nullptr) return "that edit no longer exists";
+    const auto limit = piece.sourceLength > 0 ? piece.sourceLength : piece.srcOut + (juce::int64) (60.0 * piece.sampleRate);
+    juce::int64 a = juce::jlimit ((juce::int64) 0, limit, fromSample);
+    juce::int64 b = juce::jlimit (a, limit, toSample);
+    setAlignOwner (project.alignOwnerFor (true, editId));
+    auto err = beginShuttle (*this, segmentsForRegionOriginal (project, piece), a, b, atSample, piece.sampleRate, nullptr, editId, keep, key);
+    if (err.isEmpty()) playInfo = { PlayInfo::Kind::Other, juce::Uuid::null(), piece.id, (double) a / piece.sampleRate };
     return err;
 }
 

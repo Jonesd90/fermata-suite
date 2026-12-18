@@ -59,6 +59,7 @@ var MasteringDef::toVar() const
         put (s, "mp3Kbps", vm.mp3Kbps); put (s, "mp3Vbr", vm.mp3Vbr); put (s, "oggQuality", vm.oggQuality); put (s, "flacLevel", vm.flacLevel); put (s, "extraFormats", vm.extraFormats); put (s, "normalise", vm.normalise);
         put (s, "peak", (double) vm.peakDb); put (s, "together", vm.peakTogether); put (s, "number", vm.numberFiles); put (s, "form", vm.feedbackForm); put (s, "formAudio", vm.formAudio); put (s, "folder", vm.folder);
         put (s, "formRate", vm.formRate); put (s, "formBits", vm.formBits); put (s, "formFolder", vm.formFolder); put (s, "formSingle", vm.formSingle);
+        if (vm.formName.isNotEmpty()) put (s, "formName", vm.formName);      // (4.2.24; only when there is one: a project without it reads, and hashes, as before)
         put (s, "loudnessMode", vm.loudnessMode); put (s, "targetLufs", (double) vm.targetLufs); put (s, "ceilingDbTp", (double) vm.ceilingDbTp);
         put (s, "formNormalise", vm.formNormalise); put (s, "formLoudnessMode", vm.formLoudnessMode); put (s, "formPeak", (double) vm.formPeakDb);
         put (s, "formTargetLufs", (double) vm.formTargetLufs); put (s, "formCeilingDbTp", (double) vm.formCeilingDbTp); put (s, "formTogether", vm.formTogether);
@@ -124,7 +125,7 @@ void MasteringDef::fromVar (const var& root)
         vm.flacLevel = s["flacLevel"].isVoid() ? 5 : juce::jlimit (0, 8, (int) s["flacLevel"]); vm.extraFormats = juce::jlimit (0, 31, (int) s["extraFormats"]);
         vm.normalise = s["normalise"].isVoid() ? true : (bool) s["normalise"]; vm.peakDb = s["peak"].isVoid() ? -1.0f : juce::jlimit (-60.0f, 0.0f, (float) (double) s["peak"]);
         vm.peakTogether = (bool) s["together"]; vm.numberFiles = s["number"].isVoid() ? true : (bool) s["number"]; vm.feedbackForm = (bool) s["form"]; vm.formAudio = juce::jlimit (0, 2, (int) s["formAudio"]); vm.folder = s["folder"].toString();
-        vm.formRate = s["formRate"].isVoid() ? 0.0 : saneRate ((double) s["formRate"]); vm.formBits = (int) s["formBits"] == 16 ? 16 : 24; vm.formFolder = s["formFolder"].toString(); vm.formSingle = (bool) s["formSingle"];
+        vm.formRate = s["formRate"].isVoid() ? 0.0 : saneRate ((double) s["formRate"]); vm.formBits = (int) s["formBits"] == 16 ? 16 : 24; vm.formFolder = s["formFolder"].toString(); vm.formName = s["formName"].toString(); vm.formSingle = (bool) s["formSingle"];
         vm.loudnessMode = juce::jlimit (0, 2, (int) s["loudnessMode"]);
         vm.targetLufs = s["targetLufs"].isVoid() ? -16.0f : juce::jlimit (-40.0f, 0.0f, (float) (double) s["targetLufs"]);
         vm.ceilingDbTp = s["ceilingDbTp"].isVoid() ? -1.0f : juce::jlimit (-20.0f, 0.0f, (float) (double) s["ceilingDbTp"]);

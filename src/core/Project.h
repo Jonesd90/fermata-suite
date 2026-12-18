@@ -797,6 +797,9 @@ public:
     void undoAbsorb (const juce::Uuid& takeWindowId);
     bool undo (const juce::Uuid& liveTake = juce::Uuid::null());     // false if there is nothing to undo; a take being recorded is never touched (3.27.1: null, not a random id, when none)
     bool redo (const juce::Uuid& liveTake = juce::Uuid::null());
+    /** 4.2.24: puts the Trim window's copy of an edit ('work'; 'base': as it was taken) into the live edit - see Project.cpp and TrimCopy.h.
+        Not a step by itself: the caller calls changed() and makes one. False when the edit has gone. */
+    bool writeBackEdit (const EditDef& work, const EditDef& base);
 
     // ---- 3.19.0: "Save this window" - what the person last KEPT of each window, apart from what the automatic saves write ----
     // The automatic saves (and every save) write every window as it is, for safety. Over that, each take window, edit and mixer remembers the

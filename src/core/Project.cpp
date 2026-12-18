@@ -3387,6 +3387,32 @@ var rootWith (const char* key, const var& v, bool asArray)
     return root;
 }
 
+/** What a snapshot of an edit does not cover - the marks, the playhead, the place the next piece goes, the markers and comment flags, what is
+    shown, the frozen versions, the score - is the live edit's, as it is now. (Out of restorePiece, unchanged, for 4.2.24: writing the Trim
+    window's copy back keeps exactly the same things - Project::writeBackEdit.) */
+void keepOutsideUndo (EditDef& te, EditDef& live)
+{
+    te.fixIn = live.fixIn; te.fixOut = live.fixOut; te.fixTracks = live.fixTracks;
+    te.playheadSeconds = live.playheadSeconds; te.insertIndex = live.insertIndex; te.insertSample = live.insertSample; te.markers = live.markers; te.feedback = live.feedback; te.showFxJoins = live.showFxJoins; te.showFeedback = live.showFeedback; te.showMarkers = live.showMarkers;
+    if (live.insertIndex >= 0 && live.insertIndex < (int) live.regions.size())      // the insert point stays in front of the same piece (2.103: undoing a retime or a snip
+        if (const int k = te.indexOf (live.regions[(size_t) live.insertIndex].id); k >= 0) te.insertIndex = k;     //  changes how many pieces there are before it)
+    te.laneRows = live.laneRows;                                // (the automation rows shown: a view setting, like the ones above)
+    te.autoBefore = live.autoBefore;                            // (3.27.0: where the automated controls were: an undo that takes a lane's points away puts the control back from here)
+    te.showGuide = live.showGuide;                              // (the Guide button: a view; the guide itself is part of undo)
+    te.showVideo = live.showVideo;                              // 3.68.0: the video lane shown (a view) and, for each clip still there, whether its sound is heard
+    for (auto& tv : te.videos)
+        if (auto* lv = live.findVideo (tv.id))
+        {
+            tv.soundOn = lv->soundOn; tv.soundDb = lv->soundDb;
+            if (! tv.file.existsAsFile() && lv->file.existsAsFile()) tv.file = lv->file;          // (found again since: an undo never puts back a path that is gone)
+            if (tv.sound != juce::File() && ! tv.sound.existsAsFile() && lv->sound.existsAsFile()) tv.sound = lv->sound;
+        }
+        else tv.soundOn = false;
+    te.versions = live.versions; te.subheading = live.subheading; te.compareWith = live.compareWith;     // (3.42.0: the frozen versions: saved, never undone)
+    te.score = live.score; te.scoreTop = live.scoreTop; te.scoreZoom = live.scoreZoom;                    // (3.51.0: the edit's score: a view)
+    te.scoreFirstPage = live.scoreFirstPage; te.scoreLastPage = live.scoreLastPage;                       // (3.66.0: and its pages)
+}
+
 /** Puts one window back as its snapshot says, keeping what the snapshot does not cover (view state, the take being recorded).
     True when the project's structure changed (an edit came back, which needs a mixer): the caller then raises structureChanged rather than changed. */
 bool restorePiece (Project& p, const Project::UndoPiece& piece, const juce::Uuid& liveTake, const Project::UndoTimes* made = nullptr)
@@ -3447,25 +3473,7 @@ bool restorePiece (Project& p, const Project::UndoPiece& piece, const juce::Uuid
                             if (const auto it = liveFile.find ({ r.id, rf.trackId }); it != liveFile.end() && it->second.existsAsFile()) rf.file = it->second;
             if (te->guide.active() && ! te->guide.file.existsAsFile() && live->guide.file.existsAsFile() && live->guide.takeId == te->guide.takeId && live->guide.trackId == te->guide.trackId)
                 te->guide.file = live->guide.file;
-            te->fixIn = live->fixIn; te->fixOut = live->fixOut; te->fixTracks = live->fixTracks;
-            te->playheadSeconds = live->playheadSeconds; te->insertIndex = live->insertIndex; te->insertSample = live->insertSample; te->markers = live->markers; te->feedback = live->feedback; te->showFxJoins = live->showFxJoins; te->showFeedback = live->showFeedback; te->showMarkers = live->showMarkers;
-            if (live->insertIndex >= 0 && live->insertIndex < (int) live->regions.size())      // the insert point stays in front of the same piece (2.103: undoing a retime or a snip
-                if (const int k = te->indexOf (live->regions[(size_t) live->insertIndex].id); k >= 0) te->insertIndex = k;     //  changes how many pieces there are before it)
-            te->laneRows = live->laneRows;                                // (the automation rows shown: a view setting, like the ones above)
-            te->autoBefore = live->autoBefore;                            // (3.27.0: where the automated controls were: an undo that takes a lane's points away puts the control back from here)
-            te->showGuide = live->showGuide;                              // (the Guide button: a view; the guide itself is part of undo)
-            te->showVideo = live->showVideo;                              // 3.68.0: the video lane shown (a view) and, for each clip still there, whether its sound is heard
-            for (auto& tv : te->videos)
-                if (auto* lv = live->findVideo (tv.id))
-                {
-                    tv.soundOn = lv->soundOn; tv.soundDb = lv->soundDb;
-                    if (! tv.file.existsAsFile() && lv->file.existsAsFile()) tv.file = lv->file;          // (found again since: an undo never puts back a path that is gone)
-                    if (tv.sound != juce::File() && ! tv.sound.existsAsFile() && lv->sound.existsAsFile()) tv.sound = lv->sound;
-                }
-                else tv.soundOn = false;
-            te->versions = live->versions; te->subheading = live->subheading; te->compareWith = live->compareWith;     // (3.42.0: the frozen versions: saved, never undone)
-            te->score = live->score; te->scoreTop = live->scoreTop; te->scoreZoom = live->scoreZoom;                    // (3.51.0: the edit's score: a view)
-            te->scoreFirstPage = live->scoreFirstPage; te->scoreLastPage = live->scoreLastPage;                       // (3.66.0: and its pages)
+            keepOutsideUndo (*te, *live);
             // 3.47.0: the markers, comment flags, marks 1 / 2 and the playhead are not part of an undo - they are kept as they are now (above). But a
             // change that moved the music along (a piece put in, or deleted) took them with it, and undoing it left them where the change had put
             // them: the piece's length away from their music. Each one now stays ON ITS MUSIC through the undo (editversions::mapSeconds: the take
@@ -3541,6 +3549,54 @@ bool restorePiece (Project& p, const Project::UndoPiece& piece, const juce::Uuid
     live->nextNumber = juce::jmax (live->nextNumber, tw->nextNumber);     // (never back: a take recorded since the snapshot keeps its number to itself - 3.1.4)
     return false;
 }
+}
+
+/** fermata 4.2.24: the Trim window's copy of an edit, written back (see TrimCopy.h for the story).
+
+    'work' is the copy as the trim left it; 'base' is the same copy as it was taken from the live edit. Everything an undo snapshot covers
+    - the pieces, their fades, levels and places, the overdubs, the volume areas, the automation, the bar marks - is work's: the Trim window
+    is the only thing that changes the edit while it is open (the edit window is locked, the history held, and a change that comes all the
+    same makes the Trim window start again - TrimComponent looks at undoHash). What a snapshot does not cover is the live edit's, as it is
+    NOW (keepOutsideUndo - the same list an undo keeps). Of that, what lies over the music - the markers, the comment flags, marks 1 / 2,
+    the playhead, the place the next piece goes - the trim moved in its copy when it slid the music: one that nothing outside the Trim
+    window has touched since the copy was taken goes where the trim put it; one that was added or moved meanwhile stays on its music
+    (editversions::mapSeconds from the copy as taken to the copy as left).
+
+    The caller makes the undo step (Project::changed, then undoTick): one step for everything done on the join. False: the edit has gone. */
+bool Project::writeBackEdit (const EditDef& work, const EditDef& base)
+{
+    auto* live = findEdit (work.id);
+    if (live == nullptr) return false;
+    auto te = std::make_unique<EditDef> (work);
+    keepOutsideUndo (*te, *live);
+    auto moved = [&] (double liveNow, const double* inBase, const double* inWork)
+    {
+        if (liveNow < 0.0) return liveNow;                                                 // (a mark that is not set)
+        if (inBase != nullptr && inWork != nullptr && std::abs (liveNow - *inBase) < 1.0e-9) return *inWork;
+        return editversions::mapSeconds (base, work, liveNow);
+    };
+    for (auto& m : te->markers)
+    {
+        const double* b = nullptr; const double* w = nullptr;
+        for (auto& x : base.markers) if (x.id == m.id) { b = &x.seconds; break; }
+        for (auto& x : work.markers) if (x.id == m.id) { w = &x.seconds; break; }
+        m.seconds = moved (m.seconds, b, w);
+    }
+    for (auto& n : te->feedback)
+    {
+        const double* b = nullptr; const double* w = nullptr;
+        for (auto& x : base.feedback) if (x.key == n.key) { b = &x.seconds; break; }
+        for (auto& x : work.feedback) if (x.key == n.key) { w = &x.seconds; break; }
+        n.seconds = moved (n.seconds, b, w);
+    }
+    te->fixIn = moved (live->fixIn, &base.fixIn, &work.fixIn);
+    te->fixOut = moved (live->fixOut, &base.fixOut, &work.fixOut);
+    if (te->fixIn >= 0.0 && te->fixOut >= 0.0 && te->fixOut <= te->fixIn) te->fixIn = te->fixOut = -1.0;      // (as editversions::Riders: the marked music is the wrong way round now)
+    te->playheadSeconds = juce::jmax (0.0, moved (live->playheadSeconds, &base.playheadSeconds, &work.playheadSeconds));
+    if (live->insertIndex == base.insertIndex && live->insertSample == base.insertSample) { te->insertIndex = work.insertIndex; te->insertSample = work.insertSample; }
+    *live = std::move (*te);
+    mastering.sync (edits);
+    return true;
 }
 
 bool Project::undo (const juce::Uuid& liveTake)

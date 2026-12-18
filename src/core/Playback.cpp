@@ -166,8 +166,135 @@ juce::String PlaybackSession::open()
     return {};
 }
 
+// ---------------------------------------------------------------------------------------------------- 4.2.24: the shuttle (see ShuttleAudio)
+void PlaybackSession::setShuttle (std::shared_ptr<ShuttleAudio> audio, juce::int64 at)
+{
+    if (audio == nullptr || audio->start != startPos || audio->length != loopLen || audio->length <= 0) return;      // (not this session's stretch: it plays as any session)
+    shuttle = std::move (audio);
+    shuttleFrom = juce::jlimit ((juce::int64) 0, shuttle->length - 1, at - startPos);
+    shuttleP = (double) shuttleFrom; shuttleNow = 0.0f;
+    shuttlePos.assign ((size_t) maxBlock, 0.0); shuttleStep.assign ((size_t) maxBlock, 0.0f); shuttleGain.assign ((size_t) maxBlock, 0.0f);
+    position.store (shuttleFrom);
+    looping = false;
+}
+
+/** The thread of a shuttle: the stretch goes into the memory, eight thousand samples at a time, turn and turn about after and before the
+    place the dial was taken hold of - so what is nearest is there first, whichever way the dial is turned. Each end of the stretch fades to
+    nothing over 2 ms: standing at an end, or running off it, is silent and without a click. */
+void PlaybackSession::runShuttle()
+{
+    auto& a = *shuttle;
+    const int mine = a.loader.fetch_add (1) + 1;                         // (a session before this one that is still reading stops: see the loop)
+    std::lock_guard<std::mutex> turn (a.loading);
+    const juce::int64 len = a.length;
+    juce::int64 lo = a.lo.load(), hi = a.hi.load();
+    const juce::int64 centre = juce::jlimit ((juce::int64) 0, len, shuttleFrom);
+    if (hi <= lo) { lo = hi = centre; a.hi.store (0, std::memory_order_release); a.lo.store (lo, std::memory_order_release); a.hi.store (hi, std::memory_order_release); }
+    const juce::int64 fade = juce::jlimit ((juce::int64) 1, juce::jmax ((juce::int64) 1, len / 2), (juce::int64) std::llround (0.002 * sampleRate));
+    while (! threadShouldExit() && a.loader.load() == mine && (lo > 0 || hi < len))
+    {
+        const bool forward = hi < len && (lo <= 0 || hi - centre <= centre - lo);
+        const int n = (int) juce::jmin ((juce::int64) 8192, forward ? len - hi : lo);
+        const juce::int64 from = forward ? hi : lo - n;
+        renderSegments (readers, segments, startPos + from, n, chunk, scratch, &opener);
+        for (size_t t = 0; t < a.tracks.size() && t < chunk.size(); ++t)
+            for (size_t c = 0; c < a.tracks[t].size() && (int) c < chunk[t].getNumChannels(); ++c)
+            {
+                float* dst = a.tracks[t][c].get() + from;
+                juce::FloatVectorOperations::copy (dst, chunk[t].getReadPointer ((int) c), n);
+                for (juce::int64 i = from; i < juce::jmin (from + n, fade); ++i) dst[i - from] *= (float) i / (float) fade;
+                for (juce::int64 i = juce::jmax (from, len - fade); i < from + n; ++i) dst[i - from] *= (float) (len - 1 - i) / (float) fade;
+            }
+        if (forward) { hi += n; a.hi.store (hi, std::memory_order_release); }
+        else         { lo -= n; a.lo.store (lo, std::memory_order_release); }
+    }
+    renderDone = true;
+}
+
+namespace
+{
+/** The stretch at place x (a sample and a fraction): a straight line between the two samples either side; nothing outside what has been read. */
+inline float shuttleTap (const float* s, double x, juce::int64 lo, juce::int64 hi) noexcept
+{
+    if (x < (double) lo) return 0.0f;
+    const auto i = (juce::int64) x;
+    if (i + 1 >= hi) return i < hi ? s[i] : 0.0f;
+    const float f = (float) (x - (double) i);
+    return s[i] + (s[i + 1] - s[i]) * f;
+}
+}
+
+/** The audio thread of a shuttle. The speed glides from where the last block left it to what is asked now; each sample is read where the
+    place has got to - between two samples of the stretch at normal speed and slower, and the mean of the samples passed over when faster (so
+    four times the speed does not fold the top of the sound down into the rest of it). Under a sixteenth of normal speed the sound fades: at a
+    standstill it is silent. At either end of the stretch the place stays there. The position the engine and the playhead read is the place,
+    so the playhead follows the dial, backwards too. */
+void PlaybackSession::pullShuttle (int n) noexcept
+{
+    auto& a = *shuttle;
+    const float v0 = shuttleNow, v1 = shuttleSpeed.load (std::memory_order_relaxed);
+    const juce::int64 hi = a.hi.load (std::memory_order_acquire), lo = a.lo.load (std::memory_order_acquire);
+    const double last = (double) juce::jmax ((juce::int64) 0, a.length - 1);
+    double p = shuttleP;
+    bool any = false;
+    for (int i = 0; i < n; ++i)
+    {
+        const float v = v0 + (v1 - v0) * (float) (i + 1) / (float) n;
+        const double np = juce::jlimit (0.0, last, p + (double) v);
+        const float step = (float) (np - p);                              // (how far it really goes: nothing at an end of the stretch, whatever is asked)
+        shuttlePos[(size_t) i] = p; shuttleStep[(size_t) i] = step;
+        const float g = juce::jmin (1.0f, std::abs (step) / kShuttleQuietUnder);
+        shuttleGain[(size_t) i] = g; any = any || g > 0.0f;
+        p = np;
+    }
+    for (size_t t = 0; t < trackBuf.size(); ++t)
+    {
+        auto& dst = trackBuf[t];
+        const bool has = any && hi > lo && t < a.tracks.size() && ! a.tracks[t].empty();
+        for (int c = 0; c < dst.getNumChannels(); ++c)
+        {
+            float* out = dst.getWritePointer (c);
+            if (! has || c >= (int) a.tracks[t].size()) { juce::FloatVectorOperations::clear (out, n); continue; }
+            const float* src = a.tracks[t][(size_t) c].get();
+            for (int i = 0; i < n; ++i)
+            {
+                const float g = shuttleGain[(size_t) i];
+                if (g <= 0.0f) { out[i] = 0.0f; continue; }
+                const float v = shuttleStep[(size_t) i]; const double x = shuttlePos[(size_t) i];
+                const float av = std::abs (v);
+                float sm;
+                if (av <= 1.0f) sm = shuttleTap (src, x, lo, hi);
+                else
+                {
+                    const int k = juce::jmin (8, (int) std::ceil (av));
+                    float sum = 0.0f;
+                    for (int j = 0; j < k; ++j) sum += shuttleTap (src, x + (double) v * (((double) j + 0.5) / (double) k - 0.5), lo, hi);
+                    sm = sum / (float) k;
+                }
+                out[i] = sm * g;
+            }
+        }
+    }
+    shuttleP = p; shuttleNow = v1;
+    const auto now = (juce::int64) std::llround (p);
+    position.store (now);
+    clockSeq.fetch_add (1, std::memory_order_acq_rel);
+    clockPos.store (now, std::memory_order_relaxed);
+    clockMs.store (juce::Time::getMillisecondCounterHiRes(), std::memory_order_relaxed);
+    clockBlock.store (0, std::memory_order_relaxed);                      // (the playhead is where the dial has it: it does not glide on between blocks)
+    clockSeq.fetch_add (1, std::memory_order_release);
+}
+
 void PlaybackSession::start (bool waitForPreload)
 {
+    if (shuttle != nullptr)                              // 4.2.24: nothing to wait for - it stands still and silent until the dial gives it a speed
+    {
+        startedMs = juce::Time::getMillisecondCounterHiRes();
+        primed.store (true, std::memory_order_release);
+        firstSoundMs.store (0.001);
+        startThread (juce::Thread::Priority::high);
+        return;
+    }
     // a loop keeps less in hand (see run()), so it needs less to start; otherwise about a third of a second (the reader carries on filling the
     // ring - several seconds - while it plays)
     primeTarget = looping.load() ? 16384 : (int) juce::jlimit ((juce::int64) 16384, (juce::int64) (kRing / 2), (juce::int64) std::llround (0.35 * sampleRate));
@@ -185,6 +312,7 @@ void PlaybackSession::start (bool waitForPreload)
 void PlaybackSession::run()
 {
     td::crashreport::nameThisThread (getThreadName());                // (3.17.0: named for the log)
+    if (shuttle != nullptr) { runShuttle(); return; }                 // (4.2.24)
     // The last moment (1 ms) before the loop's end is faded out here, so going round to the start never clicks (the start has its fade-in in the
     // segments). That faded moment is rendered as a piece of its own and its place in the ring is remembered (tails), so a loop let go of
     // after it was read can have it skipped and read again unfaded.
@@ -288,6 +416,7 @@ int PlaybackSession::readRing (int offset, int n) noexcept
 void PlaybackSession::pull (int n) noexcept
 {
     n = juce::jmin (n, maxBlock);
+    if (shuttle != nullptr) { pullShuttle (n); return; }              // (4.2.24)
     if (! primed.load (std::memory_order_acquire))
     {
         // a start that did not wait: silence, at the start, until the reader has the first moments ready (or it gives up waiting after 3 s and

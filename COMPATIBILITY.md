@@ -387,3 +387,15 @@ copies it like everything else, which is fine.
     fall silent; refused while a take records); `src/core/SpacePresses.h` and `src/core/KeyWatch.h` (new), with `keywatch::tick`,
     `messageTick` and `keyIsDown` defined in `src/core/CoreReservation.cpp`; `WaveColorCache::sizeOf` (`src/ui/WaveColor.h`).
     fermata:Live uses none of the new calls.
+  - Still contract 3 (fermata 4.2.24, fermata:Live 0.10.53): one new key in a project file, in `"mastering"`'s export settings beside
+    `"formSingle"`: `"formName"` - the user's own name for the one listening copy with all the pieces in it (`MasteringDef` `vm.formName`;
+    `listeningCopyFileBase` in `src/core/MasterExport.h` makes the file's name of it). Written only when there is one, so a project
+    without it is written - and hashed for the history - exactly as before; missing = the file is named after the album or the project,
+    as it always was. An older program ignores the key and drops it when it saves. Shared code besides: `ShuttleAudio` and
+    `PlaybackSession::setShuttle` / `setShuttleSpeed` / `isShuttle` (`src/core/Playback.h`, `.cpp`: a session that plays its stretch from
+    memory at any speed, forwards or backwards - a session without it is exactly as it was); `AudioEngine::isShuttling` /
+    `setShuttleSpeed` (`src/core/AudioEngine.h`); `Project::writeBackEdit` (`src/core/Project.h`, `.cpp`), with the list of what an undo
+    keeps moved into `keepOutsideUndo` (the same lines, now called from two places); `src/core/TrimCopy.h` and `src/core/Shuttle.h` (new,
+    headers only); in `src/core/StripOrder.h` an Ext Bus that is a mixer's main output is `movable` - a project in which one was given a
+    place (`stripPlaces`) while it was not main, and then made main, now shows it at that place (it showed it at its usual place).
+    fermata:Live uses none of the new calls.

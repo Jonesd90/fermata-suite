@@ -4,8 +4,9 @@
 
 namespace td
 {
-/** 3.58.0: the order of the strips in a mixer's window, with Int Buses, Ext Buses that are not a main output and VCAs moved sideways among them
-    (MixerState::stripPlaces). The audio tracks keep the project's order; a moved strip sits right after the strip it was dropped behind, and
+/** 3.58.0: the order of the strips in a mixer's window, with Int Buses, Ext Buses and VCAs moved sideways among them
+    (MixerState::stripPlaces). (4.2.24: a MAIN output can be moved too - asked for on 18 December 2026, with the METERS strip kept beside it
+    wherever it goes: MixerWindow.cpp. Until then a main Ext Bus stayed at its usual place.) The audio tracks keep the project's order; a moved strip sits right after the strip it was dropped behind, and
     follows it when that strip moves (a track dragged to another place, say).
 
     The places are kept so that no two strips sit right after the same one: dropping a strip between A and B (B placed after A) makes it
@@ -15,7 +16,7 @@ namespace td
 namespace striporder
 {
 /** One strip in its usual order: audio tracks (hidden ones too, shown false, so a strip placed after one keeps its spot), then Int Buses, Ext
-    Buses, VCAs (those not in this mixer: shown false). movable: an Int Bus, an Ext Bus that is not a main output of this mixer, a VCA. */
+    Buses, VCAs (those not in this mixer: shown false). movable: an Int Bus, an Ext Bus (4.2.24: a main output too), a VCA. */
 struct Item { juce::Uuid id = juce::Uuid::null(); NodeKind kind = NodeKind::None; bool shown = true, movable = false; };
 using Place = MixerState::StripPlace;
 
@@ -28,9 +29,7 @@ inline std::vector<Item> itemsOf (const Project& p, const MixerState& m)
         for (auto& b : p.buses)
             if (b.external == (pass == 1))
             {
-                bool isMain = false;
-                if (b.external) for (auto& s : m.busPool) if (s->busId == b.id) isMain = s->isMain.get();
-                v.push_back ({ b.id, b.external ? NodeKind::ExtBus : NodeKind::IntBus, true, ! isMain });
+                v.push_back ({ b.id, b.external ? NodeKind::ExtBus : NodeKind::IntBus, true, true });
             }
     for (auto& d : p.vcas)
         v.push_back ({ d.id, NodeKind::Vca, d.number >= 1 && d.number <= kMaxVcas && (m.vcaShown.load() & (1u << (d.number - 1))) != 0, true });

@@ -8,6 +8,17 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.53
+Built 18 December 2026 (the conversation for both programs), with fermata 4.2.24. Nothing of fermata:Live's own changed.
+
+- **Shared:** `src/core/Playback.h`, `.cpp` and `src/core/AudioEngine.h` - a play from memory at any speed, forwards or backwards
+  (fermata's shuttle dial: `ShuttleAudio`, `PlaybackSession::setShuttle`, `AudioEngine::setShuttleSpeed`); `src/core/Project.h`,
+  `.cpp` - `Project::writeBackEdit` (fermata's Trim window writes its copy of an edit back), and the list of what an undo keeps as a
+  function of its own; `src/core/StripOrder.h` - a main Ext Bus can be moved among a mixer's strips; `src/core/TrimCopy.h` and
+  `src/core/Shuttle.h` (new); `src/core/MasterDef.h`, `.cpp` and `src/core/MasterExport.h`, `.cpp` - the listening copy with all the
+  pieces in it can have a name of the user's own (`"formName"` in the project's export settings, written only when there is one).
+  fermata:Live starts no shuttle and writes back no copy: its recorder and its player are as they were.
+
 ## 0.10.52
 Built 18 December 2026 (the conversation for both programs), with fermata 4.2.23. Nothing of fermata:Live's own changed.
 

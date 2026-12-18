@@ -212,6 +212,13 @@ private:
     MixerViewport viewport, leftView, rightView;            // (4.2.14: the middle, and the two pinned areas)
     std::unique_ptr<MixerStripsHolder> holder;
     std::unique_ptr<MixerStripsHolder> leftHolder, rightHolder;        // (after 'holder': their strips go before its gang does - every strip is in holder's gang)
+    juce::Component::SafePointer<juce::Component> metersStrip;         // 4.2.24: the METERS strip - right after the Main strip, in whichever area that is (rebuild)
+public:
+    /** For tools/fit-check (4.2.24): where the METERS strip stands - "middle" / "left" / "right", and whether the strip before it is the mixer's
+        (first) Main strip; then the Main strip is moved to first place among the strips, pinned at the left, and put back, and the METERS strip
+        is looked for again each time. The answer comes in the log a moment later ("check: mixer meters ..."). */
+    void checkMeters();
+private:
     std::unique_ptr<juce::Component> leftSplit, rightSplit;            // the bars between a pinned area and the middle
 };
 } // namespace td

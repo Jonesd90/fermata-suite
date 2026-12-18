@@ -728,6 +728,15 @@ MasteringComponent::MasteringComponent (AppContext& a)
     formEditorName.setTooltip ("Shown in the listening copies with your replies to the listeners' comments: \"Your name (Piece Editor)\". The same name as your notes in the edit window.");
     formEditorName.onTextChange = [this] { if (auto* st = app.props.getUserSettings()) { st->setValue ("editorName", formEditorName.getText().trim()); app.props.saveIfNeeded(); } };
     addChildComponent (formEditorCaption); addChildComponent (formEditorName);
+    // 4.2.24 (asked for on 18 December 2026: "I'd like to be able to name the resulting file when exporting a 'Listening Copy' that contains multiple
+    // Edit Windows. At the moment there is no reference to which Edit revision it is or anything like that, or a date"): the file with all the
+    // pieces in it can be given a name of the user's own. Empty, it is named as before - the box shows that name, dimmed.
+    styleCaption (formNameCaption, "File name");                           // (as "Files" beside it)
+    formNameEditor.setTooltip ("Your own name for the file with all the pieces in it - whatever tells you which one it is: the edit's revision, a date, who it is for. "
+                               "Leave it empty and the file is named after the album title (Virtual Master tab), or the project, as before. \".html\" is added for you; "
+                               "a name that is already in the folder gets (2). The page the listener sees keeps the album's title. Kept with the project.");
+    formNameEditor.onTextChange = [this] { if (updating) return; def().vm.formName = formNameEditor.getText().trim(); touched(); };
+    addChildComponent (formNameCaption); addChildComponent (formNameEditor);
     formAudioBox.addItem ("WAV (no loss)", 1); formAudioBox.addItem ("FLAC (lossless, about half the size)", 2); formAudioBox.addItem ("MP3 (small, needs LAME)", 3);
     feedbackToggle.setTooltip ("Besides the audio file, Fermata makes ONE .html file per track with the recording inside it. Send it to a listener: they double-click it, "
                                "see the waveform, play it, and press a button to add comments (with an optional bar) at the time they hear something. They save a small file and send it back; "
@@ -1169,6 +1178,13 @@ void MasteringComponent::refreshFormatControls()
     feedbackToggle.setToggleState (vm.feedbackForm, juce::dontSendNotification);
     formAudioBox.setSelectedId (vm.formAudio + 1, juce::dontSendNotification);
     formSingleBox.setSelectedId (vm.formSingle ? 2 : 1, juce::dontSendNotification);
+    {   // 4.2.24: the one file's own name - only "All the pieces in one file" has one file to name (each piece's own file is named after the piece and its version)
+        if (! formNameEditor.hasKeyboardFocus (true) && formNameEditor.getText().trim() != vm.formName) formNameEditor.setText (vm.formName, false);
+        const auto title = vm.album.album.trim().isNotEmpty() ? vm.album.album.trim() : (app.project.name.trim().isNotEmpty() ? app.project.name.trim() : juce::String ("Listening copy"));
+        formNameEditor.setTextToShowWhenEmpty (vm.formSingle ? listeningCopyFileBase ({}, title) + "   (type your own name for the file)" : juce::String ("each piece's file is named after the piece and its version"), juce::Colours::grey);
+        formNameEditor.setEnabled (vm.formSingle); formNameCaption.setEnabled (vm.formSingle);
+        formNameEditor.repaint();
+    }
     formRateBox.setSelectedId (vm.formRate >= 47999.0 || (vm.formAudio == 2 && vm.formRate <= 0.0) ? 3 : vm.formRate >= 44099.0 ? 2 : 1, juce::dontSendNotification);
     formRateBox.setItemEnabled (1, vm.formAudio != 2);                                    // MP3: 48 kHz at most
     formBitsBox.setSelectedId (vm.formBits == 16 ? 1 : 2, juce::dontSendNotification);
@@ -1821,7 +1837,7 @@ void MasteringComponent::setView (int v)
     showButton.setVisible (vm && showButton.isVisible());
     for (juce::Component* c : std::initializer_list<juce::Component*> { &formCaption, &formIntro, &formSingleCaption, &formSingleBox, &formAudioCaption, &formAudioBox, &formRateCaption, &formRateBox, &formBitsCaption, &formBitsBox,
                                                                          &formLevelNote, &formLevelBox, &formInfo, &formFolderCaption, &formFolderEditor, &formChoose, &formStatus, &formProgress, &formExport,
-                                                                         &formEditorCaption, &formEditorName })
+                                                                         &formEditorCaption, &formEditorName, &formNameCaption, &formNameEditor })
         c->setVisible (fm);
     formShow.setVisible (fm && formShow.isVisible());
     formReportButton.setVisible (fm && lastReport.isNotEmpty());
@@ -2121,7 +2137,14 @@ void MasteringComponent::layoutForms (juce::Rectangle<int> area)
         formCaption.setBounds (row (20));
         formIntro.setBounds (row (juce::jmax (48, juce::roundToInt (formIntro.getFont().getHeight() * 1.2f) * linesFor (formIntro, formIntro.getText()) + 4)));
         auto labelled = [&] (juce::Label& l, juce::ComboBox& c) { auto x = row (grid::btnH + 2); l.setBounds (x.removeFromLeft (110)); c.setBounds (x.removeFromLeft (juce::jmin (x.getWidth(), 340))); };
-        labelled (formSingleCaption, formSingleBox);
+        {   // "Files" and, beside it (4.2.24), the one file's own name - on the same line: a line of its own made the page too tall for a 720-high screen
+            auto x = row (grid::btnH + 2);
+            formSingleCaption.setBounds (x.removeFromLeft (110));
+            formSingleBox.setBounds (x.removeFromLeft (juce::jmin (x.getWidth(), 230)));
+            x.removeFromLeft (10);
+            formNameCaption.setBounds (x.removeFromLeft (juce::jmin (x.getWidth(), 70)));
+            formNameEditor.setBounds (x.removeFromLeft (juce::jmin (x.getWidth(), 520)));
+        }
         labelled (formAudioCaption, formAudioBox);
         labelled (formRateCaption, formRateBox);
         labelled (formBitsCaption, formBitsBox);

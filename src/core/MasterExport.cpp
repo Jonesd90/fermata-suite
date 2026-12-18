@@ -251,6 +251,7 @@ juce::String makeFormsSpec (const Project& p, const MasteringDef& def, MasterJob
     spec.out.formAudio = def.vm.formAudio;
     spec.formSingle = def.vm.formSingle;
     spec.formTitle = def.vm.album.album.trim().isNotEmpty() ? def.vm.album.album.trim() : (p.name.trim().isNotEmpty() ? p.name.trim() : juce::String ("Listening copy"));
+    spec.formFileName = def.vm.formName.trim();              // (4.2.24: the file's own name, when the user gave it one)
     if (! spec.destFolder.createDirectory()) return "Cannot make the folder " + spec.destFolder.getFullPathName();
     return {};
 }
@@ -798,7 +799,7 @@ MasterExportResult MasterExportJob::executeInner()
     if (! onePage.empty())
     {   // all the pieces in one listening copy
         setStatus ("Writing the listening copy with all " + juce::String ((int) onePage.size()) + " pieces...");
-        const auto page = spec.destFolder.getNonexistentChildFile (sanitiseForFile (spec.formTitle) + " - listening copy", ".html", true);
+        const auto page = spec.destFolder.getNonexistentChildFile (listeningCopyFileBase (spec.formFileName, spec.formTitle), ".html", true);      // (4.2.24: the user's own name for it, if any)
         const auto e = reviewpage::writeMany (page, spec.formTitle, onePage.front().project, onePage, &cancelFlag);
         dropOnePage();
         if (e == "Cancelled.") { R.cancelled = true; for (auto& f : finals) f.deleteFile(); return R; }

@@ -6,6 +6,136 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.2.24
+Built 18 December 2026 (the conversation for both programs), with Claude Fable. The Trim window works on its own copy - Write Back To
+Clip; two buttons to hear the edit point; a shuttle dial; the METERS strip stays with the Main strip; a take's name always in view; a
+name of your own for the listening copy with all the pieces in it; a denoise no longer refused for one track with nothing under the
+room-tone box.
+
+Asked for on 18 December 2026: "I KEEP coming back to this issue that is still not fixed. When I am in the trim window, if I make an
+adjustment to the fade in that window, it does NOT write it back to the edit window immediately. Instead it sort of stores what you
+want in the trim window. ONLY when the user selects 'Write back to clip' does it actually send that change to the edit window. That has
+two good points, it means the user can click out of the box at any time to revert back to the original fade before opening the trim
+window AND it fixes the issue of the undos undoing all the little adjustments that can be attempted before the actual fade change is
+fixed and written back." Then: "Would BLOCKING the user from doing anything else solve that question?", "Pressing undo while in the trim
+window would undo any adjustments made in the trim window ONLY - it's like a safeguarded place where the user only interacts with the
+trim window while it is open ... they can do undos IN the trim window, but they can't touch the edit window while the trim window is
+open", "Rename to 'Write Back To Clip'", and "blocking level you suggested is perfect". With it: "I also want to have 'play in stream
+from edit' and 'play out stream until edit' which allows the user to hear exactly where the crossover point is. Could we also build a
+rotary dial that allows the user to fast forward and rewind the audio. The further you pull it clockwise from it's default 12 o clock
+position the faster it fastforwards and the further anti-clockwise you turn it the faster rewind it does. The smallest amount moved
+makes it go 1/8th speed, 9 o'clock and 3 o'clock are normal speed and twisted round to just before/after 6 o'clock is quadruple speed
+and it's all tiny steps inbetween" - "at the moment the only place the speed dial thing is located is in the trim window. But please
+incorporate so that I could, at a later time, add it to the take and edit window". And: "in the mixer, I want the meters strip to
+actually be kept with the Main strip at all times. So if I put the Main (default Red) strip in the side allocation or simply reorder it
+in the centre, the meters strip goes with it." And, with a picture of an edit zoomed in: "when zoomed in and the start of a given take
+is to the left of the user's view, the names of the takes in that light blue strip at the top of the multitrack is written with the
+beginning of it lined up to the left hand edge, exactly like the name of the exact audio file". And: "I'd like to be able to name the
+resulting file when exporting a 'Listening Copy' that contains multiple Edit Windows. At the moment there is no reference to which Edit
+revision it is or anything like that, or a date, so if the user can get the chance to add their own name to the main file that would be
+great". And, with a picture of the Noise mode window saying "The boxes do not reach any audio of" one of twenty tracks: "I am getting
+this error (bottom left) when I try to denoise my audio file. What's going on? I have selected a quiet part where there is only noise
+and it won't process it?" - then: "please just leave that track out but give a warning". "Build it without the checks".
+
+**How it was.** Every adjustment in the Trim window went straight into the edit in the project: the edit window showed it, the project
+was saved with it, and closing the Trim window without Accept kept it. 4.2.19 had only stopped each one being an undo step of its own.
+
+- **The Trim window works on its own copy of the edit.** It takes the copy when it opens. The drags, the typed lengths, the fade
+  shapes, the levels, Close gap - all of it is done to the copy; the waveforms show the copy and Audition plays it. The edit window,
+  the saved project and the undo history know nothing of it. "Not in the edit yet" stands beside the buttons while there is something
+  to write.
+- **Write Back To Clip** (it was Accept; Enter) puts the copy into the edit as ONE undo step and closes the window. **Write Back,
+  next fade** and **Write Back, previous fade** (] and [) write this join back and go to the next.
+- **Closing the window writes nothing**: the fade is as it was before the Trim window opened. So does going to another fade without
+  writing back. **Revert this join** throws the adjustments away and keeps the window open.
+- **Ctrl+Z and Ctrl+Y in the Trim window** step back and forward through what was adjusted there - one step for each drag, typed
+  length, shape, copy or reset, and one for a fader once it has stood still - and never further than the join as it is in the edit.
+- **While a Trim window is open its edit's window is locked.** It can be seen; clicks, drags, the wheel, keys and dropped files do
+  nothing there, and a line across its top says why (a click on it brings the Trim window forward). Space there still stops what
+  plays. **The project's own Ctrl+Z / Ctrl+Y are held** until the Trim window closes: from any other window a notice says so.
+- **The mixer, the take windows and recording are not blocked.** Should the edit be changed all the same while the Trim window is open
+  (a take sent to it from a take window, say), the Trim window starts again from the edit as it now is, drops what had not been
+  written back, and says so.
+- Markers, comment flags, marks 1 / 2 and the playhead - which are no part of an edit's history - are the edit's own at the moment of
+  writing back, each moved with its music as the trim slid it.
+- **Play out stream until edit** and **Play in stream from edit**: the take going out by itself, with no fade, from the pre-roll up
+  to the edit point, where it stops dead; and the take coming in by itself, starting dead on the edit point, for the post-roll. Where
+  the sound stops, or starts, is the edit point. (A millisecond at the cut, so it does not click.) Play original A / B are as they were.
+- **The Shuttle dial**, at the bottom right of the Trim window. Hold it and turn: clockwise plays forwards, anticlockwise backwards.
+  It stands still at 12 o'clock; the first movement is an eighth of normal speed, a quarter turn (3 and 9 o'clock) is normal speed,
+  just short of 6 o'clock is four times, and every degree between is a little faster - no steps. The pitch rises and falls with the
+  speed, like tape. Let go and it springs back and the sound stops. The pointer starts at 12 o'clock wherever the mouse was pressed
+  and follows the hand round; with the mouse further from the middle the same turn is easier to make small.
+- **It plays what was played last** - the join as it will sound (Audition), the take going out, or the take coming in - through the
+  edit's mixer, ten seconds either side of the edit point, starting where that sound was
+  playing, or where the dial was last let go (a broken line in the waveforms), or at the edit point. It does nothing while a take
+  records.
+- The stretch the dial moves in is read into memory when the dial is first taken hold of (outwards from where it starts, so the first
+  sound is there at once) and kept until the join is changed: taking hold of it again reads nothing.
+- **The dial is a part of its own** (`ShuttleDial`), and the playing backwards and at any speed is the engine's, not the Trim
+  window's: putting a dial into the take and edit windows later needs only the reading from the disk in both directions - a long
+  timeline cannot be held in memory as a few seconds about a join can.
+- **In the mixer the METERS strip stands right after the Main strip, wherever that is**: in the middle, moved among the strips, or
+  pinned at the left or the right - it goes into the pinned area with it. (A mixer with several main outputs: after the first. One
+  with none: at the end, as before.) **The Main strip can now be dragged to another place among the strips**, like any other bus.
+  Pressing - / + for the strip width keeps the METERS strip where it is on the screen, wherever it stands.
+- **In the edit window a take's name stays in view.** The title in the light blue strip above the tracks is written from the left
+  edge of the view when its piece begins to the left of what is shown - as the file names in the rows are - so it can be read as long
+  as any of the piece is in view.
+- **The listening copy with all the pieces in it can be given a name of your own.** Exports > Listening copy: beside "Files", when
+  "All the pieces in one file" is chosen, a **File name** box - type the edit's revision, a date, who it is for. Empty, the file is named
+  after the album title, or the project, as before (the box shows that name, dimmed). ".html" is added; a name already in the folder
+  gets (2). The page the listener sees keeps the album's title. The name is kept with the project. (One file for each piece: each file
+  already carries its piece's name and version.)
+- **A denoise is no longer refused because one track has no audio under the room-tone box.** The room tone is learned for each track
+  from under the box (L). A track that has audio elsewhere in the edit but none there - its takes at that place have no file on it -
+  used to stop the whole denoise, with a message that did not say why. Now the other tracks are denoised, that track is left exactly
+  as it is, and a warning names it and says what to do to denoise it too (press L on a quiet stretch where it has sound): in the
+  Noise mode window's own status line, and in the notice line for the Spectral Repair window. Only when NO track has audio under the
+  box is the denoise refused, and the message says so.
+- The Trim window is 31 px taller in its controls (one more row); its Slip Left / Slip Right boxes moved to the bottom row.
+- **Shared:** `src/core/Playback.h`, `.cpp` - `ShuttleAudio`, `PlaybackSession::setShuttle` / `setShuttleSpeed`;
+  `src/core/AudioEngine.h` - `isShuttling`, `setShuttleSpeed`; `src/core/Project.h`, `.cpp` - `writeBackEdit` (and the list of what
+  an undo keeps, now a function of its own, `keepOutsideUndo`, unchanged); `src/core/StripOrder.h` - a main Ext Bus is movable;
+  `src/core/TrimCopy.h` and `src/core/Shuttle.h` (new); `src/core/MasterDef.h`, `.cpp` - `formName`, saved as `"formName"` only when
+  there is one; `src/core/MasterExport.h`, `.cpp` - `listeningCopyFileBase`, `MasterJobSpec::formFileName`. fermata:Live starts no
+  shuttle and writes back no copy.
+
+### Checked here
+- The core tests, all of them (ALL TESTS PASSED), with two new parts and two changed ones. New: the Trim window's copy - three
+  adjustments as steps of its own, the project's edit, history and markers untouched meanwhile, Ctrl+Z / Ctrl+Y through them and never
+  past the edit as taken, a write back as one undo step with the markers, the comment flag, marks 1 / 2 and the playhead where the
+  trim slid them, a marker added and one moved outside the Trim window kept on their music, the project's own undo and redo of the
+  whole trim, 200 steps at most; and the shuttle - the dial's speeds (an eighth, normal, four times, rising all the way, the same
+  backwards, never flipping past 6 o'clock), a stretch in memory played at normal, half, an eighth and four times the speed and
+  backwards with the place following the sound, silent at a standstill and at both ends, the memory used again without reading, and
+  through the engine (silent until given a speed, heard both ways, the place going back, the quick stop, Stop). Changed: a main
+  output strip can be moved among the strips and keeps its place; the listening copy named by the user (the name used as typed,
+  ".html" not doubled, forbidden characters dropped, a second file of the same name numbered, no name = as before, saved and read back,
+  and no key written when there is none).
+- The windows, built and opened off screen at 1920 x 1040 and 1280 x 720, checking themselves in the log - every check "as it
+  should be" at both sizes, none wrong: the Trim window's copy (the edit in the project, its history and its saved state left alone; Ctrl+Z and
+  Ctrl+Y in the window; Write Back To Clip one undo step, undone by the project's Ctrl+Z); the edit window locked while its Trim
+  window is open (the veil over all of it takes the mouse, Delete, T, G and 5 are refused and the edit is as it was) and free again
+  when the Trim window closes without writing; the dial worked as a hand would (x1.00 at a quarter turn, x-4.00 right round the other
+  way, at rest when let go) and the two stream buttons in place; the METERS strip right after the Main strip as the mixer opens, with
+  the Main strip dragged to first place, with it pinned at the left, and put back; the strip's title written 6 px into the view with
+  its piece beginning 1002 / 1642 px to the left of it (373 pixels of lettering found there in the strip as drawn); the room-tone
+  learning itself on the check project's files (every track; one track with nothing under the box - left out and named; no track -
+  refused). 4.2.19's to 4.2.23's checks ran again in the same builds. The pictures were looked at: the Trim window, the locked edit
+  window, the title, the mixer, the Listening copy page.
+- Found by those pictures and put right before this went out: with the METERS strip pinned beside the Main strip and every other
+  strip pinned too, the mixer drew no strips at all (its middle was empty, and the strips' height was only given when it was not).
+- At 1280 x 720 the two findings are as before: the edit window's "1 Take ..." read-out is cut, and the Exports window's Listening
+  copy page scrolls (the new File name box is on the Files line and adds no height).
+- The Windows-only code compiled against stand-in headers ("Windows code: OK"); the key map and help-page tests, the compatibility
+  check and fermata:Live's recorder tests pass; fermata:Live's Fixer window compiles with the shared code.
+- **Not checked, because it cannot be here:** anything heard. The off-screen program has no audio device, so the dial there holds
+  nothing, and Audition, the two stream buttons and a denoise's warning were never run through a real play or a real job in a window -
+  the playing itself is in the core tests, the windows' part is compiled and laid out. No real hand turned the dial or pressed a key
+  in a locked window. How long the dial's memory takes to fill on a 42-track project was not measured. The Windows build itself.
+- The six pre-delivery checks were not run for this build, as asked (last run: 4.2.22, two builds ago, all passed).
+
 ## 4.2.23
 Built 18 December 2026 (the conversation for both programs), with Claude Fable. Space always answers; the redraw storm; WaveColour for
 each window; the Trim window's waveforms at a fixed size.

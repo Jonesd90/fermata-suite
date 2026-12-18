@@ -2,6 +2,7 @@
 #include <set>
 #include "Project.h"
 #include <functional>
+#include <mutex>
 
 namespace td
 {
@@ -82,6 +83,64 @@ struct PlaySegment
     }
 };
 
+/** fermata 4.2.24: a stretch of the timeline held in memory - every track that has sound in it - which a session plays forwards and backwards
+    at any speed (PlaybackSession::setShuttle; the dial is ui/ShuttleDial.h, its arithmetic Shuttle.h).
+
+    A session streams from the disk in one direction, seconds ahead, which is right for playing and useless for a dial that is turned back and
+    forth: what the hand asks for must be heard within a block. So the stretch the dial may move in is read into memory once, by the session's
+    thread, outwards from where the dial was taken hold of (the first sound is there after one read), and the audio thread reads it at whatever
+    speed is asked, with nothing between it and the disk. The memory outlives the session - the window that owns the dial keeps it - so taking
+    hold of the dial again costs no reading at all.
+
+    Made on the message thread (make); read into by ONE session's thread at a time ('loader' says whose turn it is: a session started while
+    the one before is still being taken down takes over); read by the audio thread, only inside [lo, hi). */
+struct ShuttleAudio
+{
+    juce::int64 start = 0, length = 0;                                    // on the timeline, in samples
+    std::vector<std::vector<juce::HeapBlock<float>>> tracks;              // [track][channel][length]; a track with no sound in the stretch has no channels
+    std::atomic<juce::int64> lo { 0 }, hi { 0 };                          // what has been read: [lo, hi) of 0 .. length (hi <= lo: nothing yet)
+    std::atomic<int> loader { 0 };                                        // the session whose thread reads now (each takes the next number)
+    std::mutex loading;                                                   // held by the thread that reads
+    bool whole() const noexcept { return length > 0 && lo.load() <= 0 && hi.load() >= length; }
+
+    /** How many channels the stretch [a, b) needs: those of every track one of the segments sounds on in it. */
+    static int channelsIn (const std::vector<int>& channelCounts, const std::vector<PlaySegment>& segs, juce::int64 a, juce::int64 b)
+    {
+        int n = 0;
+        for (size_t t = 0; t < channelCounts.size(); ++t)
+            for (auto& sg : segs)
+                if (sg.trackIndex == (int) t && sg.begin < b && sg.end > a) { n += juce::jlimit (1, kMaxTrackChannels, channelCounts[t]); break; }
+        return n;
+    }
+    /** [a, b) made no longer than 'budgetBytes' of memory allows, keeping 'at' inside it (as near its middle as the two ends let it be). */
+    static void fit (const std::vector<int>& channelCounts, const std::vector<PlaySegment>& segs, juce::int64& a, juce::int64& b, juce::int64 at, juce::int64 budgetBytes)
+    {
+        const int ch = channelsIn (channelCounts, segs, a, b);
+        if (ch <= 0 || b <= a) return;
+        const juce::int64 most = juce::jmax ((juce::int64) 1, budgetBytes / ((juce::int64) sizeof (float) * ch));
+        if (b - a <= most) return;
+        juce::int64 na = juce::jlimit (a, b - most, at - most / 2);
+        a = na; b = na + most;
+    }
+    /** The room for [a, b): nothing is read yet. Null when it is empty. */
+    static std::shared_ptr<ShuttleAudio> make (const std::vector<int>& channelCounts, const std::vector<PlaySegment>& segs, juce::int64 a, juce::int64 b)
+    {
+        if (b <= a) return nullptr;
+        auto s = std::make_shared<ShuttleAudio>();
+        s->start = a; s->length = b - a;
+        s->tracks.resize (channelCounts.size());
+        for (size_t t = 0; t < channelCounts.size(); ++t)
+            for (auto& sg : segs)
+                if (sg.trackIndex == (int) t && sg.begin < b && sg.end > a)
+                {
+                    const int ch = juce::jlimit (1, kMaxTrackChannels, channelCounts[t]);
+                    for (int c = 0; c < ch; ++c) s->tracks[t].emplace_back ((size_t) s->length);        // (not cleared: only what has been read is ever played)
+                    break;
+                }
+        return s;
+    }
+};
+
 /** Streams audio from disk (on a background thread, crossfades and all) so the audio thread only copies.
     The engine feeds the result to the mixers in place of the live inputs while it plays. */
 class PlaybackSession : private juce::Thread
@@ -121,6 +180,19 @@ public:
     int monitorTrack = -1;
     std::atomic<float> monitorGain { 0.0f };          // any thread: 0 = not heard (the Sound key of the video lane); a change glides over a block
     float monitorGainNow = 0.0f;                      // audio thread: the gain the last block ended on
+
+    // ---- 4.2.24: the shuttle (see ShuttleAudio) ----
+    /** Before start(): this session plays 'audio' - made for exactly this session's stretch [start, end) - from memory, at the speed
+        setShuttleSpeed gives, forwards or backwards, beginning at timeline sample 'at' and standing still until a speed is set. Its thread
+        reads the stretch into the memory, outwards from there (what an earlier session read is there already). It never finishes by itself:
+        it is stopped. Looping and continueTo mean nothing to it. */
+    void setShuttle (std::shared_ptr<ShuttleAudio> audio, juce::int64 at);
+    bool isShuttle() const noexcept { return shuttle != nullptr; }
+    /** Any thread: times normal speed, negative = backwards, 0 = standing still and silent. The audio thread glides to it over one block. */
+    void setShuttleSpeed (float timesNormal) noexcept { shuttleSpeed.store (juce::jlimit (-kShuttleMost, kShuttleMost, timesNormal), std::memory_order_relaxed); }
+    float getShuttleSpeed() const noexcept { return shuttleSpeed.load (std::memory_order_relaxed); }
+    static constexpr float kShuttleMost = 8.0f;           // (the dial asks for 4 at most)
+    static constexpr float kShuttleQuietUnder = 1.0f / 16.0f;      // slower than this the sound fades away to nothing at a standstill (a held sample is not a sound)
 
     // ---- audio thread ----
     /** Moves the next n samples into the track buffers. */
@@ -189,6 +261,15 @@ public:
 
 private:
     void run() override;
+    void runShuttle();                                 // (4.2.24) the thread, for a shuttle: reads the stretch into the memory
+    void pullShuttle (int n) noexcept;                 // (4.2.24) the audio thread, for a shuttle
+    std::shared_ptr<ShuttleAudio> shuttle;
+    std::atomic<float> shuttleSpeed { 0.0f };
+    float shuttleNow = 0.0f;                           // audio thread: the speed the last block ended on
+    double shuttleP = 0.0;                             // audio thread: where it is in the stretch, in samples, with a fraction
+    juce::int64 shuttleFrom = 0;                       // where in the stretch it began (its thread reads outwards from here)
+    std::vector<double> shuttlePos;                    // audio thread: each sample of the block - where it is read from,
+    std::vector<float> shuttleStep, shuttleGain;       //  how far the next one is (the speed then), and how loud
     /** The timeline place of the sound 'played' samples into the session (see getTimelinePosition). */
     juce::int64 timelineAt (juce::int64 played) const noexcept
     {

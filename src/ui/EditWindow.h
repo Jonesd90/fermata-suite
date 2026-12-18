@@ -120,5 +120,13 @@ private:
     std::unique_ptr<juce::Viewport> viewportOwner;
     std::unique_ptr<KeepKeysOnTimeline> keysKeeper;           // declared after the viewport: destroyed first
     std::unique_ptr<VersionStrip> versionStrip;               // 3.42.0: the versions' tabs and lanes above the timeline (uses the timeline and viewport: destroyed first)
+    // 4.2.24: while this edit's Trim window is open the edit window is LOCKED - it can be looked at, nothing in it can be changed (the Trim window
+    // works on its own copy of the edit and writes it back in one go: core/TrimCopy.h). A veil over the whole window takes the mouse; the keys
+    // are refused in keyPressed, a file dropped on it in isInterestedInFileDrag. Looked at by the window's timer (AppContext::editHeldByTrim).
+    std::unique_ptr<juce::Component> trimVeil;
+    void setTrimLock (bool on);
+public:
+    /** For tools/fit-check: whether the window is locked just now, as the mouse and the keys find it. */
+    bool checkLocked() { return trimVeil != nullptr && trimVeil->isVisible() && trimVeil->getBounds() == getLocalBounds() && getComponentAt (getLocalBounds().getCentre()) == trimVeil.get(); }
 };
 } // namespace td

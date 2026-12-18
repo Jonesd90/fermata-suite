@@ -66,6 +66,17 @@ static juce::String commentWriter (const EditDef& live, const juce::String& key)
     return {};
 }
 
+/** 4.2.24: where a title is written in the name strip above the tracks. 'strip' is the piece's stretch of it, 'visibleLeft' where the timeline
+    begins on the screen (the right-hand edge of the names column). The title starts 6 px into the strip - or, when the piece begins to the
+    left of what is shown, 6 px into the VIEW, so it can always be read while any of its piece is in view (as the file names in the rows
+    are: clipname::draw). It never runs past the end of its own strip. */
+static juce::Rectangle<int> stripTitleBox (juce::Rectangle<int> strip, int visibleLeft)
+{
+    auto b = strip.reduced (6, 0);
+    if (b.getX() < visibleLeft + 6) b.setLeft (juce::jmin (visibleLeft + 6, b.getRight()));
+    return b;
+}
+
 class EditTimeline : public juce::Component, public juce::TooltipClient, private juce::ChangeListener, private juce::Timer
 {
 public:
@@ -1387,6 +1398,12 @@ public:
         // line or "fx" tag (below). Each piece still draws its own file's wave, so what is seen is what plays. A SELECTED piece keeps its own
         // orange frame and its own stretch of the banner: what a click took hold of is the real piece, and it shows.
         const bool hidingFx = ! e->showFxJoins;
+        // 4.2.24 (asked for on 18 December 2026, with a picture of an edit zoomed in: the take coming in after the edit has its name in the strip,
+        // the take before it - which begins far to the left of what is shown - has an empty strip, though each of its rows shows its file's name
+        // at the left edge): a title in the name strip is written from the left edge of the view when its piece begins before it, so it is
+        // always there to read while any of the piece is in view.
+        const int stripLeft = viewport.getViewPositionX() + kNameW;
+        auto titleBox = [stripLeft] (juce::Rectangle<int> strip) { return stripTitleBox (strip, stripLeft); };
         if (hidingFx && lanesVisible)
             for (size_t k = 0; k < e->regions.size();)
             {
@@ -1418,7 +1435,7 @@ public:
                     // begins and ends in the same take - otherwise they would be of two different files
                     const auto title = one ? first.takeName + "   " + formatTimeShort ((double) first.srcIn / rate, 2) + " - " + formatTimeShort ((double) first.srcOut / rate, 2)
                                            : longest->takeName + (first.takeName == last.takeName ? "   " + formatTimeShort ((double) first.srcIn / rate, 2) + " - " + formatTimeShort ((double) last.srcOut / rate, 2) : juce::String());
-                    g.drawText (title, lane.reduced (6, 0), juce::Justification::centredLeft, true);
+                    g.drawText (title, titleBox (lane), juce::Justification::centredLeft, true);
                     drawFadeHandles (g, lane, first, rate, k == 0, false);
                     drawFadeHandles (g, lane, last, rate, false, j + 1 == e->regions.size());
                 }
@@ -1451,7 +1468,7 @@ public:
                 theme::fillBox (g, lane);                                                   // (3.73.0: rounded)
                 g.setColour (theme::manuscript() ? theme::inkOn (plate) : juce::Colours::white); g.setFont (juce::FontOptions (12.5f, juce::Font::bold));
                 g.drawText (r.takeName + "   " + formatTimeShort ((double) r.srcIn / rate, 2) + " - " + formatTimeShort ((double) r.srcOut / rate, 2),
-                            lane.reduced (6, 0), juce::Justification::centredLeft, true);
+                            titleBox (lane), juce::Justification::centredLeft, true);
                 drawFadeHandles (g, lane, r, rate, k == 0, k + 1 == e->regions.size());
             }
 
@@ -3772,12 +3789,57 @@ public:
                                   + (placed && clicked ? ": as it should be" : ": WRONG"));
         repaint();
     }
+    /** For the small-screen check (4.2.24): zoomed in until the longest piece is three views long, and scrolled to its middle - so it begins a
+        whole view to the left of what is shown. Its title in the name strip must still be there to read, written from the left edge of the
+        view: where it should be is worked out, and the strip as it is DRAWN is looked at for letters there. */
+    void checkTitle()
+    {
+        auto* ed = edit();
+        if (ed == nullptr || ed->regions.empty() || ed->sampleRate <= 0.0) { juce::Logger::writeToLog ("check: strip title - WRONG: no pieces"); return; }
+        const double rate = ed->sampleRate;
+        ed->showFxJoins = true;                                                  // (each piece its own title)
+        size_t longest = 0;
+        for (size_t i = 1; i < ed->regions.size(); ++i) if (ed->regions[i].length() > ed->regions[longest].length()) longest = i;
+        const auto& r = ed->regions[longest];
+        const int visW = juce::jmax (100, viewport.getMaximumVisibleWidth() - kNameW);
+        pixelsPerSecond = juce::jlimit (1.0, 800.0, 3.0 * visW / juce::jmax (0.5, (double) r.length() / rate));
+        updateSize();
+        const int x0 = xOf ((double) r.startSample / rate);
+        viewport.setViewPosition (x0 - kNameW + visW, viewport.getViewPositionY());
+        const int stripLeft = viewport.getViewPositionX() + kNameW;
+        const int wpx = juce::jmax (3, (int) ((double) r.length() / rate * pixelsPerSecond));
+        const auto strip = juce::Rectangle<int> (x0, rulerH + 11, wpx, kLaneH - 13);
+        const auto box = stripTitleBox (strip, stripLeft);
+        const int before = stripLeft - strip.getX();
+        const bool placed = before > 100 && box.getX() == stripLeft + 6 && box.getRight() == strip.getRight() - 6
+                         && stripTitleBox ({ stripLeft + 40, 0, 300, 20 }, stripLeft).getX() == stripLeft + 46            // a piece that begins in view: 6 px into its own strip, as ever
+                         && stripTitleBox ({ stripLeft - 500, 0, 503, 20 }, stripLeft).getWidth() == 0;                    // one all but gone: no room, nothing past its end
+        // the strip as it is drawn: letters where the title should be (before 4.2.24 there was only the plate's own colour there)
+        const auto area = juce::Rectangle<int> (stripLeft + 6, strip.getY(), juce::jmin (170, juce::jmax (1, box.getWidth())), strip.getHeight());
+        const auto img = createComponentSnapshot (area, false, 1.0f);
+        int letters = 0;
+        if (img.isValid())
+        {
+            const auto plate = img.getPixelAt (img.getWidth() - 2, 1);
+            for (int y = 2; y < img.getHeight() - 2; ++y)
+                for (int x = 0; x < img.getWidth(); ++x)
+                {
+                    const auto c = img.getPixelAt (x, y);
+                    if (std::abs ((int) c.getRed() - (int) plate.getRed()) + std::abs ((int) c.getGreen() - (int) plate.getGreen()) + std::abs ((int) c.getBlue() - (int) plate.getBlue()) > 120) ++letters;
+                }
+        }
+        juce::Logger::writeToLog ("check: strip title - the longest piece begins " + juce::String (before) + " px to the left of what is shown; its title is to be written "
+                                  + juce::String (box.getX() - stripLeft) + " px into the view, and the strip as drawn has " + juce::String (letters) + " pixels of lettering there"
+                                  + (placed && letters >= 40 ? ": as it should be" : ": WRONG"));
+        repaint();
+    }
     /** For the small-screen check (EditWindowComponent::checkStep, 4.2.19): the mouse worked on the last overdub with the events a hand would
         send - through mouseDown / mouseDrag / mouseUp themselves - and what came of each written to the log. */
     void checkStep (const juce::String& what)
     {
         auto* ed = edit();
         if (what.startsWith ("heads")) { checkHeads (what == "heads-lanes"); return; }       // (4.2.22: the name line and the meter either side of the middle)
+        if (what == "title") { checkTitle(); return; }                                       // (4.2.24: a title in the name strip stays in view)
         if (what != "overdub" || ed == nullptr || ed->overdubs.empty() || ed->sampleRate <= 0.0) return;
         const double rate = ed->sampleRate;
         const auto id = ed->overdubs.back().id;
@@ -5570,6 +5632,7 @@ void EditWindowComponent::applyViewLock()
 
 void EditWindowComponent::resized()
 {
+    if (trimVeil != nullptr) { trimVeil->setBounds (getLocalBounds()); trimVeil->toFront (false); }      // (4.2.24)
     auto r = getLocalBounds().reduced (6);
     using grid::FlowItem;
     shownNames = IconButton::showNames();                         // (4.1.0: with their names in them the picture buttons are bigger)
@@ -5661,6 +5724,7 @@ void EditWindowComponent::resized()
 
 bool EditWindowComponent::isInterestedInFileDrag (const juce::StringArray& files)
 {
+    if (app.editHeldByTrim (editId)) return false;                // (4.2.24: locked while its Trim window is open)
     for (auto& f : files) { juce::File x (f); if (x.isDirectory() || fixtools::isAudioFile (x)) return true; }
     return false;
 }
@@ -6394,8 +6458,47 @@ void EditWindowComponent::openBounce()
     app.showBounce (c);
 }
 
+/** 4.2.24: the veil over an edit window whose Trim window is open. It takes every click, drag and turn of the wheel, so nothing under it can
+    be changed; the window is still seen through it. A click on it brings the Trim window to the front. */
+namespace
+{
+struct TrimVeil : juce::Component
+{
+    TrimVeil (AppContext& a, const juce::Uuid& e) : app (a), editId (e) { setInterceptsMouseClicks (true, false); setWantsKeyboardFocus (false); setMouseCursor (juce::MouseCursor::PointingHandCursor); }
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (juce::Colours::black.withAlpha (0.16f));
+        const juce::String text ("Locked: this edit's Trim window is open. Write Back To Clip, or close the Trim window, to work here. (Click to go to it.)");
+        g.setFont (juce::FontOptions (14.0f, juce::Font::bold));
+        const int w = juce::jmin (getWidth() - 16, juce::GlyphArrangement::getStringWidthInt (g.getCurrentFont(), text) + 28);
+        const auto box = juce::Rectangle<int> ((getWidth() - w) / 2, 6, juce::jmax (40, w), 26);
+        g.setColour (theme::wellDark.withAlpha (0.92f)); g.fillRoundedRectangle (box.toFloat(), 5.0f);
+        g.setColour (theme::warn); g.drawRoundedRectangle (box.toFloat().reduced (0.5f), 5.0f, 1.0f);
+        g.drawFittedText (text, box.reduced (10, 2), juce::Justification::centred, 1, 0.7f);
+    }
+    void mouseDown (const juce::MouseEvent&) override { app.trimToFront (editId); }
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override {}
+    AppContext& app; juce::Uuid editId;
+};
+}
+
+void EditWindowComponent::setTrimLock (bool on)
+{
+    if (! on) { trimVeil.reset(); return; }
+    if (trimVeil == nullptr) { trimVeil = std::make_unique<TrimVeil> (app, editId); addAndMakeVisible (*trimVeil); }
+    trimVeil->setBounds (getLocalBounds());
+    trimVeil->toFront (false);
+}
+
 bool EditWindowComponent::keyPressed (const juce::KeyPress& k)
 { BusyLabel busyLabelHere ("a key pressed in the edit window");
+    if (app.editHeldByTrim (editId))                                     // 4.2.24: locked while its Trim window is open - Space still stops what plays, nothing else is done
+    {
+        if (k == juce::KeyPress::spaceKey) { if (! spaceIsForRecording() && app.isPlaying()) app.stopPlayback(); }
+        else if (k.getTextCharacter() != 0 || k.getKeyCode() == juce::KeyPress::deleteKey || k.getKeyCode() == juce::KeyPress::backspaceKey)
+            app.setNotice ("This edit's Trim window is open: Write Back To Clip, or close the Trim window, to work in the edit window.");
+        return true;
+    }
     const auto c = juce::CharacterFunctions::toLowerCase (k.getTextCharacter());
     if (k == juce::KeyPress::homeKey) { goTo (0.0); return true; }
     if (k == juce::KeyPress::endKey)  { goToEnd();  return true; }
@@ -6474,6 +6577,7 @@ void EditWindowComponent::timerCallback()
 { BusyLabel busyLabelHere ("the edit window's head keeping up (its timer)");
     if (auto* fc = juce::Component::getCurrentlyFocusedComponent(); fc != nullptr && isParentOf (fc)) app.setTransportHandler (this, [this] { togglePlay(); });
     if (shownNames != IconButton::showNames()) resized();        // (4.1.0: Project menu > Names on buttons was switched)
+    if (const bool held = app.editHeldByTrim (editId); held != (trimVeil != nullptr)) setTrimLock (held);      // (4.2.24: locked while its Trim window is open)
     if (insertFlagToggle.getToggleState() != app.showInsertFlag) insertFlagToggle.setToggleState (app.showInsertFlag, juce::dontSendNotification);
     if (slipLeftToggle.getToggleState() != app.trimSlipLeft)   { slipLeftToggle.setToggleState (app.trimSlipLeft, juce::dontSendNotification);   timeline->slipLeft = app.trimSlipLeft; }
     if (slipRightToggle.getToggleState() != app.trimSlipRight) { slipRightToggle.setToggleState (app.trimSlipRight, juce::dontSendNotification); timeline->slipRight = app.trimSlipRight; }

@@ -71,6 +71,8 @@
 #include "../src/ui/OnceSavedBin.h"
 #include "../src/core/PictureChannels.h"
 #include "../src/core/SpacePresses.h"
+#include "../src/core/TrimCopy.h"
+#include "../src/core/Shuttle.h"
 #include <cstdio>
 #include <thread>
 #include <set>
@@ -1848,6 +1850,245 @@ int main()
             eng.stopPlayback();
             sf.deleteFile();
         }
+        rig.inGain = 0.5f;
+    }
+
+    SECTION ("4.2.24 the Trim window's copy: its own steps (Ctrl+Z / Ctrl+Y inside), nothing in the project until Write Back - then one undo step");
+    {
+        const juce::int64 S = 48000;
+        auto piece = [] (juce::int64 len) { EditRegion r; r.id = juce::Uuid(); r.takeId = juce::Uuid(); r.takeName = "t"; r.sampleRate = 48000.0; r.srcIn = 48000 * 30; r.srcOut = 48000 * 30 + len; r.sourceLength = 48000 * 600;
+                                            RegionFile f; f.trackId = juce::Uuid(); f.file = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("t.wav"); r.files.push_back (f); return r; };
+        auto mark = [] (double sec) { Marker m; m.id = juce::Uuid(); m.seconds = sec; return m; };
+        auto near = [] (double a, double b) { return std::abs (a - b) < 1.0e-6; };
+        Project q; q.createDefaultDesign();
+        auto& tw2 = q.addTakeWindow ("W");
+        const auto eid = q.addEdit ("E", tw2.id).id;
+        auto E = [&] () -> EditDef& { return *q.findEdit (eid); };
+        E().insertRegion (piece (S * 10)); E().insertRegion (piece (S * 4)); E().insertRegion (piece (S * 10));      // A 0 - 10 s, B 10 - 14 s, C 14 - 24 s
+        E().markers = { mark (5.0), mark (12.0), mark (20.0) };                               // in A, 2 s into B, 6 s into C
+        { FeedbackNote n; n.key = "k1"; n.seconds = 16.0; E().feedback.push_back (n); }       // a comment 2 s into C
+        E().fixIn = 15.0; E().fixOut = 17.0; E().playheadSeconds = 21.0;
+        q.changed(); q.mastering.sync (q.edits); q.undoReset();
+        const auto hashWas = Project::undoHash (E());
+        const double outWas = -E().regions[0].outStart;
+        const auto cWas = E().regions[2].startSample;
+
+        // ---- the copy is taken; three adjustments, each a step of the Trim window's own
+        EditDef work = E();
+        trimcopy::Steps steps; steps.reset (work);
+        CHECK (! steps.pending() && ! steps.canUndo() && ! steps.canRedo() && steps.takenHash() == hashWas && steps.asTaken() != nullptr);
+        auto adjust = [&] (int which)
+        {
+            if (which == 0) work.regions[0].outStart = -0.20;
+            if (which == 1) work.regions[1].inEnd = 0.30;
+            if (which == 2)                                                                   // B slid half a second under its join with A, Slip Right on: C moves along,
+            {                                                                                 //  and what lies over the music goes with it (as the Trim window's drag does it)
+                const editversions::Riders riders (work);
+                CHECK (work.slipIn (1, S / 2, true) == S / 2);
+                riders.carry (work);
+            }
+            trimcopy::settle (work);
+            return steps.add (work);
+        };
+        CHECK (adjust (0));
+        CHECK (! steps.add (work));                                                           // (nothing changed since: no step)
+        CHECK (adjust (1));
+        const double inSet = work.regions[1].inEnd;
+        CHECK (adjust (2));
+        CHECK (steps.pending() && steps.undoCount() == 3 && steps.redoCount() == 0);
+        CHECK (work.regions[2].startSample == cWas + S / 2 && near (work.markers[2].seconds, 20.5) && near (work.markers[1].seconds, 12.5) && near (work.markers[0].seconds, 5.0));
+        // ... and the project knows nothing of it: the edit is as it was, nothing was made a step, nothing waits to be one
+        q.undoTick (false, true);
+        CHECK (Project::undoHash (E()) == hashWas && q.undoDepth() == 0 && near (-E().regions[0].outStart, outWas) && E().regions[2].startSample == cWas && near (E().markers[2].seconds, 20.0));
+
+        // ---- Ctrl+Z and Ctrl+Y inside the Trim window: back through its own adjustments and forward again, never past the edit as taken
+        { const auto* b = steps.undo(); CHECK (b != nullptr); if (b != nullptr) work = *b; }
+        CHECK (work.regions[2].startSample == cWas && near (work.regions[1].inEnd, inSet) && near (work.markers[2].seconds, 20.0) && steps.redoCount() == 1);
+        { const auto* b = steps.undo(); CHECK (b != nullptr); if (b != nullptr) work = *b; }
+        CHECK (work.regions[1].inEnd < inSet - 0.01 && near (-work.regions[0].outStart, 0.20));
+        { const auto* f = steps.redo(); CHECK (f != nullptr); if (f != nullptr) work = *f; }
+        { const auto* f = steps.redo(); CHECK (f != nullptr); if (f != nullptr) work = *f; }
+        CHECK (! steps.canRedo() && steps.redo() == nullptr && work.regions[2].startSample == cWas + S / 2 && steps.undoCount() == 3);
+        steps.undo(); steps.undo();
+        { const auto* b = steps.undo(); CHECK (b != nullptr); if (b != nullptr) work = *b; }
+        CHECK (! steps.pending() && ! steps.canUndo() && steps.undo() == nullptr && Project::undoHash (work) == hashWas);      // all the way back: nothing to write
+        work.regions[0].outStart = -0.25; trimcopy::settle (work);
+        CHECK (steps.add (work) && ! steps.canRedo() && steps.undoCount() == 1 && steps.pending());      // a new adjustment: what could be brought back is gone
+        // ---- closed without Write Back: the copy is simply dropped - the edit, its history and its markers are as they were
+        CHECK (Project::undoHash (E()) == hashWas && q.undoDepth() == 0 && near (E().markers[2].seconds, 20.0));
+
+        // ---- Write Back To Clip: the copy goes into the edit - one undo step for all of it; what lies over the music is where the trim put it
+        work = E(); steps.reset (work);
+        CHECK (adjust (0) && adjust (1) && adjust (2));
+        CHECK (steps.asTaken() != nullptr && q.writeBackEdit (work, *steps.asTaken()));
+        q.changed(); q.undoTick (false, true);
+        CHECK (q.undoDepth() == 1 && Project::undoHash (E()) == Project::undoHash (work));
+        CHECK (near (-E().regions[0].outStart, 0.20) && near (E().regions[1].inEnd, inSet) && E().regions[2].startSample == cWas + S / 2);
+        CHECK (near (E().markers[0].seconds, 5.0) && near (E().markers[1].seconds, 12.5) && near (E().markers[2].seconds, 20.5) && near (E().feedback[0].seconds, 16.5));
+        CHECK (near (E().fixIn, 15.5) && near (E().fixOut, 17.5) && near (E().playheadSeconds, 21.5));
+        // Ctrl+Z in the project afterwards takes the whole trim off in one go, and Ctrl+Y puts it back
+        CHECK (q.undo() && q.undoDepth() == 0 && near (-E().regions[0].outStart, outWas) && E().regions[2].startSample == cWas);
+        CHECK (q.redo() && near (-E().regions[0].outStart, 0.20) && E().regions[2].startSample == cWas + S / 2);
+
+        // ---- while the Trim window was open something outside it added a marker and moved another (the take window, the Stream Deck: the edit
+        //      window is locked, but these are not part of the edit's history and can come from elsewhere): they are kept, each on its music
+        work = E(); steps.reset (work);
+        CHECK (adjust (2));                                                                   // C another half second later: at 15 s
+        E().markers.push_back (mark (22.0));                                                  // new, 7.5 s into C (which is at 14.5 s in the live edit)
+        E().markers[0].seconds = 6.0;                                                         // moved, in A
+        const auto versionsWas = E().versions.size();
+        CHECK (q.writeBackEdit (work, *steps.asTaken()));
+        q.changed(); q.undoTick (false, true);
+        CHECK (E().markers.size() == 4 && near (E().markers[3].seconds, 22.5) && near (E().markers[0].seconds, 6.0) && near (E().markers[2].seconds, 21.0));
+        CHECK (E().regions[2].startSample == cWas + S && E().versions.size() == versionsWas && q.undoDepth() == 2);
+        // an edit that has gone: nothing is written
+        { EditDef gone = work; gone.id = juce::Uuid(); CHECK (! q.writeBackEdit (gone, gone)); }
+
+        // ---- the steps are not without end: after kMost the oldest adjustments are forgotten, never the edit as taken
+        work = E(); steps.reset (work);
+        const auto takenHash = steps.takenHash();
+        for (int i = 0; i < trimcopy::Steps::kMost + 50; ++i) { work.regions[0].outStart = -0.05 - 0.001 * i; CHECK (steps.add (work)); }
+        CHECK (steps.undoCount() == trimcopy::Steps::kMost && steps.takenHash() == takenHash && steps.pending());
+    }
+
+    SECTION ("4.2.24 the shuttle: the dial's speeds; a stretch in memory played forwards and backwards at any speed, through the engine too");
+    {
+        // ---- the dial: stopped at 12 o'clock, an eighth at the first movement, normal at 3 and 9, four times just short of 6 - and no steps between
+        using namespace shuttle;
+        CHECK (speedForAngle (0.0f) == 0.0f && speedForAngle (2.9f) == 0.0f && speedForAngle (-2.9f) == 0.0f);
+        CHECK (std::abs (speedForAngle (kDeadDeg) - 0.125f) < 1.0e-5f && std::abs (speedForAngle (90.0f) - 1.0f) < 1.0e-5f && std::abs (speedForAngle (170.0f) - 4.0f) < 1.0e-4f);
+        CHECK (speedForAngle (175.0f) == speedForAngle (170.0f) && speedForAngle (180.0f) == speedForAngle (170.0f));
+        CHECK (std::abs (speedForAngle (130.0f) - 2.0f) < 1.0e-4f && std::abs (speedForAngle (46.5f) - 0.125f * std::sqrt (8.0f)) < 1.0e-4f);
+        {
+            bool rising = true, smooth = true, mirrored = true;
+            for (float a = kDeadDeg; a < 170.0f; a += 0.25f)
+            {
+                const float v = speedForAngle (a), w = speedForAngle (a + 0.25f);
+                rising = rising && w > v; smooth = smooth && w / v < 1.01f;                 // (a quarter of a degree is never 1 % faster)
+                mirrored = mirrored && speedForAngle (-a) == -v;
+            }
+            CHECK (rising); CHECK (smooth); CHECK (mirrored);
+        }
+        CHECK (turned (0.0f, 10.0f, 40.0f) == 30.0f && turned (160.0f, 160.0f, 175.0f) == 170.0f);
+        CHECK (turned (170.0f, 175.0f, -175.0f) == 170.0f);                                  // on past 6 o'clock: still full speed FORWARDS
+        CHECK (turned (170.0f, -175.0f, 170.0f) == 155.0f && turned (-170.0f, -175.0f, 175.0f) == -170.0f);
+        CHECK (speedText (0.0f) == "stopped" && speedText (0.5f).contains ("x0.50") && speedText (-2.0f).contains ("<<"));
+
+        // ---- a file whose every sample says where it is (sample i = i / 1,000,000): the stretch 1 s .. 5 s of it in memory
+        const auto ramp = tmp.getChildFile ("shuttle_ramp.wav");
+        {
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> os (ramp.createOutputStream().release());
+            auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (48000.0).withNumChannels (1).withBitsPerSample (24));
+            juce::AudioBuffer<float> b (1, 6 * 48000);
+            for (int i = 0; i < 6 * 48000; ++i) b.setSample (0, i, (float) i * 1.0e-6f);
+            w->writeFromAudioSampleBuffer (b, 0, 6 * 48000);
+        }
+        PlaySegment seg; seg.trackIndex = 0; seg.file = ramp; seg.rate = 48000.0; seg.begin = 0; seg.end = 6 * 48000;
+        const std::vector<PlaySegment> segs1 { seg };
+        const std::vector<int> two { 1, 2 };                                                  // (a second track with nothing on it)
+        const juce::int64 A = 48000, B = 5 * 48000;
+        CHECK (ShuttleAudio::channelsIn (two, segs1, A, B) == 1 && ShuttleAudio::channelsIn (two, segs1, 7 * 48000, 8 * 48000) == 0);
+        {   // a stretch too long for the memory allowed is shortened about the place the dial was taken hold of
+            juce::int64 a = A, b = B;
+            ShuttleAudio::fit (two, segs1, a, b, 3 * 48000, 48000 * (juce::int64) sizeof (float));
+            CHECK (b - a == 48000 && a == 3 * 48000 - 24000);
+            a = A; b = B; ShuttleAudio::fit (two, segs1, a, b, A + 100, 48000 * (juce::int64) sizeof (float));
+            CHECK (a == A && b == A + 48000);
+            a = A; b = B; ShuttleAudio::fit (two, segs1, a, b, 3 * 48000, (juce::int64) 1 << 30);
+            CHECK (a == A && b == B);
+        }
+        auto audio = ShuttleAudio::make (two, segs1, A, B);
+        CHECK (audio != nullptr && audio->length == B - A && audio->tracks.size() == 2 && audio->tracks[0].size() == 1 && audio->tracks[1].empty() && ! audio->whole());
+        CHECK (ShuttleAudio::make (two, segs1, B, B) == nullptr);
+        auto ps = std::make_unique<PlaybackSession> (two, segs1, A, B, 48000.0, 512);
+        ps->setShuttle (audio, 3 * 48000);                                                    // the dial taken hold of at 3 s
+        CHECK (ps->isShuttle() && ps->open().isEmpty());
+        ps->start (false);
+        auto val = [&] (int i) { return (double) ps->trackBuffer (0).getSample (0, i) * 1.0e6; };      // which sample of the file is heard
+        auto quiet = [&] { return ps->trackBuffer (0).getMagnitude (0, 0, 512) == 0.0f && ps->trackBuffer (1).getMagnitude (0, 512) == 0.0f; };
+        // standing still: silent, the place where it was taken hold of - and it does not finish
+        ps->pull (512);
+        CHECK (ps->getTimelinePosition() == 3 * 48000 && quiet() && ! ps->isFinished() && ps->isPrimed());
+        for (int i = 0; i < 20000 && ! audio->whole(); ++i) juce::Thread::sleep (1);         // (its thread reads the stretch, outwards from 3 s)
+        CHECK (audio->whole());
+        // normal speed: after the block in which the speed glides up, one sample of the file for each sample out; the timeline place is the sound's
+        ps->setShuttleSpeed (1.0f); ps->pull (512); ps->pull (512);
+        CHECK (std::abs (val (511) - val (0) - 511.0) < 1.0 && std::abs (val (511) - (double) (ps->getTimelinePosition() - 1)) < 1.0);
+        CHECK (ps->getTimelinePosition() > 3 * 48000 + 512 && ps->trackBuffer (1).getMagnitude (0, 512) == 0.0f);
+        // half speed: half a sample of the file for each sample out
+        ps->setShuttleSpeed (0.5f); ps->pull (512); ps->pull (512);
+        CHECK (std::abs (val (511) - val (0) - 255.5) < 1.0);
+        // an eighth - the slowest the dial gives - is still at full level
+        ps->setShuttleSpeed (0.125f); ps->pull (512); ps->pull (512);
+        CHECK (std::abs (val (511) - val (0) - 511.0 / 8.0) < 1.0 && std::abs (val (511) - (double) (ps->getTimelinePosition() - 1)) < 1.0);
+        // backwards at normal speed: the file runs down and the timeline place goes back
+        const auto before = ps->getTimelinePosition();
+        ps->setShuttleSpeed (-1.0f); ps->pull (512); ps->pull (512);
+        CHECK (std::abs (val (511) - val (0) + 511.0) < 1.0 && ps->getTimelinePosition() < before);
+        // four times: four samples of the file for each one out (the mean of those passed over - on a ramp, the place itself)
+        ps->setShuttleSpeed (4.0f); ps->pull (512); ps->pull (512);
+        CHECK (std::abs (val (511) - val (0) - 4.0 * 511.0) < 4.0);
+        // let go: it glides to a standstill, is silent, and stays where it is
+        ps->setShuttleSpeed (0.0f); ps->pull (512); ps->pull (512);
+        const auto parked = ps->getTimelinePosition();
+        CHECK (quiet()); ps->pull (512); CHECK (quiet() && ps->getTimelinePosition() == parked && parked > A && parked < B);
+        // run off the end, and off the start: it stays there, silent, and still does not finish
+        ps->setShuttleSpeed (4.0f); for (int i = 0; i < 200; ++i) ps->pull (512);
+        CHECK (ps->getTimelinePosition() == B - 1 && quiet() && ! ps->isFinished());
+        ps->setShuttleSpeed (-4.0f); for (int i = 0; i < 200; ++i) ps->pull (512);
+        CHECK (ps->getTimelinePosition() == A && quiet() && ps->getUnderruns() == 0);
+        ps.reset();
+        // the memory outlives the session: taken hold of again nothing has to be read - the sound is there at once
+        {
+            auto ps2 = std::make_unique<PlaybackSession> (two, segs1, A, B, 48000.0, 512);
+            ps2->setShuttle (audio, 2 * 48000);
+            CHECK (ps2->open().isEmpty()); ps2->start (false);
+            ps2->setShuttleSpeed (1.0f); ps2->pull (512); ps2->pull (512);
+            CHECK (std::abs ((double) ps2->trackBuffer (0).getSample (0, 511) * 1.0e6 - (double) (ps2->getTimelinePosition() - 1)) < 1.0 && ps2->getTimelinePosition() > 2 * 48000 + 512);
+        }
+        // a stretch that is not the session's own is not taken: it plays as any session
+        {
+            PlaybackSession other (two, segs1, A, B - 1000, 48000.0, 512);
+            other.setShuttle (audio, 2 * 48000);
+            CHECK (! other.isShuttle());
+        }
+
+        // ---- through the engine: silent until the dial gives it a speed, heard forwards and backwards, the place goes back; Stop ends it
+        rig.inGain = 0.0f;
+        auto* gg = tw.findGroup (gid1);
+        std::vector<int> counts; for (auto& t : p.tracks) counts.push_back (t.channelCount());
+        auto heard = [&] { std::vector<double> lv; rig.run (eng, 20, &lv); return lv[0] + lv[2]; };
+        const auto tsegs = segmentsForTake (p, *gg);
+        auto mem = ShuttleAudio::make (counts, tsegs, 0, gg->lengthSamples);
+        CHECK (mem != nullptr && ! eng.isShuttling());
+        {
+            auto sess = std::make_unique<PlaybackSession> (counts, tsegs, 0, gg->lengthSamples, 48000.0, eng.getMaxBlock());
+            sess->setShuttle (mem, gg->lengthSamples / 2);
+            CHECK (eng.startPlayback (std::move (sess), false).isEmpty() && eng.isPlaying() && eng.isShuttling());
+        }
+        for (int i = 0; i < 20000 && ! mem->whole(); ++i) juce::Thread::sleep (1);
+        CHECK (mem->whole());
+        CHECK (heard() < 1e-6 && ! eng.playbackFinished());                                   // standing still
+        eng.setShuttleSpeed (1.0f); rig.run (eng, 2);
+        CHECK (heard() > 1e-3);
+        const double fwd = eng.playbackSeconds();
+        eng.setShuttleSpeed (-0.5f); rig.run (eng, 2);
+        CHECK (heard() > 1e-3 && eng.playbackSeconds() < fwd);                                // backwards: heard, and the place has gone back
+        eng.setShuttleSpeed (0.0f); rig.run (eng, 2);
+        CHECK (heard() < 1e-6 && eng.isShuttling());
+        eng.setShuttleSpeed (1.0f); rig.run (eng, 2);
+        CHECK (eng.askQuickStop()); rig.run (eng, 2); CHECK (heard() < 1e-6);                 // (4.2.23's quick stop silences a shuttle as it does any play)
+        eng.stopPlayback (true);
+        CHECK (! eng.isPlaying() && ! eng.isShuttling());
+        eng.setShuttleSpeed (1.0f);                                                           // (nothing to set: no shuttle plays)
+        CHECK (heard() < 1e-6);
+        // an ordinary play is not a shuttle, and the dial's speed means nothing to it
+        CHECK (eng.startPlayback (std::make_unique<PlaybackSession> (counts, tsegs, 0, gg->lengthSamples, 48000.0, eng.getMaxBlock())).isEmpty() && ! eng.isShuttling());
+        eng.setShuttleSpeed (0.0f); rig.run (eng, 4);
+        CHECK (heard() > 1e-3);
+        eng.stopPlayback();
+        // (never beside a recording: AudioEngine::startPlayback starts no play at all while a take records - the engine's own rule, tested with it)
         rig.inGain = 0.5f;
     }
 
@@ -3692,10 +3933,11 @@ int main()
 
         // the saved form
         {
-            MasteringDef m; m.vm.format = MasterFormat::Flac; m.vm.bitDepth = 16; m.vm.folder = "X:/out"; m.vm.album.album = "Alb"; m.vm.formSingle = true; m.ddp = d; m.ddp.upc = "4006381333931"; m.tailSeconds = 2.5;
+            MasteringDef m; m.vm.format = MasterFormat::Flac; m.vm.bitDepth = 16; m.vm.folder = "X:/out"; m.vm.album.album = "Alb"; m.vm.formSingle = true; m.vm.formName = "Alb - Edit 2"; m.ddp = d; m.ddp.upc = "4006381333931"; m.tailSeconds = 2.5;
             MasterItem it; it.editId = juce::Uuid(); it.include = false; it.fileName = "Name"; it.tags.title = "Ti"; m.items.push_back (it);
             MasteringDef m2; m2.fromVar (juce::JSON::parse (juce::JSON::toString (m.toVar())));
-            CHECK (m2.vm.format == MasterFormat::Flac && m2.vm.bitDepth == 16 && m2.vm.folder == "X:/out" && m2.vm.album.album == "Alb" && m2.vm.formSingle && m2.tailSeconds == 2.5);
+            CHECK (m2.vm.format == MasterFormat::Flac && m2.vm.bitDepth == 16 && m2.vm.folder == "X:/out" && m2.vm.album.album == "Alb" && m2.vm.formSingle && m2.vm.formName == "Alb - Edit 2" && m2.tailSeconds == 2.5);
+            CHECK (! juce::JSON::toString (MasteringDef().toVar()).contains ("formName"));          // (4.2.24: no name, no key - a project without one is written as before)
             CHECK (m2.items.size() == 1 && ! m2.items[0].include && m2.items[0].fileName == "Name" && m2.items[0].tags.title == "Ti" && m2.items[0].editId == it.editId);
             CHECK (m2.ddp.upc == "4006381333931" && m2.ddp.clips.size() == 3 && m2.ddp.clips[2].gapSectors == 0 && m2.ddp.clips[0].gapSectors == 10);
         }
@@ -3842,6 +4084,21 @@ int main()
                 CHECK (res2.error.isEmpty() && res2.files.size() == 1 && juce::File (res2.files[0]).getFileName() == "Test Album - listening copy.html");
                 CHECK (juce::File (res2.files[0]).loadFileAsString().contains ("data-k=\"0\" class=\"ch\""));
                 CHECK (forms.findChildFiles (juce::File::findFiles, false, "*.wav;*.flac;*.mp3;*.aif*;*.ogg").isEmpty());
+                // 4.2.24: ... or as the user names it - their own words for the file (the edit's revision, a date); the page inside is still the album's
+                vm.formName = "  Test Album - Edit 3 - 18 Dec  ";
+                CHECK (makeFormsSpec (mp, mp.mastering, spec).isEmpty() && spec.formFileName == "Test Album - Edit 3 - 18 Dec" && spec.formTitle == "Test Album");
+                {
+                    MasterExportJob job3 (mp, spec, nullptr, false); auto res3 = job3.execute();
+                    CHECK (res3.error.isEmpty() && res3.files.size() == 1 && juce::File (res3.files[0]).getFileName() == "Test Album - Edit 3 - 18 Dec.html");
+                    CHECK (res3.files.size() == 1 && juce::File (res3.files[0]).loadFileAsString().contains ("Test Album"));
+                    MasterExportJob job4 (mp, spec, nullptr, false); auto res4 = job4.execute();          // made again: the first is not written over
+                    CHECK (res4.error.isEmpty() && res4.files.size() == 1 && juce::File (res4.files[0]).getFileName() == "Test Album - Edit 3 - 18 Dec(2).html");
+                }
+                CHECK (listeningCopyFileBase ("Mix A.html", "T") == "Mix A" && listeningCopyFileBase ("Mix A.HTM", "T") == "Mix A" && listeningCopyFileBase ("a/b:c*?", "T") == "abc");
+                CHECK (listeningCopyFileBase ("", "T") == "T - listening copy" && listeningCopyFileBase ("  ", "T") == "T - listening copy" && listeningCopyFileBase ("?/.", "T") == "T - listening copy");
+                CHECK (listeningCopyFileBase ("Edit 3 v1.2", "T") == "Edit 3 v1.2" && listeningCopyFileBase ("Sent 18.12.", "T") == "Sent 18.12");
+                vm.formName = {};
+                CHECK (makeFormsSpec (mp, mp.mastering, spec).isEmpty() && spec.formFileName.isEmpty());
                 vm.formSingle = false;
                 vm.formFolder = {};
             }
@@ -18512,18 +18769,22 @@ int main()
                 }
             return a.joinIntoString (" ");
         };
-        // the usual order: the tracks, the Int Buses, the Ext Buses, the VCAs; the main Ext Bus cannot be moved, the others can
+        // the usual order: the tracks, the Int Buses, the Ext Buses, the VCAs; every bus and VCA can be moved (4.2.24: the main Ext Bus too), a track cannot
         CHECK (ids (true) == "1 2 3 4 5 S W M C V");
         {
             const auto it = itemsOf (q, mq);
-            CHECK (! it[(size_t) indexOf (it, mainB)].movable && it[(size_t) indexOf (it, cue)].movable && it[(size_t) indexOf (it, ib1)].movable
+            CHECK (it[(size_t) indexOf (it, mainB)].movable && it[(size_t) indexOf (it, cue)].movable && it[(size_t) indexOf (it, ib1)].movable
                    && it[(size_t) indexOf (it, vId)].movable && ! it[(size_t) indexOf (it, T[0])].movable);
         }
         // dragged between two strips: right after the left one; a VCA and a cue bus too; first of all
         CHECK (moveAfter (mq.stripPlaces, itemsOf (q, mq), ib1, T[2]));
         CHECK (ids (true) == "1 2 3 S 4 5 W M C V");
         CHECK (! moveAfter (mq.stripPlaces, itemsOf (q, mq), ib1, T[2]));                 // (already there: nothing changes)
-        CHECK (! moveAfter (mq.stripPlaces, itemsOf (q, mq), mainB, T[0]));               // (the main output stays where it is)
+        // 4.2.24 (asked for on 18 December 2026): the main output can be dragged to another place among the strips, and back to its usual one
+        CHECK (moveAfter (mq.stripPlaces, itemsOf (q, mq), mainB, T[0]));
+        CHECK (ids (true) == "1 M 2 3 S 4 5 W C V");
+        CHECK (backToUsual (mq.stripPlaces, itemsOf (q, mq), mainB));
+        CHECK (ids (true) == "1 2 3 S 4 5 W M C V");
         CHECK (! moveAfter (mq.stripPlaces, itemsOf (q, mq), T[4], T[0]));                // (an audio track keeps the project's order)
         CHECK (moveAfter (mq.stripPlaces, itemsOf (q, mq), vId, T[2]));                   // between 3 and S: S now follows the VCA
         CHECK (ids (true) == "1 2 3 V S 4 5 W M C");
@@ -18582,9 +18843,9 @@ int main()
         for (size_t k = 0; k < q.buses.size(); ++k) if (q.buses[k].id == ib1) { q.removeBus ((int) k); break; }
         CHECK (ids (true) == "C 1 2 W V M");
         for (auto& pl : mq.stripPlaces) CHECK (pl.strip != ib1);
-        // the strip is no longer movable (an Ext Bus ticked as main): back in its usual place, its place kept for later
+        // an Ext Bus ticked as a main output keeps the place it was moved to (4.2.24: until then it went back to its usual place while it was main)
         mq.busFor (cue)->isMain.set (true);
-        CHECK (ids (true) == "1 2 W V M C");
+        CHECK (ids (true) == "C 1 2 W V M");
         mq.busFor (cue)->isMain.set (false);
         CHECK (ids (true) == "C 1 2 W V M");
         // places that cannot count are ignored: a strip that is gone, one after itself, one after a strip that is gone, a circle

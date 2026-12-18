@@ -45,14 +45,19 @@ inline const std::vector<Page>& pages()
         { "trim", "Trim window",
           "The Trim window shows one join of the edit: the take going out (A) on top, the take coming in (B) underneath, and the two fades between them.\n"
           "Drag a fade's ends to change it, or drag a take to slide the music under the join. The two boxes at the top right show each fade's length: double-click one "
-          "and type the milliseconds you want. F2 auditions the join.",
+          "and type the milliseconds you want. F2 auditions the join.\n"
+          "Nothing you do here is in the edit until you press Write Back To Clip (Enter): the window works on its own copy of the edit. Close it instead and the fade is "
+          "as it was. Ctrl + Z and Ctrl + Y undo and redo what you adjusted here. While the Trim window is open, the edit window is locked.\n"
+          "Play out stream until edit and Play in stream from edit play one take by itself, up to the edit point or from it. Hold the Shuttle dial and turn it to play "
+          "forwards or backwards at any speed, from an eighth of normal speed to four times; let go and it stops.",
           { "Trim window" } },
         { "mixer", "Mixer",
           "A mixer has a strip for every audio track, Int Bus, Ext Bus and VCA. An Int Bus gathers strips inside the mixer; an Ext Bus is how the sound leaves it, to a "
           "pair of the audio device's outputs.\n"
           "Click a strip's name to select it (Shift + click: every strip in between; Ctrl + click: one more or one less). While Shift + Alt are held, what you change on "
           "one selected strip changes on all of them: fader, pan, M, S, sends, inserts.\n"
-          "Drag a strip by its coloured bar to the left or right edge to pin it there: pinned strips stay in sight while the rest scroll.\n"
+          "Drag a strip by its coloured bar to the left or right edge to pin it there: pinned strips stay in sight while the rest scroll. A bus or a VCA can also be "
+          "dragged to another place among the strips. The METERS strip stands right after the Main strip, wherever that is.\n"
           "Keys pressed in a mixer go on to the take or edit window you used last, so Space still plays.",
           { "Mixer" } },
         { "repair", "Spectral Repair: ReTouch, DeClick and Denoise",

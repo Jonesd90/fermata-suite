@@ -2620,6 +2620,65 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.2.24 - the Trim window's own copy and Write Back To Clip; the two stream buttons; the shuttle; METERS with Main; the strip's title (18 December 2026)
+
+- **The copy.** `TrimComponent::edit()` is `work.get()` - a `std::unique_ptr<EditDef>` copied from the project's edit by `takeCopy()` (the
+  constructor, after a write back, at another join, at Revert). Every place in `TrimWindow.cpp` already read the edit through `edit()` /
+  `refs()`, `TrimWaves` included, so that one line moved all of it. The seven `app.project.changedNoStep()` are `changedHere()`:
+  `trimcopy::settle` (what `Project::changedNoStep` did for the project's edits: `commitAllJoins`, `resolveAutomation`,
+  `refreshNormalised`), a step of the window's own (`trimcopy::Steps`: whole copies, 200 at most, the first - the edit as taken - never
+  dropped; a fader's step is made by the timer once it has stood still for half a second), then what is shown follows.
+- **Write back** is `Project::writeBackEdit (work, taken)`: `te = work`; `keepOutsideUndo (te, live)` - the SAME list `restorePiece` uses
+  for an undo (it was 19 lines inside it; now a function, so the two cannot drift apart); then the things that lie over the music and are
+  no part of the history (markers, comment flags, marks 1 / 2, the playhead, the insert point): one untouched in the live edit since the
+  copy was taken gets the place it has in `work` (where the trim's own `Riders::carry` put it), one added or moved meanwhile is mapped
+  with `editversions::mapSeconds (taken, work, ...)`. `*live = te`, then the caller's `changed()` + `undoStepNow` make the one step.
+  Not whole-copy: a version frozen, or a comment imported, while the Trim window was open must survive.
+- **Nothing else may change the edit meanwhile**, and three things see to it: `AppContext::trimHolds` (the edit window asks
+  `editHeldByTrim` - a `TrimVeil` over the whole window takes the mouse, `keyPressed` returns at once, `isInterestedInFileDrag` says
+  no); `AppContext::trimUndo` at the top of `undoStep` / `redoStep` (the Trim window in front takes the press for `ownStep`; from
+  anywhere else it is refused with a notice); and, for what gets through anyway, `TrimComponent::changeListenerCallback` compares
+  `Project::undoHash (live)` with the hash the copy was taken at and starts again when they differ. `writeBack` makes the same
+  comparison before it writes.
+- `anchorEdits (true)` runs at Write Back To Clip (the window closes) and not at Write Back, next / previous - as Accept and the
+  bracket keys did before.
+- **The shuttle.** `ShuttleAudio` (Playback.h): `[track][channel][length]` floats for a stretch, made on the message thread (not
+  cleared), filled by the session's thread 8192 samples at a time alternately after and before the place the dial began (`lo` / `hi`
+  published after each chunk; the audio thread reads only inside them), 2 ms faded at each end of the stretch. `loader` + `loading`
+  hand the reading over when a new session starts on the same memory while the old one is still with the Retirer.
+  `PlaybackSession::pullShuttle`: the speed glides linearly over the block; each sample is `shuttleTap` (a straight line between two
+  samples) at the place, or the mean of up to 8 taps across the step when faster than normal; the gain is `|step| * 16` capped at 1, so
+  an eighth of normal speed is at full level and a standstill - also the standstill at an end of the stretch, where the step is 0
+  whatever is asked - is silent. `position` is the place, so `getTimelinePosition`, the automation and every playhead follow it.
+  It never sets `finished`. `kShuttleBytes` is 512 MB: about 29 s of 48 mono tracks at 96 kHz; `ShuttleAudio::fit` shortens a longer
+  stretch about the place it starts. The Trim window asks for 10 s either side.
+- The dial's own rule (ShuttleDial.h): the pointer starts at 0 where the mouse goes down and is moved by `shuttle::turned` - the change
+  of the mouse's angle about the middle, the short way round, stopping at +/- 170 degrees. Not the angle of the press itself: a press
+  on the lower half would have started at four times the speed.
+- **METERS.** `MixerComponent::rebuild` adds the `MeterSettingsStrip` right after the first Ext Bus strip whose `isMain` is set, in
+  that strip's area; with none, at the end of the middle as before. The holder no longer assumes the strip without a fader is last:
+  `gapAt` counts every strip and never returns the gap in front of it, `moveDrag` never names it as the strip to come after, and
+  `FaderLine::holes` keeps the fader line off it (mouse and paint). `striporder::itemsOf`: every bus is movable.
+- **The strip's title**: `stripTitleBox (strip, visibleLeft)` in EditWindow.cpp, used by both places that draw a title (one piece; a
+  run of pieces with the fx joins hidden).
+- With the METERS strip no longer always in the middle, a mixer with EVERY strip pinned has an empty middle holder:
+  `MixerComponent::layoutView` gave the strips their height only `if (holder->getNumStrips() > 0)`, so the pinned areas were blank
+  (seen in the off-screen pictures of the mixer-pinned scenes once the check project had a Main strip). It asks all three holders now.
+- **The listening copy's own name**: `MasteringDef::vm.formName` -> `MasterJobSpec::formFileName` -> `listeningCopyFileBase (typed,
+  title)` where the one page is written. `"formName"` is put in the JSON only when not empty, because the mastering list's undo hash IS
+  its JSON text: an always-present key would have made every project's first look at the list after the update an undo step. The box
+  sits on the "Files" line: on a line of its own the page was 27 px taller, and the Listening copy page already scrolls on a 720-high
+  screen (676 px of contents for 620).
+- **The denoise and the track with nothing under the room-tone box**: `fixtools::learnFileProfiles` (FixToolsCommon.h, fermata only)
+  returned an error for the first track of the loaded area that had no piece under the box - and `buildTrackParts` puts in EVERY track
+  that has a file anywhere in the area (the Noise mode window loads the whole edit). It now leaves that track's entry in `out` empty
+  and names it in `leftOut`; `RegionJob::profilesFor` already gave a file without a profile a null one, and `audioops::applyFix` does a
+  denoise only `if (spec.dnProfiles != nullptr && ! spec.dnProfiles->empty())` - so the track's new piece files are written with its
+  sound exactly as it was. The warning: `NoiseModeDialog::denoiseLeft` (a shared list the job fills, read in `runFix`'s completion)
+  goes in front of the "done and in the edit" line; the Spectral Repair window's prepare posts it to the notice line.
+- Could not be tried here: any of it with sound through a device (the off-screen program has none: the dial there holds nothing, and
+  says so); the lock with a real mouse; MSVC.
+
 ## 4.2.23 - Space while the screen is busy; the redraw storm; WaveColour per window; the Trim window's fixed size (18 December 2026)
 
 - The log that started it: 25 "Stall watch" lines in 12 s, "drawing the edit window, drawing a take window, a take window looking after
