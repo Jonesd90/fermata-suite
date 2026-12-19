@@ -6,6 +6,47 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.2.27
+Built 19 December 2026 (the conversation for both programs). ReTouch's "The audio changed while the repair was being made" warning: it
+now says what really stopped the write-back, and a track whose recording is shorter than the piece no longer stops it at all.
+
+Asked about on 19 December 2026, with a picture of the ReTouch window after a Denoise on 20 channels: "What is this warning?" - "The
+audio changed while the repair was being made, so nothing was changed. Please try again." - and, once it was explained, "Yes" to both
+parts of the fix.
+
+**How it was.** When Write back (or playing the fixed sound) could not put the repaired audio into the edit, the window always gave the
+same reason: the audio had changed. That is only one of several reasons the edit can refuse. Another one is quite likely in a session
+with many microphones: **one track's recording started a little later, or stopped a little sooner, than the piece says** (a microphone
+armed late, a recording that stopped early on one track). Its file then holds less than the piece, so its repaired file could not reach
+the whole stretch that was fixed, and the edit refused the fix **on every track**, each time it was tried.
+
+- **A track whose recording is shorter than the piece no longer stops a fix.** Where that track has no recording, it was silent before
+  the fix and it stays silent; everywhere else it is fixed as asked, and the other tracks are fixed over the whole stretch. This holds
+  for ReTouch, De-click, Denoise, the consonant tools and Gain in the ReTouch window, Noise mode, the Pitch curve and Pitch process, on
+  a marked part or an overdub. (The ReHarmoniSer already did this.) The log says when it happens: "... has no audio for 1.250 s of the
+  fixed stretch (its recording stops sooner than the piece): it stays silent there, as it was".
+- **When the edit does refuse, the window says why**, in words: the piece it was made for is no longer in the edit, or has been changed
+  since; the piece is out in another program; not every track's repaired file was made; a repaired file has gone from the disk; a
+  repaired file does not reach the whole stretch. The same goes for the Pitch curve and Pitch process windows and the take window's
+  ReTouch and Pitch curve. Nothing in the edit is changed in any of these cases, as before.
+- **Shared:** `src/core/AudioOps.h`, `.cpp` - `PieceResult::sourceStartsLater` / `sourceEndsSooner`, set by `fixPiece`; `src/core/EditFix.h`
+  - `applyRegionJob` takes a repaired file that stops where its source does, and its refusals are worded for people (the sample numbers
+  go to the log only); `src/ui/SpectralWindow.h` - `RepairContext::whyNotApplied` (optional: fermata:Live's Fixer sets none and keeps
+  the old words).
+
+### Checked here
+- The core tests, all of them (ALL TESTS PASSED), with one new part - **a track whose recording is shorter than the piece**: a made-up
+  piece of 6 s on three tracks, one whose file stops 2 s early and one whose file starts 2 s late. The fix code says so of each file; a
+  fix from 1 s to 5 s is put in, and the edit, played, gives: every track corrected where it has audio, including the first track past
+  the second's end; the short tracks silent where they were silent before; outside the fixed stretch everything as it was; the edit's
+  length the same. A fix ending a sliver before the piece's end is taken to the end (no sliver of a piece is left). A repaired file
+  that is short for any other reason is still refused, and the reason is in words without sample numbers.
+- The fix windows built and opened off screen at 1920 x 1040 and 1280 x 720 - ReTouch (with a fix and Write back on a marked part and on
+  an overdub, then Undo fix), Noise mode, Pitch process, Pitch curve, the ReHarmoniSer, and an edit's mixer starting its plug-ins: 25
+  checks "as it should be" at each size, none wrong.
+- **Not checked here**: the warning in the picture itself - no log of it was seen, so it is not known which reason it was; if it comes
+  again, the window now says. A real recording with a shorter track. The six checks every delivery can run: they are run after this zip.
+
 ## 4.2.26
 Built 19 December 2026 (the conversation for both programs), with Claude Fable. A big project opens sooner: an edit's mixer starts its
 plug-ins the first time it is used, not when the project opens. And ReTouch, the ReHarmoniSer and the Pitch window open on an overdub

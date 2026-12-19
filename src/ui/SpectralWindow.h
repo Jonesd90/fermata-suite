@@ -142,6 +142,7 @@ struct RepairContext
     std::function<std::vector<std::vector<float>> (AudioJob&)> load;                     // job thread: one mono vector per track, 'length' samples
     std::function<juce::String (const std::vector<RepairOp>&, AudioJob&)> prepare;      // job thread: makes the repaired files with ALL these changes, covering the whole loaded area; nothing is changed yet
     std::function<bool()> apply;                                                        // message thread: puts the prepared files in place (so playing / the edit window use them)
+    std::function<juce::String()> whyNotApplied;                                        // 4.2.27 (optional): after apply said no, why - in plain words, shown in the window
     std::function<void()> unapply, discard, accept, stop;                               // message thread: back to the original / delete the prepared files / keep what is in place / stop playing
     std::function<void (double fromSec, double toSec, bool loop)> play;                 // message thread: plays from..to (seconds from the start of the area), optionally looped
     std::function<void (bool)> setLooping, hold;                                        // message thread
@@ -2800,7 +2801,7 @@ private:
     {
         if (! applied)
         {
-            if (! ctx.apply || ! ctx.apply()) { status.setText ("The audio changed while the repair was being made, so it cannot be played. Press Fix again.", juce::dontSendNotification); prepared = false; preparedOps = 0; refreshControls(); return; }
+            if (! ctx.apply || ! ctx.apply()) { status.setText (notApplied ("so it cannot be played", "Press Fix again."), juce::dontSendNotification); prepared = false; preparedOps = 0; refreshControls(); return; }
             applied = true;
         }
         playRange();
@@ -3381,12 +3382,21 @@ private:
         }
         if (! applied)
         {
-            if (! ctx.apply || ! ctx.apply()) { status.setText ("The audio changed while the repair was being made, so nothing was changed. Please try again.", juce::dontSendNotification); prepared = false; preparedOps = 0; refreshControls(); return; }
+            if (! ctx.apply || ! ctx.apply()) { status.setText (notApplied ("so nothing was changed", "Please try again."), juce::dontSendNotification); prepared = false; preparedOps = 0; refreshControls(); return; }
             applied = true;
         }
         if (ctx.accept) ctx.accept();
         accepted = true;
         closeDialogOf (this);
+    }
+    /** 4.2.27 (asked for on 19 December 2026, of "The audio changed while the repair was being made, so nothing was changed. Please try again." -
+        "What is this warning?"): the repaired audio was refused, and why. The window used to give one reason for all of them; the edit now says
+        which (ctx.whyNotApplied). Without one (fermata:Live's Fixer): the old words. */
+    juce::String notApplied (const juce::String& what, const juce::String& next) const
+    {
+        const auto why = ctx.whyNotApplied ? ctx.whyNotApplied() : juce::String();
+        if (why.isEmpty()) return "The audio changed while the repair was being made, " + what + ". " + next;
+        return "The repaired audio could not be put into the edit, " + what + ": " + why + ". " + next;
     }
     RepairContext ctx;
     InfoNote intro; juce::Label info, sensCap, strengthCap, surroundCap, weightCap, amountCap, residualCap, roomCap;

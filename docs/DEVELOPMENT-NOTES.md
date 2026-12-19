@@ -2620,6 +2620,23 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.2.27 - a repaired file that stops where its track's recording does; the refusals in words (19 December 2026)
+
+- **Why a short source is safe to take.** `fixPiece` clamps what it writes to the source file (`outFrom`/`outTo`), and only to it, so a
+  `PieceResult` that stops short of the job's `[a, b)` does so either because the source does - now flagged (`sourceStartsLater`,
+  `sourceEndsSooner`) - or not at all. Playback (`PlaybackSession::renderSegments`) reads silence outside a file, and so does everything
+  that renders through it; outside its source the track was silent before the fix and is silent after it. So `applyRegionJob` counts a
+  flagged result as reaching on (`reaches`), and leaves the flagged side out of the bounds it keeps the join fades inside. A result that
+  stops short WITHOUT the flag (one made by hand, a future writer that truncates) is refused as before.
+- **Not done this way**: shrinking the job to what every file holds (what the ReHarmoniSer does with `A`/`B`). That would leave every
+  track unfixed beyond the shortest recording, and a sliver of a piece when the shortfall is small.
+- **A file entirely outside the stretch** (`fixPiece`: "Nothing to process in ...") is still an error at Fix / Write back. Not seen; it
+  would need a box wholly past one track's end.
+- **The reasons**: `applyFail (why, detail)` - `why` is shown in the windows (ReTouch through `RepairContext::whyNotApplied`, the curve
+  window through `CurveContext::whyNotApplied`, Pitch process and Noise mode directly) and must read as a sentence after "could not be
+  put into the edit, so nothing was changed: "; `detail` (sample numbers) goes to the log only. Each `c.apply` in FixToolsEdits.cpp sets
+  `gApplyWhy` for its own early refusals (no edit, no jobs, the overdub gone, the take gone).
+
 ## 4.2.26 - an Edit's mixer starts its plug-ins on first use; the offline tools on a clicked overdub (19 December 2026)
 
 - **Asleep is a state of the mixer, not of the slots.** `MixerState::asleep` (message thread only) says "this mixer's plug-ins were

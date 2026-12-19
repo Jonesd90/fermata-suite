@@ -422,3 +422,7 @@ copies it like everything else, which is fine.
     edits being used is the same file an older fermata, or fermata:Live, wrote and reads. `Project::applyMix` into a sleeping mixer
     starts nothing; `Project::pluginsMissingFrom` counts a sleeping mixer's saved plug-ins as expected of a render. A render copy
     (`cloneForRender`) is never read asleep. `src/ui/SpectralWindow.h`: `RepairDialog::checkStep ("fix-write")`, for tools/fit-check only.
+  - Still contract 3 (fermata 4.2.27, fermata:Live 0.10.56): nothing new is saved or read. `audioops::PieceResult` has two more members
+    (`sourceStartsLater`, `sourceEndsSooner`, false unless `fixPiece` sets them), which `applyRegionJob` (`src/core/EditFix.h`) reads: a
+    repaired file that stops where its source file does is taken (silence beyond it, as before the fix). `RepairContext` (`src/ui/SpectralWindow.h`)
+    has `whyNotApplied`, optional; a program that leaves it empty gets the window's old message.

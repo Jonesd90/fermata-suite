@@ -260,7 +260,10 @@ juce::File fixWholeFile (juce::AudioFormatManager&, const juce::File& source, ju
 juce::File fixWholeFile (juce::AudioFormatManager&, const juce::File& source, const std::vector<FixOp>& ops, const juce::File& dest, juce::String& error);
 
 /** What a fix produces for one region file: a short new file that holds the take's samples [from, to). */
-struct PieceResult { juce::File file; juce::int64 from = 0, to = 0; bool ok = false; };
+/** 4.2.27: sourceStartsLater / sourceEndsSooner - the file was asked for audio before its source file starts / after it ends, so [from, to) stops
+    where the source does. A track whose recording started later or stopped sooner than the rest: outside its file that track is silent, before
+    the fix and after it alike (playback reads silence outside a file), so a corrected file that stops there is complete (applyRegionJob). */
+struct PieceResult { juce::File file; juce::int64 from = 0, to = 0; bool ok = false; bool sourceStartsLater = false, sourceEndsSooner = false; };
 /** 'range' is in the TAKE's samples; the region file starts at 'fileStart'. 'outFrom' / 'outTo' is what is written (the fix region plus extra, clamped to the file).
     The fix is applied to [fixFrom, fixTo), or each change of the list to its own range. */
 PieceResult fixPiece (juce::AudioFormatManager&, const juce::File& source, juce::int64 fileStart,

@@ -8,6 +8,14 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.56
+Built 19 December 2026 (the conversation for both programs), with fermata 4.2.27. Nothing of fermata:Live's own changed.
+
+- **Shared:** `src/core/AudioOps.h`, `.cpp` - `PieceResult::sourceStartsLater` / `sourceEndsSooner`, set by `fixPiece` when the source
+  file holds less than was asked for. `src/core/EditFix.h` - `applyRegionJob` takes a repaired file that stops where its source does
+  (an edit's fix in fermata), and words its refusals for people. `src/ui/SpectralWindow.h` - `RepairContext::whyNotApplied`, optional:
+  the Fixer sets none, so its message is as it was. Nothing new is saved.
+
 ## 0.10.55
 Built 19 December 2026 (the conversation for both programs), with fermata 4.2.26. Nothing of fermata:Live's own changed.
 

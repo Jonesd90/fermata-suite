@@ -22,23 +22,40 @@ struct RegionJob
 
 
 inline juce::String gApplyWhy;                                   // why the last applyRegionJob said no (shown in the message and written to the log)
-inline bool applyFail (const juce::String& why) { gApplyWhy = why; juce::Logger::writeToLog ("applyRegionJob refused: " + why); return false; }
+/** 'why' is shown to the person (4.2.27: in plain words - the windows used to say only "the audio changed"); 'detail' (sample numbers) goes to the log only. */
+inline bool applyFail (const juce::String& why, const juce::String& detail = {})
+{
+    gApplyWhy = why;
+    juce::Logger::writeToLog ("applyRegionJob refused: " + why + (detail.isNotEmpty() ? "  [" + detail + "]" : juce::String()));
+    return false;
+}
 
 /** Message thread: cuts the region at a and b and swaps the middle piece onto the new files. */
 inline bool applyRegionJob (EditDef& e, const RegionJob& j, const juce::String& suffix)
 {
     int i = e.indexOf (j.regionId);
-    if (i < 0) return applyFail ("the region is no longer in the edit");
+    if (i < 0) return applyFail ("the piece it was made for is no longer in the edit (it was cut, moved or taken out meanwhile)");
+    // 4.2.27: a corrected file reaches [x, y) of the take - where it stops short only because its SOURCE does (a track whose recording started later
+    // or stopped sooner than the piece says: PieceResult::sourceStartsLater / sourceEndsSooner), it counts as reaching on: outside its file that track
+    // is silence, before the fix and after it alike. (It used to be refused - and the whole fix with it, on every track.)
+    auto reaches = [] (const audioops::PieceResult& res, juce::int64 x, juce::int64 y) { return (res.from <= x || res.sourceStartsLater) && (res.to >= y || res.sourceEndsSooner); };
     {
         const auto& r = e.regions[(size_t) i];
         if (r.waiting.active()) return applyFail ("the piece is out in another program (or waiting for corrected audio): bring that back, or cancel it, first");   // (3.27.1: a save coming back would land on the fixed file)
-        if (j.a < r.srcIn || j.b > r.srcOut || j.b <= j.a) return applyFail ("the piece " + juce::String (j.a) + ".." + juce::String (j.b) + " is outside the region " + juce::String (r.srcIn) + ".." + juce::String (r.srcOut));
-        if (j.results.size() != j.idx.size()) return applyFail ("the corrected files are missing (" + juce::String ((int) j.results.size()) + " of " + juce::String ((int) j.idx.size()) + ")");
-        for (auto& res : j.results)
+        if (j.a < r.srcIn || j.b > r.srcOut || j.b <= j.a) return applyFail ("the piece it was made for has been changed since (it no longer holds the whole stretch that was fixed)",
+                                                                              "the piece " + juce::String (j.a) + ".." + juce::String (j.b) + " is outside the region " + juce::String (r.srcIn) + ".." + juce::String (r.srcOut));
+        if (j.results.size() != j.idx.size()) return applyFail ("not every track's corrected file was made (" + juce::String ((int) j.results.size()) + " of " + juce::String ((int) j.idx.size()) + ")");
+        for (size_t k = 0; k < j.results.size(); ++k)
         {
+            const auto& res = j.results[k];
             if (! res.ok) return applyFail ("a corrected file was not made");
-            if (! res.file.existsAsFile()) return applyFail ("the corrected file " + res.file.getFileName() + " is missing");
-            if (res.from > j.a || res.to < j.b) return applyFail ("a corrected file covers " + juce::String (res.from) + ".." + juce::String (res.to) + " but " + juce::String (j.a) + ".." + juce::String (j.b) + " is needed");
+            if (! res.file.existsAsFile()) return applyFail ("the corrected file " + res.file.getFileName() + " has gone from the disk");
+            if (! reaches (res, j.a, j.b)) return applyFail ("the corrected file " + res.file.getFileName() + " does not reach the whole stretch that was fixed",
+                                                             "it covers " + juce::String (res.from) + ".." + juce::String (res.to) + ", " + juce::String (j.a) + ".." + juce::String (j.b) + " is needed");
+            if (res.from > j.a || res.to < j.b)
+                juce::Logger::writeToLog ("applyRegionJob: " + (k < j.idx.size() && j.idx[k] < r.files.size() ? r.files[j.idx[k]].file.getFileName() : res.file.getFileName())
+                                          + " has no audio for " + juce::String ((double) (juce::jmax ((juce::int64) 0, res.from - j.a) + juce::jmax ((juce::int64) 0, j.b - res.to)) / juce::jmax (1.0, r.sampleRate), 3)
+                                          + " s of the fixed stretch (its recording " + (res.from > j.a ? "starts later" : "stops sooner") + " than the piece): it stays silent there, as it was");
         }
     }
     // A sliver is not worth a join: the crossfade of a join is 30 ms long, and a piece much shorter than that cannot hold two of them (the gains would no longer add up).
@@ -49,7 +66,7 @@ inline bool applyRegionJob (EditDef& e, const RegionJob& j, const juce::String& 
         const auto& r = e.regions[(size_t) i];
         const auto minLen = (juce::int64) std::llround (0.06 * r.sampleRate);
         if (pb - pa < minLen && ! (pa <= r.srcIn && pb >= r.srcOut)) return true;
-        auto covers = [&] (juce::int64 x, juce::int64 y) { for (auto& res : j.results) if (res.from > x || res.to < y) return false; return true; };
+        auto covers = [&] (juce::int64 x, juce::int64 y) { for (auto& res : j.results) if (! reaches (res, x, y)) return false; return true; };
         if (pa > r.srcIn && pa - r.srcIn < minLen && covers (r.srcIn, pb)) pa = r.srcIn;
         if (pb < r.srcOut && r.srcOut - pb < minLen && covers (pa, r.srcOut)) pb = r.srcOut;
     }
@@ -72,7 +89,11 @@ inline bool applyRegionJob (EditDef& e, const RegionJob& j, const juce::String& 
     }
     {   // the corrected files may start / end exactly at the piece: the crossfades of the joins made here must lie where there is audio
         juce::int64 lo = (std::numeric_limits<juce::int64>::min)(), hi = (std::numeric_limits<juce::int64>::max)();
-        for (auto& res : j.results) { lo = juce::jmax (lo, res.from); hi = juce::jmin (hi, res.to); }
+        for (auto& res : j.results)                         // (4.2.27: not where a file stops because its source does - silence on both sides there)
+        {
+            if (! res.sourceStartsLater) lo = juce::jmax (lo, res.from);
+            if (! res.sourceEndsSooner)  hi = juce::jmin (hi, res.to);
+        }
         e.keepFixFadesInside (i, lo, hi);
     }
     mid.takeName = mid.takeName.upToFirstOccurrenceOf (" (", false, false) + " (" + suffix + ")";
@@ -95,7 +116,7 @@ inline bool applyRegionJobs (EditDef& e, const std::vector<EditRegion>& base, co
             const int first = e.indexOf (ob.id);
             if (first < 0) continue;
             int last = (int) e.regions.size() - 1;
-            if (j + 1 < base.size()) { const int nx = e.indexOf (base[j + 1].id); if (nx < 0) { ok = false; gApplyWhy = "a region went missing"; break; } last = nx - 1; }
+            if (j + 1 < base.size()) { const int nx = e.indexOf (base[j + 1].id); if (nx < 0) { ok = false; gApplyWhy = "a piece of the edit went missing while the fix was put in"; break; } last = nx - 1; }
             if (last < first) continue;
             auto& f = e.regions[(size_t) first]; auto& l = e.regions[(size_t) last];
             // the start of the original region: its own fade-in and the curve of it (the fade-out keeps the curve it has now)

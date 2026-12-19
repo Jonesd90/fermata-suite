@@ -90,6 +90,7 @@ struct CurveContext
     std::function<std::vector<std::vector<float>> (AudioJob&)> load;                        // job thread: the marked part as one (mixed) vector, for the picture behind the line
     std::function<juce::String (const FixSpec&, double padSeconds, AudioJob&)> prepare;     // job thread: makes the corrected files (nothing is changed yet)
     std::function<bool()> apply;                                                            // message thread: puts the prepared files in place, for listening
+    std::function<juce::String()> whyNotApplied;                                            // 4.2.27 (optional): after apply said no, why - in plain words
     std::function<void()> stop, revert, accept;                                             // message thread
     std::function<void (double fromSec, double toSec, bool loop)> play;                     // message thread: plays from 'fromSec' to 'toSec' (seconds into the marked part), looped or not: nothing either side
     std::function<void()> unapply;                                                          // message thread: puts the original files back but keeps the corrected ones, to switch between the two
@@ -453,7 +454,12 @@ private:
                         if (self->ctx.play) self->ctx.play (self->view.playFrom(), self->view.visT1(), self->loopBtn.getToggleState());
                         self->status.setText ("Playing the corrected sound.  'Hear corrected' switches to the original and back; Accept keeps it, Revert goes back, or change the line and Preview again.", juce::dontSendNotification);
                     }
-                    else self->status.setText ("The audio changed while it was being calculated, so nothing was changed. Please try again.", juce::dontSendNotification);
+                    else
+                    {
+                        const auto why = self->ctx.whyNotApplied ? self->ctx.whyNotApplied() : juce::String();      // (4.2.27: the real reason, when there is one)
+                        self->status.setText (why.isEmpty() ? juce::String ("The audio changed while it was being calculated, so nothing was changed. Please try again.")
+                                                            : "The corrected audio could not be put into the edit, so nothing was changed: " + why + ". Please try again.", juce::dontSendNotification);
+                    }
                     self->refresh();
                 });
     }

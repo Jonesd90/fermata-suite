@@ -581,6 +581,7 @@ PieceResult fixPiece (juce::AudioFormatManager& fm, const juce::File& source, ju
     if (reader == nullptr) { error = "Cannot read " + source.getFileName(); return res; }
     const double sr = reader->sampleRate;
     const juce::int64 fileEnd = fileStart + reader->lengthInSamples;
+    const bool startsLater = outFrom < fileStart, endsSooner = outTo > fileEnd;           // (4.2.27: the source has less than was asked for - PieceResult)
     outFrom = juce::jmax (fileStart, outFrom); outTo = juce::jmin (fileEnd, outTo);
     if (outTo - outFrom < 16) { error = "Nothing to process in " + source.getFileName(); return res; }
     std::vector<FixOp> ops; juce::int64 margin = 0;
@@ -605,6 +606,7 @@ PieceResult fixPiece (juce::AudioFormatManager& fm, const juce::File& source, ju
     for (auto& c : seg) out.emplace_back (c.begin() + (outFrom - r0), c.begin() + (outTo - r0));
     if (! writeWav (dest, out, sr)) { error = "Cannot write " + dest.getFileName(); return res; }
     res.file = dest; res.from = outFrom; res.to = outTo; res.ok = true;
+    res.sourceStartsLater = startsLater; res.sourceEndsSooner = endsSooner;
     return res;
 }
 

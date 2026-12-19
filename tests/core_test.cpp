@@ -1853,6 +1853,93 @@ int main()
         rig.inGain = 0.5f;
     }
 
+    SECTION ("4.2.27 a corrected file that stops where its track's recording stops is put in (silence beyond, as before); one short for any other reason is refused, in plain words");
+    {
+        // Asked about on 19 December 2026 ("What is this warning?" - "The audio changed while the repair was being made, so nothing was changed"): a
+        // fix of a piece where one track's recording started later or stopped sooner than the piece used to be refused on EVERY track.
+        auto dir = tmp.getChildFile ("ShortTrack"); dir.deleteRecursively(); dir.createDirectory();
+        const juce::int64 S = 48000;
+        const auto fA = makeConstWav (dir.getChildFile ("A.wav"), 0.5, 6);            // the whole piece
+        const auto fB = makeConstWav (dir.getChildFile ("B.wav"), 0.5, 4);            // stopped 2 s sooner
+        const auto fC = makeConstWav (dir.getChildFile ("C.wav"), 0.5, 4);            // started 2 s later (fileStart 2 s)
+        Project xp; xp.tracks.clear();
+        const auto tA = xp.addTrack ("A", TrackFormat::Mono, 0).id, tB = xp.addTrack ("B", TrackFormat::Mono, 1).id, tC = xp.addTrack ("C", TrackFormat::Mono, 2).id;
+        auto& ed = xp.addEdit ("Edit", juce::Uuid::null());
+        {
+            EditRegion r; r.srcIn = 0; r.srcOut = 6 * S; r.sampleRate = 48000.0; r.sourceLength = 6 * S; r.takeName = "001 - Piece";
+            RegionFile a; a.trackId = tA; a.trackName = "A"; a.file = fA; a.numChannels = 1; r.files.push_back (a);
+            RegionFile b = a; b.trackId = tB; b.trackName = "B"; b.file = fB; r.files.push_back (b);
+            RegionFile c = a; c.trackId = tC; c.trackName = "C"; c.file = fC; c.fileStart = 2 * S; r.files.push_back (c);
+            ed.insertRegion (r);
+        }
+        auto render = [&] ()
+        {
+            PlaybackSession ps ({ 1, 1, 1 }, segmentsForEdit (xp, ed), 0, ed.lengthSamples(), 48000.0, 512);
+            CHECK (ps.open().isEmpty());
+            std::vector<juce::AudioBuffer<float>> out; for (int t = 0; t < 3; ++t) out.emplace_back (1, (int) (6 * S));
+            juce::AudioBuffer<float> scratch (kMaxTrackChannels, (int) (6 * S));
+            ps.renderNow (0, (int) (6 * S), out, scratch);
+            return out;
+        };
+        auto near = [] (const std::vector<juce::AudioBuffer<float>>& o, int track, double sec, double want) { return std::abs (o[(size_t) track].getSample (0, (int) (sec * 48000.0)) - want) < 0.002; };
+        const auto before = render();
+        CHECK (near (before, 1, 4.5, 0.0) && near (before, 2, 1.5, 0.0) && near (before, 0, 4.5, 0.5));     // (B is silent after 4 s, C before 2 s)
+
+        // what the fix code says of each file: a stretch of 0 - 6 s asked for
+        const auto& r0 = ed.regions[0];
+        std::vector<audioops::PieceResult> got;
+        juce::AudioFormatManager fm; fm.registerBasicFormats();
+        for (size_t k = 0; k < 3; ++k)
+        {
+            juce::String err;
+            FixSpec spec; spec.kind = FixSpec::Kind::Declick;
+            got.push_back (audioops::fixPiece (fm, r0.files[k].file, r0.files[k].fileStart, 0, 6 * S, S, 5 * S, spec, dir.getChildFile ("fix" + juce::String ((int) k) + ".wav"), err));
+            CHECK (err.isEmpty() && got.back().ok);
+        }
+        CHECK (got[0].from == 0 && got[0].to == 6 * S && ! got[0].sourceStartsLater && ! got[0].sourceEndsSooner);
+        CHECK (got[1].from == 0 && got[1].to == 4 * S && ! got[1].sourceStartsLater && got[1].sourceEndsSooner);
+        CHECK (got[2].from == 2 * S && got[2].to == 6 * S && got[2].sourceStartsLater && ! got[2].sourceEndsSooner);
+
+        // the corrected files (a quarter, so they can be heard apart), as the fix code described them
+        const auto cA = makeConstWav (dir.getChildFile ("A fixed.wav"), 0.25, 6), cB = makeConstWav (dir.getChildFile ("B fixed.wav"), 0.25, 4), cC = makeConstWav (dir.getChildFile ("C fixed.wav"), 0.25, 4);
+        auto job = [&] (juce::int64 a, juce::int64 b, bool flagged)
+        {
+            RegionJob j; j.regionId = ed.regions[0].id; j.a = a; j.b = b; j.idx = { 0, 1, 2 };
+            const juce::File files[3] = { cA, cB, cC };
+            for (size_t k = 0; k < 3; ++k)
+            {
+                auto pr = got[k]; pr.file = files[k];
+                if (! flagged) pr.sourceStartsLater = pr.sourceEndsSooner = false;
+                j.results.push_back (pr);
+            }
+            return j;
+        };
+        const auto base = ed.regions;
+        // one file short for some other reason (not where its source stops): refused, the edit as it was, and the reason in words
+        CHECK (! applyRegionJobs (ed, base, { job (S, 5 * S, false) }, "fixed"));
+        ed.regions = base;
+        CHECK (gApplyWhy.contains ("does not reach the whole stretch") && ! gApplyWhy.contains (".."));
+        // short where the recordings stop: put in - every track corrected from 1 s to 5 s where it has audio; silent where it had none, as before
+        CHECK (applyRegionJobs (ed, base, { job (S, 5 * S, true) }, "fixed"));
+        CHECK (ed.regions.size() == 3 && ed.lengthSamples() == 6 * S);
+        if (ed.regions.size() == 3)
+        {
+            CHECK (ed.regions[1].files[0].file == cA && ed.regions[1].files[1].file == cB && ed.regions[1].files[2].file == cC);
+            CHECK (ed.regions[0].files[1].file == fB && ed.regions[2].files[2].file == fC);
+        }
+        const auto after = render();
+        CHECK (near (after, 0, 3.0, 0.25) && near (after, 1, 3.0, 0.25) && near (after, 2, 3.0, 0.25));
+        CHECK (near (after, 0, 4.5, 0.25) && near (after, 2, 4.5, 0.25) && near (after, 1, 4.5, 0.0));    // past B's end: A and C corrected, B silent as before
+        CHECK (near (after, 0, 1.5, 0.25) && near (after, 1, 1.5, 0.25) && near (after, 2, 1.5, 0.0));    // before C's start: C silent as before
+        CHECK (near (after, 0, 5.5, 0.5) && near (after, 1, 5.5, 0.0) && near (after, 2, 5.5, 0.5));      // after the fixed stretch: as it was
+        CHECK (near (after, 0, 0.5, 0.5) && near (after, 1, 0.5, 0.5) && near (after, 2, 0.5, 0.0));
+        // a fixed stretch that ends a sliver before the piece does is taken to the piece's end (where B's file stops too): no sliver of a piece is left
+        ed.regions = base;
+        CHECK (applyRegionJobs (ed, base, { job (S, 6 * S - S / 50, true) }, "fixed"));
+        CHECK (ed.regions.size() == 2 && ed.lengthSamples() == 6 * S);
+        ed.regions = base;
+    }
+
     SECTION ("4.2.26 an Edit's mixer is read asleep and starts its plug-ins the first time it is called on: saved as read meanwhile, woken with its settings, never a change");
     {
         struct Kept : InsertProcessor                   // a plug-in with a name, the settings it is saved with, and one parameter

@@ -162,12 +162,18 @@ void repairTake (AppContext& app, const juce::Uuid& wid, juce::Component* parent
     c.apply = [&app, wid, gid, st, deleteFiles, sel]
     {
         auto* w2 = takeWin (app, wid); auto* g2 = w2 ? w2->findGroup (gid) : nullptr;
-        if (g2 == nullptr || st->res.newFiles.size() != sel.size()) { deleteFiles(); return false; }
+        if (g2 == nullptr || st->res.newFiles.size() != sel.size())
+        {
+            gApplyWhy = g2 == nullptr ? juce::String ("the take is no longer in its window")       // (4.2.27: said in the window - whyNotApplied)
+                                      : "not every track's corrected file was made (" + juce::String ((int) st->res.newFiles.size()) + " of " + juce::String ((int) sel.size()) + ")";
+            deleteFiles(); return false;
+        }
         st->old = g2->files;
         for (size_t k = 0; k < sel.size() && sel[k] < g2->files.size(); ++k) g2->files[sel[k]].file = st->res.newFiles[k];
         st->applied = true; app.project.changed();
         return true;
     };
+    c.whyNotApplied = [] { return gApplyWhy; };
     c.unapply = [&app, wid, gid, st]
     {
         if (! st->applied) return;
@@ -237,12 +243,18 @@ void pitchCurveTake (AppContext& app, const juce::Uuid& wid, juce::Component* pa
     c.apply = [&app, wid, gid, st, deleteFiles, sel]
     {
         auto* w2 = takeWin (app, wid); auto* g2 = w2 ? w2->findGroup (gid) : nullptr;
-        if (g2 == nullptr || st->res.newFiles.size() != sel.size()) { deleteFiles(); return false; }
+        if (g2 == nullptr || st->res.newFiles.size() != sel.size())
+        {
+            gApplyWhy = g2 == nullptr ? juce::String ("the take is no longer in its window")       // (4.2.27: said in the window - whyNotApplied)
+                                      : "not every track's corrected file was made (" + juce::String ((int) st->res.newFiles.size()) + " of " + juce::String ((int) sel.size()) + ")";
+            deleteFiles(); return false;
+        }
         st->old = g2->files;
         for (size_t k = 0; k < sel.size() && sel[k] < g2->files.size(); ++k) g2->files[sel[k]].file = st->res.newFiles[k];
         st->applied = true; app.project.changed();
         return true;
     };
+    c.whyNotApplied = [] { return gApplyWhy; };
     c.revert = [&app, wid, gid, st, deleteFiles]
     {
         if (st->applied)
@@ -343,7 +355,8 @@ static void pitchOn (AppContext& app, const juce::Uuid& eid, juce::Component* pa
         auto* e2 = app.project.findEdit (eid); if (e2 == nullptr || jobs->empty()) return;
         const auto old = layer.pieces (*e2);
         const bool allOk = ! old.empty() && layer.applyJobs (*e2, old, *jobs, spec->shortName());
-        if (! allOk) { if (! old.empty()) layer.put (*e2, old); say ("Pitch correction", "The edit changed while the audio was being processed, so nothing was changed. Please try again."); return; }
+        if (! allOk) { if (! old.empty()) layer.put (*e2, old); say ("Pitch correction", "The corrected audio could not be put into the edit, so nothing was changed: "
+                                                                     + (old.empty() ? juce::String ("the overdub is no longer in the edit") : gApplyWhy) + ". Please try again."); return; }
         layer.setUndo (app, eid, old, "pitch correction");
         app.project.changed();
     };
@@ -588,9 +601,12 @@ static void openRepair (AppContext& app, const juce::Uuid& eid, juce::Component*
         // (4.2.26: through the layer - the main line's pieces as ever, or the one overdub: PieceLayer)
         c.apply = [&app, eid, st, deleteFiles, layer]
         {
-            auto* e2 = app.project.findEdit (eid); if (e2 == nullptr || st->jobs.empty()) return false;
+            gApplyWhy = {};
+            auto* e2 = app.project.findEdit (eid);
+            if (e2 == nullptr) { gApplyWhy = "the edit is no longer in the project"; return false; }
+            if (st->jobs.empty()) { gApplyWhy = "no repaired audio was made for any piece"; return false; }
             st->old = layer.pieces (*e2);
-            if (st->old.empty()) { deleteFiles(); return false; }               // (the overdub was taken out of the edit meanwhile)
+            if (st->old.empty()) { gApplyWhy = "the overdub is no longer in the edit"; deleteFiles(); return false; }               // (the overdub was taken out of the edit meanwhile)
             const bool ok = layer.applyJobs (*e2, st->old, st->jobs, st->suffix);
             if (! ok) { layer.put (*e2, st->old); deleteFiles(); return false; }
             st->applied = true; app.project.changed();
@@ -603,6 +619,7 @@ static void openRepair (AppContext& app, const juce::Uuid& eid, juce::Component*
             st->applied = false;
         };
         c.accept = [&app, eid, st, layer] { for (auto& rj : st->jobs) rj.results.clear(); st->applied = false; layer.setUndo (app, eid, st->old, "spectral repair"); app.project.changed(); };
+        c.whyNotApplied = [] { return gApplyWhy; };            // (4.2.27: the window says why, where it used to say only "the audio changed")
     }
     c.discard = deleteFiles;
     const double areaStart = (double) from / rate;
@@ -2411,9 +2428,11 @@ static void openPitchCurve (AppContext& app, const juce::Uuid& eid, juce::Compon
         // (4.2.26: through the layer - the main line's pieces as ever, or the one overdub: PieceLayer)
         c.apply = [&app, eid, st, deleteFiles, layer]
         {
-            auto* e2 = app.project.findEdit (eid); if (e2 == nullptr || st->jobs.empty()) { deleteFiles(); return false; }
+            gApplyWhy = {};
+            auto* e2 = app.project.findEdit (eid);
+            if (e2 == nullptr || st->jobs.empty()) { gApplyWhy = e2 == nullptr ? "the edit is no longer in the project" : "no corrected audio was made for any piece"; deleteFiles(); return false; }
             st->old = layer.pieces (*e2);
-            if (st->old.empty()) { deleteFiles(); return false; }               // (the overdub was taken out of the edit meanwhile)
+            if (st->old.empty()) { gApplyWhy = "the overdub is no longer in the edit"; deleteFiles(); return false; }               // (the overdub was taken out of the edit meanwhile)
             const bool allOk = layer.applyJobs (*e2, st->old, st->jobs, "pitch curve");
             if (! allOk) { layer.put (*e2, st->old); deleteFiles(); return false; }
             st->applied = true; app.project.changed();
@@ -2431,6 +2450,7 @@ static void openPitchCurve (AppContext& app, const juce::Uuid& eid, juce::Compon
             st->applied = false;                                  // (the corrected files are kept, ready to be put back)
         };
         c.accept = [&app, eid, st, layer] { st->jobs.clear(); st->applied = false; layer.setUndo (app, eid, st->old, "pitch curve"); app.project.changed(); };
+        c.whyNotApplied = [] { return gApplyWhy; };            // (4.2.27)
     }
     c.play = [&app, eid, fixIn, fixOut] (double fromSec, double toSec, bool loop)
     {
