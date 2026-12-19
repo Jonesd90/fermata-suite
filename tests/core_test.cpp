@@ -1853,6 +1853,350 @@ int main()
         rig.inGain = 0.5f;
     }
 
+    SECTION ("4.2.25 Play band: the next play heard through a band only (an octave outside it 48 dB down), the play after it whole; changed while it plays; never while a take records");
+    {
+        // ---- the filter itself
+        {
+            PlayBand f; f.prepare (2);
+            auto through = [&] (double hz, double lo, double hi)                   // a tone through the band: its level after the first half second, in dB against what went in
+            {
+                std::vector<float> x (48000);
+                for (size_t n = 0; n < x.size(); ++n) x[n] = (float) (0.5 * std::sin (2.0 * 3.14159265358979 * hz * (double) n / 48000.0));
+                f.idle(); f.use (lo, hi, 48000.0);
+                for (size_t at = 0; at < x.size(); at += 480) f.process (x.data() + at, 480, 0);
+                double e = 0.0; for (size_t n = 24000; n < x.size(); ++n) e += (double) x[n] * x[n];
+                return 10.0 * std::log10 (juce::jmax (1.0e-30, e / 24000.0) / 0.125);
+            };
+            const double mid = through (750.0, 500.0, 1000.0), below = through (250.0, 500.0, 1000.0), above = through (2000.0, 500.0, 1000.0);
+            std::printf ("  play band 500 - 1000 Hz: 750 Hz %.2f dB, 250 Hz %.1f dB, 2 kHz %.1f dB, the edges %.2f and %.2f dB\n", mid, below, above, through (500.0, 500.0, 1000.0), through (1000.0, 500.0, 1000.0));
+            CHECK (std::abs (mid) < 0.5);                                           // the band itself: as it was
+            CHECK (below < -45.0 && above < -45.0);                                 // an octave below it and an octave above it: all but gone
+            CHECK (std::abs (through (500.0, 500.0, 1000.0) + 3.0) < 0.6 && std::abs (through (1000.0, 500.0, 1000.0) + 3.0) < 0.6);      // (3 dB down at each edge)
+            CHECK (through (100.0, 500.0, 1000.0) < -90.0 && through (8000.0, 500.0, 1000.0) < -90.0);
+            // a band that reaches the bottom has no high-pass; one that reaches the top no low-pass
+            CHECK (std::abs (through (30.0, 0.0, 1000.0)) < 0.1 && through (4000.0, 0.0, 1000.0) < -90.0);
+            CHECK (std::abs (through (15000.0, 2000.0, 24000.0)) < 0.1 && through (500.0, 2000.0, 24000.0) < -90.0);
+            CHECK (PlayBand::isBand (500.0, 1000.0, 48000.0) && ! PlayBand::isBand (0.0, 0.0, 48000.0) && ! PlayBand::isBand (1000.0, 500.0, 48000.0)
+                   && ! PlayBand::isBand (0.0, 24000.0, 48000.0) && ! PlayBand::isBand (500.0, 1000.0, 0.0));      // (the whole range is no band: nothing to filter)
+            // each channel has its own memory; one there is no room for is left alone; after idle() the next band starts from silence
+            std::vector<float> loud (480, 0.5f), quiet (480, 0.0f), other (480, 0.25f);
+            f.idle(); f.use (500.0, 1000.0, 48000.0);
+            f.process (loud.data(), 480, 0); f.process (quiet.data(), 480, 1); f.process (other.data(), 480, 2);
+            bool silent = true; for (auto v : quiet) silent = silent && v == 0.0f;
+            bool same = true; for (auto v : other) same = same && v == 0.25f;
+            CHECK (silent && same);
+            f.idle(); f.use (500.0, 1000.0, 48000.0);
+            std::vector<float> after (480, 0.0f); f.process (after.data(), 480, 0);
+            silent = true; for (auto v : after) silent = silent && v == 0.0f;
+            CHECK (silent);                                                         // (nothing left ringing from the play before)
+        }
+        // ---- through the engine: take 1 holds tones of 200 - 900 Hz
+        rig.inGain = 0.0f;                                                          // silent inputs: any output now comes from the disk
+        auto* gg = tw.findGroup (gid1);
+        std::vector<int> counts; for (auto& t : p.tracks) counts.push_back (t.channelCount());
+        auto play = [&] { return eng.startPlayback (std::make_unique<PlaybackSession> (counts, segmentsForTake (p, *gg), 0, gg->lengthSamples, 48000.0, eng.getMaxBlock())).isEmpty(); };
+        auto heard = [&] { std::vector<double> lv; rig.run (eng, 20, &lv); return lv[0] + lv[2]; };
+        CHECK (play() && ! eng.playBandOn()); rig.run (eng, 8);
+        const double whole = heard();
+        eng.stopPlayback();
+        CHECK (whole > 1e-3);
+        // a band far above the tones: the next play is all but silent ...
+        eng.setNextPlayBand (4000.0, 8000.0);
+        CHECK (! eng.playBandOn());                                                 // (asked for; nothing plays yet)
+        CHECK (play() && eng.playBandOn()); rig.run (eng, 8);
+        const double above = heard();
+        std::printf ("  play band through the engine: %.5f whole, %.7f through 4 - 8 kHz\n", whole, above);
+        CHECK (above < whole * 0.003);
+        // ... the band changed while it plays (the box dragged) to one that holds them: heard again
+        eng.changePlayBand (100.0, 3000.0); rig.run (eng, 8);
+        CHECK (heard() > whole * 0.8 && eng.playBandOn());
+        eng.stopPlayback();
+        CHECK (! eng.playBandOn());
+        // the play after it is whole again: the band was that one play's
+        CHECK (play() && ! eng.playBandOn()); rig.run (eng, 8);
+        CHECK (std::abs (heard() - whole) < whole * 0.05);
+        // (no band play is running: there is nothing to change)
+        eng.changePlayBand (4000.0, 8000.0); CHECK (! eng.playBandOn());
+        eng.stopPlayback();
+        // asked for and taken back before any play used it
+        eng.setNextPlayBand (4000.0, 8000.0); eng.setNextPlayBand (0.0, 0.0);
+        CHECK (play() && ! eng.playBandOn()); rig.run (eng, 8); CHECK (heard() > whole * 0.8);
+        eng.stopPlayback();
+        // what is not a band is not taken: the whole range, or the wrong way round
+        eng.setNextPlayBand (0.0, 24000.0); CHECK (play() && ! eng.playBandOn()); eng.stopPlayback();
+        eng.setNextPlayBand (8000.0, 4000.0); CHECK (play() && ! eng.playBandOn()); eng.stopPlayback();
+        // ---- never while a take records: what plays beside the recording is heard whole, and through the band again when the recording is over
+        eng.setNextPlayBand (4000.0, 8000.0);
+        CHECK (play() && eng.playBandOn()); rig.run (eng, 8);
+        CHECK (heard() < whole * 0.003);
+        p.findTrack (violinId)->setArmed (true);
+        CHECK (eng.startRecording (tw).isEmpty() && eng.isRecording() && eng.isPlaying());
+        rig.run (eng, 4);
+        CHECK (heard() > whole * 0.8);
+        { const auto gidB = eng.stopRecording(); juce::ignoreUnused (gidB); CHECK (eng.waitForFinishedTakes (10000)); eng.reapFinishedTakes(); }
+        p.findTrack (violinId)->setArmed (false);
+        rig.run (eng, 4);
+        CHECK (heard() < whole * 0.01);
+        eng.stopPlayback();
+        rig.inGain = 0.5f;
+    }
+
+    SECTION ("4.2.25 a volume change drawn by hand: its corners as points, one track's own shape, no sound changed until a point moves; saved, undone, with the music");
+    {
+        const juce::int64 S = 48000;
+        Project q; q.setInputCount (2); q.setOutputCount (2); q.tracks.clear(); q.buses.clear();
+        const juce::Uuid tA = q.addTrack ("A", TrackFormat::Mono, 0).id, tB = q.addTrack ("B", TrackFormat::Mono, 1).id;
+        auto piece = [&] (juce::int64 len)
+        {
+            EditRegion r; r.id = juce::Uuid(); r.takeId = juce::Uuid(); r.takeName = "t"; r.sampleRate = 48000.0; r.srcIn = S * 30; r.srcOut = S * 30 + len; r.sourceLength = S * 600;
+            for (auto* t : { &tA, &tB }) { RegionFile f; f.trackId = *t; f.file = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("t.wav"); r.files.push_back (f); }
+            return r;
+        };
+        auto dbNear = [] (float lin, float db) { return std::abs (juce::Decibels::gainToDecibels (lin, -100.0f) - db) < 0.02f; };
+        auto& tw = q.addTakeWindow ("W");
+        const auto eid = q.addEdit ("E", tw.id).id;
+        auto E = [&] () -> EditDef& { return *q.findEdit (eid); };
+        auto A = [&] () -> VolumeArea& { return E().areas[0]; };
+        E().insertRegion (piece (S * 10)); E().insertRegion (piece (S * 10));           // 0 - 10 s, 10 - 20 s
+        {
+            VolumeArea a; a.id = juce::Uuid(); a.from = S * 4; a.to = S * 14; a.fadeIn = 1.0; a.fadeOut = 2.0; a.setDb (tA, -12.0f); a.setDb (tB, -12.0f);      // the picture: -12 dB on two tracks
+            E().areas.push_back (a);
+        }
+        const auto areaId = A().id;
+        // ---- a plain change shows four corners on each of its tracks; nothing is kept for them
+        {
+            const auto pl = A().pointsOf (tA, 48000.0);
+            CHECK (pl.size() == 4 && pl[0].at == S * 4 && pl[0].db == 0.0f && pl[1].at == S * 5 && pl[1].db == -12.0f && pl[2].at == S * 12 && pl[2].db == -12.0f && pl[3].at == S * 14 && pl[3].db == 0.0f);
+            CHECK (! A().drawn() && A().shapes.empty() && A().pointsOf (juce::Uuid(), 48000.0).empty() && A().pointNear (tA, S * 5, 100) == -1);
+        }
+        // ---- made drawn: every track gets them, and not one sample plays differently
+        std::vector<float> plainA; for (juce::int64 t = S * 3; t < S * 15; t += 997) plainA.push_back (E().areaGainAt (tA, t));
+        AreaGain g0; CHECK (A().gainFor (tA, 48000.0, g0) && g0.pts.empty());
+        const auto hPlain = Project::undoHash (E());
+        A().makeDrawn (48000.0);
+        CHECK (A().drawn() && A().shapes.size() == 2 && A().from == S * 4 && A().to == S * 14 && A().dbOf (tA) == -12.0f && A().dbOf (tB) == -12.0f && A().touches (tA) && A().touches (tB) && ! A().isEmpty());
+        CHECK (Project::undoHash (E()) != hPlain);                                        // (drawn is another state: one undo step back to plain)
+        {   // each corner has the same number on every track: what Alt + drag moves on all of them together
+            bool keys = true;
+            for (auto* t : { &tA, &tB }) for (int i = 0; i < 4; ++i) keys = keys && (*A().shapeOf (*t))[(size_t) i].key == i + 1 && A().indexOfKey (*t, i + 1) == i;
+            CHECK (keys && A().newKey() == 5 && A().indexOfKey (tA, 9) == -1 && A().indexOfKey (juce::Uuid(), 1) == -1);
+        }
+        {
+            AreaGain g1; CHECK (A().gainFor (tA, 48000.0, g1) && g1.pts.size() == 4 && g1.from == S * 4 && g1.to == S * 14);
+            bool same = true; size_t k = 0;
+            for (juce::int64 t = S * 3; t < S * 15; t += 997, ++k) same = same && std::abs (E().areaGainAt (tA, t) - plainA[k]) < 2.0e-6f && std::abs (g1.at (t) - g0.at (t)) < 2.0e-6f;
+            CHECK (same);
+            auto moved = g1; moved.shift (-S * 4);                                        // (a stretch that counts from its own start: the offline mixes)
+            CHECK (moved.from == 0 && moved.to == S * 10 && std::abs (moved.at (S * 3) - g1.at (S * 7)) < 1.0e-7f && moved.at (-1) == 1.0f && moved.at (S * 10) == 1.0f);
+            A().makeDrawn (48000.0); CHECK (A().shapeOf (tA)->size() == 4);               // (again: nothing)
+        }
+        // ---- a point of ONE track moved: that track only ("normal click and drag to move one track's volume around")
+        A().movePoint (tA, 1, S * 6, -6.0f);
+        CHECK ((*A().shapeOf (tA))[1].at == S * 6 && (*A().shapeOf (tA))[1].db == -6.0f && (*A().shapeOf (tB))[1].at == S * 5 && (*A().shapeOf (tB))[1].db == -12.0f);
+        CHECK (dbNear (E().areaGainAt (tA, S * 6), -6.0f) && dbNear (E().areaGainAt (tB, S * 6), -12.0f) && A().dbOf (tA) == -12.0f);      // (its level is still what it reaches: the third corner)
+        // a point never passes its neighbours; the first and the last move in time only and stay at 0 dB
+        A().movePoint (tA, 1, S * 13, -3.0f); CHECK ((*A().shapeOf (tA))[1].at == S * 12);
+        A().movePoint (tA, 1, S * 1, -3.0f);  CHECK ((*A().shapeOf (tA))[1].at == S * 4);
+        A().movePoint (tA, 1, S * 6, -6.0f);
+        A().movePoint (tA, 0, S * 3, -5.0f);
+        CHECK (A().shapeOf (tA)->front().at == S * 3 && A().shapeOf (tA)->front().db == 0.0f && A().from == S * 3 && A().shapeOf (tB)->front().at == S * 4);     // (the change now begins where A's does)
+        A().movePoint (tA, 0, S * 4, 0.0f); CHECK (A().from == S * 4);
+        A().movePoint (tA, 2, S * 12, 50.0f); CHECK ((*A().shapeOf (tA))[2].db == kVolumeChangeMaxDb);         // (no louder than a change may be)
+        A().movePoint (tA, 2, S * 12, -300.0f); CHECK ((*A().shapeOf (tA))[2].db == VolumeArea::kOff && E().areaGainAt (tA, S * 12) == 0.0f);     // (and down to silence)
+        A().movePoint (tA, 2, S * 12, -12.0f);
+        // ---- a point added on the line: at the level the line has there - nothing is heard of it until it is moved
+        {
+            std::vector<float> was; for (juce::int64 t = S * 3; t < S * 15; t += 997) was.push_back (E().areaGainAt (tA, t));
+            const int ni = A().addPoint (tA, S * 9, 48000.0);
+            CHECK (ni == 2 && A().shapeOf (tA)->size() == 5 && A().shapeOf (tB)->size() == 4 && (*A().shapeOf (tA))[2].key == 5 && A().indexOfKey (tB, 5) == -1);      // (a point of A's alone)
+            bool same = true; size_t k = 0;
+            for (juce::int64 t = S * 3; t < S * 15; t += 997, ++k) same = same && std::abs (E().areaGainAt (tA, t) - was[k]) < 2.0e-5f;
+            CHECK (same);
+            CHECK (A().addPoint (tA, S * 2, 48000.0) == -1 && A().addPoint (tA, S * 14, 48000.0) == -1 && A().addPoint (juce::Uuid(), S * 9, 48000.0) == -1 && A().shapeOf (tA)->size() == 5);
+            A().movePoint (tA, ni, S * 9, 3.0f);                                          // a bump up in the middle of the dip
+            CHECK (dbNear (E().areaGainAt (tA, S * 9), 3.0f) && dbNear (E().areaGainAt (tB, S * 9), -12.0f) && A().dbOf (tA) == -12.0f);
+            CHECK (A().pointNear (tA, S * 9 + 100, 200) == ni && A().pointNear (tA, S * 9 + 300, 200) == -1 && A().pointNear (tB, S * 9, 200) == -1);
+            // it plays: through the pieces, across the join at 10 s, each track its own
+            const auto segs = segmentsForEdit (q, E());
+            auto heard = [&] (const juce::Uuid& track, juce::int64 t)
+            {
+                for (auto& sg : segs) if (q.tracks[(size_t) sg.trackIndex].id == track && t >= sg.begin + S / 4 && t < sg.end - S / 4) return sg.gainAt (t);
+                return -1.0f;
+            };
+            CHECK (dbNear (heard (tA, S * 2), 0.0f) && dbNear (heard (tA, S * 6), -6.0f) && dbNear (heard (tA, S * 9), 3.0f) && dbNear (heard (tB, S * 9), -12.0f));
+            CHECK (dbNear (heard (tA, S * 12), -12.0f) && dbNear (heard (tB, S * 11), -12.0f) && dbNear (heard (tA, S * 16), 0.0f));
+            CHECK (std::abs (heard (tA, S * 13) - (dbToLinear (-12.0f) + (1.0f - dbToLinear (-12.0f)) * 0.5f)) < 1.0e-4f);     // (half way back up: a straight line in gain, as a plain change's glide)
+            // saved and read back, point for point; an older fermata still finds the plain shape's keys beside them
+            Project back; CHECK (back.fromVar (q.toVar()));
+            auto* be = back.findEdit (eid);
+            CHECK (be != nullptr && be->areas.size() == 1 && be->areas[0].id == areaId && be->areas[0].drawn() && be->areas[0].shapes.size() == 2);
+            if (be != nullptr && be->areas.size() == 1 && be->areas[0].shapes.size() == 2)
+            {
+                bool eq = true;
+                for (auto& sh : A().shapes)
+                {
+                    const auto* o = be->areas[0].shapeOf (sh.first);
+                    eq = eq && o != nullptr && o->size() == sh.second.size();
+                    if (eq) for (size_t i = 0; i < o->size(); ++i) eq = eq && (*o)[i].at == sh.second[i].at && (*o)[i].db == sh.second[i].db;
+                }
+                for (size_t i = 0; eq && i < A().shapeOf (tA)->size(); ++i) eq = (*be->areas[0].shapeOf (tA))[i].key == (*A().shapeOf (tA))[i].key;
+                CHECK (eq && be->areas[0].from == S * 4 && be->areas[0].to == S * 14 && be->areas[0].fadeIn == 1.0 && be->areas[0].fadeOut == 2.0 && be->areas[0].dbOf (tB) == -12.0f);
+            }
+            // part of undo: a point moved is another state; a point taken away too
+            const auto h0 = Project::undoHash (E());
+            A().movePoint (tA, ni, S * 9 + 1, 3.0f); const auto h1 = Project::undoHash (E());
+            A().movePoint (tA, ni, S * 9, 3.5f);     const auto h2 = Project::undoHash (E());
+            CHECK (h0 != h1 && h1 != h2 && h0 != h2);
+            A().movePoint (tA, ni, S * 9, 3.0f); CHECK (Project::undoHash (E()) == h0);
+            // ---- it stays with the music, point by point
+            E().insertIndex = 0; E().insertRegion (piece (S * 3));                       // 3 s of music put in at the front: every point is 3 s later
+            CHECK (E().areas.size() == 1 && A().from == S * 7 && A().to == S * 17 && (*A().shapeOf (tA))[1].at == S * 9 && (*A().shapeOf (tA))[2].at == S * 12 && (*A().shapeOf (tB))[2].at == S * 15);
+            E().removeRegion (0, true);
+            CHECK (A().from == S * 4 && A().to == S * 14 && (*A().shapeOf (tA))[1].at == S * 6 && (*A().shapeOf (tA))[2].at == S * 9 && (*A().shapeOf (tB))[2].at == S * 12);
+            {
+                const editversions::Riders riders (E());
+                const auto moved = E().slideRegion (1, S * 2, false, false);             // the second piece slid later: the points over it go with it, the ones over the first stay
+                riders.carry (E());
+                CHECK (moved > 0 && (*A().shapeOf (tA))[1].at == S * 6 && (*A().shapeOf (tA))[2].at == S * 9 && (*A().shapeOf (tA))[3].at == S * 12 + moved && A().to == S * 14 + moved && (*A().shapeOf (tB))[2].at == S * 12 + moved);
+                E().slideRegion (1, -moved, false, false); riders.carry (E());
+                CHECK (A().to == S * 14 && (*A().shapeOf (tA))[3].at == S * 12 && (*A().shapeOf (tA))[2].at == S * 9 && (*A().shapeOf (tB))[2].at == S * 12);
+            }
+            // a point taken away: not the first or the last
+            CHECK (! A().removePoint (tA, 0) && ! A().removePoint (tA, 4) && A().removePoint (tA, ni) && A().shapeOf (tA)->size() == 4 && dbNear (E().areaGainAt (tA, S * 9), -8.49f));
+        }
+        // ---- a point added on every track at once: one each, with one number; a track whose line is not there gets none
+        {
+            auto all = A();
+            const int key = all.addPointAll (S * 8, 48000.0);
+            CHECK (key > 0 && all.shapeOf (tA)->size() == 5 && all.shapeOf (tB)->size() == 5 && all.indexOfKey (tA, key) == 2 && all.indexOfKey (tB, key) == 2
+                   && (*all.shapeOf (tA))[2].at == S * 8 && (*all.shapeOf (tB))[2].at == S * 8 && (*all.shapeOf (tB))[2].db == -12.0f);
+            bool same = true;
+            for (juce::int64 t = S * 3; t < S * 15; t += 997) same = same && std::abs (VolumeArea::gainOf (*all.shapeOf (tA), t) - VolumeArea::gainOf (*A().shapeOf (tA), t)) < 2.0e-5f;
+            CHECK (same && all.addPointAll (S * 30, 48000.0) == 0 && all.shapeOf (tA)->size() == 5);
+            all.movePoint (tA, 0, S * 9, 0.0f);                                           // (the first point never passes the next: A.s corner at 6 s stops it)
+            CHECK (all.shapeOf (tA)->front().at == S * 6);
+            VolumeArea plain; plain.id = juce::Uuid(); plain.from = S * 2; plain.to = S * 6; plain.fadeIn = 0.5; plain.fadeOut = 0.5; plain.setDb (tA, 3.0f); plain.setDb (tB, -3.0f);
+            const int k2 = plain.addPointAll (S * 4, 48000.0);                            // (on a plain change: it is made drawn first)
+            CHECK (k2 == 5 && plain.drawn() && plain.shapeOf (tA)->size() == 5 && plain.shapeOf (tB)->size() == 5 && (*plain.shapeOf (tA))[2].db == 3.0f && (*plain.shapeOf (tB))[2].db == -3.0f);
+        }
+        // ---- the Volume adjustment box on a drawn change: a track's fader moves its whole shape; 0 takes the track off; a new track gets the first one's corners
+        A().setDb (tA, -9.0f);
+        CHECK (A().dbOf (tA) == -9.0f && (*A().shapeOf (tA))[1].db == -3.0f && (*A().shapeOf (tA))[2].db == -9.0f && (*A().shapeOf (tA))[0].db == 0.0f && (*A().shapeOf (tA))[3].db == 0.0f && A().dbOf (tB) == -12.0f);
+        {
+            const juce::Uuid tC;
+            A().setDb (tC, 4.0f);
+            CHECK (A().shapes.size() == 3 && A().touches (tC) && A().shapeOf (tC)->size() == 4 && (*A().shapeOf (tC))[1].at == S * 6 && (*A().shapeOf (tC))[1].db == 4.0f && (*A().shapeOf (tC))[2].at == S * 12
+                   && (*A().shapeOf (tC))[1].key == (*A().shapeOf (tA))[1].key && (*A().shapeOf (tC))[0].db == 0.0f && (*A().shapeOf (tC))[3].db == 0.0f);
+            A().setDb (tC, 0.0f); CHECK (A().shapes.size() == 2 && ! A().touches (tC));
+        }
+        // ---- a track left with nothing but 0 dB is no longer part of it; the last one gone, the change is empty
+        A().movePoint (tB, 1, S * 5, 0.0f); A().movePoint (tB, 2, S * 12, 0.0f);
+        CHECK (A().shapes.size() == 2);                                                  // (while it is dragged it stays: tidy is for when the mouse lets go)
+        A().tidy(); CHECK (A().shapes.size() == 1 && ! A().touches (tB) && A().touches (tA) && ! A().isEmpty());
+        // back to the plain shape: where its points began and ended, at the level they reached
+        {
+            auto pl = A(); pl.makePlain();
+            CHECK (! pl.drawn() && pl.from == S * 4 && pl.to == S * 14 && pl.db.size() == 1 && pl.dbOf (tA) == -9.0f && pl.fadeIn == 1.0 && pl.fadeOut == 2.0 && pl.pointsOf (tA, 48000.0).size() == 4);
+        }
+        A().setDb (tA, 0.0f); CHECK (A().isEmpty());
+        // music taken out from under every point: the change goes with it
+        {
+            E().areas.clear();
+            VolumeArea a; a.id = juce::Uuid(); a.from = S * 12; a.to = S * 16; a.fadeIn = 0.5; a.fadeOut = 0.5; a.setDb (tA, 5.0f); a.makeDrawn (48000.0);
+            E().areas.push_back (a);
+            E().removeRegion (1, true);                                                  // the second piece (10 - 20 s) deleted
+            CHECK (E().areas.empty());
+        }
+    }
+
+    SECTION ("4.2.25 the consonant in the box quieter or louder: the consonant only, by the amount asked, on every track and channel; nothing else of the box");
+    {
+        const double rate = 48000.0;
+        const long N = (long) (1.2 * rate);
+        std::mt19937 rng (5); std::normal_distribution<float> gauss (0.0f, 1.0f);
+        // a sung vowel (200 Hz and its harmonics up to 5 kHz) and, at 0.50 s, an 's'-like burst: 40 ms of noise above about 3 kHz (the 3.6.0 section's sound)
+        std::vector<float> vowel ((size_t) N), burst ((size_t) N, 0.0f);
+        for (long n = 0; n < N; ++n) { double v = 0.0; for (int h = 1; h <= 25; ++h) v += std::sin (2.0 * juce::MathConstants<double>::pi * 200.0 * h * n / rate + h) * 0.3 / h; vowel[(size_t) n] = (float) v; }
+        {
+            float y1 = 0.0f, x1 = 0.0f;
+            const float a = (float) std::exp (-2.0 * juce::MathConstants<double>::pi * 3000.0 / rate);
+            const long t0 = (long) (0.50 * rate), len = (long) (0.04 * rate);
+            for (long n = 0; n < len; ++n)
+            {
+                const float x = gauss (rng); const float y = a * (y1 + x - x1); x1 = x; y1 = y;
+                burst[(size_t) (t0 + n)] = 0.35f * y * (float) std::exp (-3.0 * n / (double) len);
+            }
+        }
+        auto withBurst = [&] (float level) { std::vector<float> v (vowel); for (long n = 0; n < N; ++n) v[(size_t) n] += level * burst[(size_t) n]; return v; };
+        // track A stereo (louder on the left), track B mono (a distant microphone)
+        const std::vector<std::vector<std::vector<float>>> tracks { { withBurst (1.0f), withBurst (0.6f) }, { withBurst (0.3f) } };
+        const std::vector<float> levels { 1.0f, 0.6f, 0.3f };
+        FixSpec ws; ws.kind = FixSpec::Kind::Patch; ws.f0 = 2000.0; ws.f1 = 24000.0; ws.repair.mode = RepairMode::Replace; ws.repair.strength = 0.5;     // (whatever the window's method box says)
+        ws.repair.bands = 1024; ws.repair.multiRes = true; ws.repair.linkChannels = true; ws.repair.weighting = 0.5;
+        const long s0 = (long) (0.49 * rate), s1 = (long) (0.56 * rate);
+        const auto xf = (long) (0.02 * rate);
+        CHECK (consonants::levelSpec (ws, -6.0).repair.consonant && consonants::levelSpec (ws, -6.0).repair.mode == RepairMode::Attenuate && consonants::levelSpec (ws, -6.0).lostKnown);
+        CHECK (std::abs (consonants::levelSpec (ws, -6.0).repair.consonantKeep - 0.5012) < 1.0e-3 && std::abs (consonants::levelSpec (ws, 0.0).repair.consonantKeep - 1.0) < 1.0e-12
+               && consonants::copySpec (ws).repair.consonantKeep == 0.0 && consonants::levelSpec (ws, -90.0).repair.consonantKeep == consonants::levelGain (consonants::kLevelMinDb));
+        CHECK (consonants::levelText (-6.0) == "-6 dB" && consonants::levelText (3.5) == "+3.5 dB" && consonants::levelText (0.0) == "0 dB");
+        auto with = [&] (double db) { auto t = tracks; for (auto& tr : t) audioops::applyFix (tr, rate, s0, s1, consonants::levelSpec (ws, db), xf); return t; };
+        auto removed = tracks; for (auto& tr : removed) audioops::applyFix (tr, rate, s0, s1, consonants::copySpec (ws), xf);          // (what Copy and remove leaves)
+        // how much of the burst a channel has: its part along the burst itself (the vowel taken off first)
+        auto burstIn = [&] (const std::vector<float>& x) { double ab = 0.0, bb = 0.0; for (long n = 0; n < N; ++n) { ab += (double) (x[(size_t) n] - vowel[(size_t) n]) * burst[(size_t) n]; bb += (double) burst[(size_t) n] * burst[(size_t) n]; } return ab / bb; };
+        const auto down = with (-6.0), up = with (6.0), same = with (0.0), gone = with (-90.0);
+        std::vector<std::pair<size_t, size_t>> chans { { 0, 0 }, { 0, 1 }, { 1, 0 } };
+        for (size_t k = 0; k < chans.size(); ++k)
+        {
+            const auto [ti, ci] = chans[k];
+            const auto& o = tracks[ti][ci]; const auto& r = removed[ti][ci];
+            const double was = burstIn (o), left = burstIn (r), dn = burstIn (down[ti][ci]), u = burstIn (up[ti][ci]);
+            std::printf ("  consonant level: the burst %.2f as recorded, %.2f left by the ReTouch, %.2f at -6 dB, %.2f at +6 dB\n", was, left, dn, u);
+            CHECK (std::abs (was - levels[k]) < 0.02 && left < 0.45 * was);                  // (the ReTouch takes most of it out)
+            CHECK (dn / was > 0.45 && dn / was < 0.75 && u / was > 1.5 && u / was < 2.1);    // quieter, louder: by about what was asked (all of it would be 0.50 and 2.00)
+            // exactly: what was taken out, put back so many times - on every sample, and nothing else
+            const double gDn = consonants::levelGain (-6.0), gUp = consonants::levelGain (6.0), gMin = consonants::levelGain (-90.0);
+            double eDn = 0.0, eUp = 0.0, eSame = 0.0, eGone = 0.0, outside = 0.0;
+            for (long n = 0; n < N; ++n)
+            {
+                const double d = (double) o[(size_t) n] - (double) r[(size_t) n];
+                eDn = juce::jmax (eDn, std::abs ((double) down[ti][ci][(size_t) n] - ((double) r[(size_t) n] + gDn * d)));
+                eUp = juce::jmax (eUp, std::abs ((double) up[ti][ci][(size_t) n] - ((double) r[(size_t) n] + gUp * d)));
+                eGone = juce::jmax (eGone, std::abs ((double) gone[ti][ci][(size_t) n] - ((double) r[(size_t) n] + gMin * d)));
+                eSame = juce::jmax (eSame, std::abs ((double) same[ti][ci][(size_t) n] - (double) o[(size_t) n]));
+                if (n < s0 - (long) (0.2 * rate) || n >= s1 + (long) (0.2 * rate)) outside = juce::jmax (outside, std::abs ((double) down[ti][ci][(size_t) n] - (double) o[(size_t) n]));
+            }
+            CHECK (eDn < 1.0e-6 && eUp < 1.0e-6 && eGone < 1.0e-6);
+            CHECK (eSame < 1.0e-6);                                                          // 0 dB: nothing changes
+            CHECK (outside == 0.0);                                                          // away from the box: not a sample touched
+        }
+        // the vowel under it is not turned down with it: its harmonics INSIDE the box's pitch range (2 kHz up) stay about as they were - a Gain box of -6 dB
+        // over the same square would have halved them with the consonant
+        {
+            std::vector<float> vowelHi ((size_t) N);
+            for (long n = 0; n < N; ++n) { double v = 0.0; for (int h = 10; h <= 25; ++h) v += std::sin (2.0 * juce::MathConstants<double>::pi * 200.0 * h * n / rate + h) * 0.3 / h; vowelHi[(size_t) n] = (float) v; }
+            auto along = [&] (const std::vector<float>& x, const std::vector<float>& y)       // how much of the vowel's upper harmonics the change x - y took (-0.5: halved)
+            {
+                double ab = 0.0, bb = 0.0;
+                for (long n = s0; n < s1; ++n) { ab += ((double) x[(size_t) n] - (double) y[(size_t) n]) * vowelHi[(size_t) n]; bb += (double) vowelHi[(size_t) n] * vowelHi[(size_t) n]; }
+                return ab / bb;
+            };
+            auto boxed = std::vector<std::vector<float>> { tracks[0][0] };
+            FixSpec gs = ws; gs.repair.mode = RepairMode::Gain; gs.repair.gainDb = -6.0; gs.repair.strength = 1.0; gs.repair.consonant = false;
+            audioops::applyFix (boxed, rate, s0, s1, gs, xf);
+            const double byLevel = along (down[0][0], tracks[0][0]), byGain = along (boxed[0], tracks[0][0]);
+            std::printf ("  consonant level: the vowel inside the box's range changed by %+.3f (a -6 dB Gain box: %+.3f)\n", byLevel, byGain);
+            CHECK (std::abs (byLevel) < 0.2 && byGain < -0.35);
+        }
+        // a soft selection (a mask) or one channel alone: the same rule
+        {
+            auto one = std::vector<std::vector<float>> { tracks[1][0] };
+            auto sp = consonants::levelSpec (ws, -6.0); sp.repair.linkChannels = false;
+            audioops::applyFix (one, rate, s0, s1, sp, xf);
+            const double dn = burstIn (one[0]);
+            CHECK (dn / 0.3 > 0.45 && dn / 0.3 < 0.75);
+        }
+    }
+
     SECTION ("4.2.24 the Trim window's copy: its own steps (Ctrl+Z / Ctrl+Y inside), nothing in the project until Write Back - then one undo step");
     {
         const juce::int64 S = 48000;

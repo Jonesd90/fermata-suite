@@ -317,8 +317,18 @@ struct AreaGain
     float gain = 1.0f;
     int fade = 0;                                       // 4.2.17: a LONG FADE of the edit (VolumeArea::fade) over a piece - kFadeOut: full level before 'from', down to
     FadeCurve curve = FadeCurve::EqualPower;            // silence at 'to' along 'curve', silent after; kFadeIn: silent before 'from', up to full level at 'to'
+    std::vector<std::pair<juce::int64, float>> pts;     // 4.2.25: a change DRAWN BY HAND on this track (VolumeArea::shapes) - its points, time and gain; then nothing above counts but from / to
+    /** 4.2.25: the same, 'by' samples later (a stretch that counts from its own start: FixToolsCommon). */
+    void shift (juce::int64 by) noexcept { from += by; to += by; for (auto& p : pts) p.first += by; }
     float at (juce::int64 t) const noexcept
     {
+        if (! pts.empty())                              // a straight line in gain from point to point (as a plain change's glides are), 1 outside them
+        {
+            if (t < pts.front().first || t >= pts.back().first) return 1.0f;
+            size_t lo = 0, hi = pts.size() - 1;         // pts[lo] is at or before t, pts[hi] after it (asked for every sample played: halving, not a walk along them)
+            while (hi - lo > 1) { const size_t mid = (lo + hi) / 2; if (pts[mid].first <= t) lo = mid; else hi = mid; }
+            return pts[lo].second + (pts[hi].second - pts[lo].second) * (float) ((double) (t - pts[lo].first) / (double) (pts[hi].first - pts[lo].first));
+        }
         if (fade == 1) return t < from ? 1.0f : t >= to ? 0.0f : EditRegion::fadeGainFor (curve, (float) (t - from) / (float) (to - from), false);
         if (fade == 2) return t < from ? 0.0f : t >= to ? 1.0f : EditRegion::fadeGainFor (curve, (float) (t - from) / (float) (to - from), true);
         if (t < from || t >= to) return 1.0f;
@@ -357,16 +367,222 @@ struct VolumeArea
     static constexpr int kFadeOut = 1, kFadeIn = 2;
 
     float dbOf (const juce::Uuid& track) const noexcept { for (auto& d : db) if (d.first == track) return d.second; return 0.0f; }
-    bool touches (const juce::Uuid& track) const noexcept { return std::abs (dbOf (track)) >= 0.005f; }
-    /** Sets a track's amount; 0 takes the track off the list. */
+    bool touches (const juce::Uuid& track) const noexcept { return drawn() ? shapeOf (track) != nullptr : std::abs (dbOf (track)) >= 0.005f; }
+
+    // ------------------------------------------------------------------------------------------------ 4.2.25: the change drawn by hand
+    /** Asked for on 18 December 2026, with a picture of a -12 dB change across two tracks: "the ability to draw automation onto areas where
+        I've changed the volume ... I want these to be automation points written in that I can change and add more points to" - and: "Normal
+        click and drag to move one track's volume around. Alt+drag to move all that are in that batch together and by the same amount."
+
+        A plain change is four corners on each of its tracks: 0 dB where it begins, its level when the glide in is over, the same level until
+        the glide back begins, 0 dB where it ends. The first time one of them is taken hold of in the edit window (or a point is added), EVERY
+        track of the change gets its corners as points of its own ('shapes'), and from then on each track is what its points say: 0 dB
+        outside them, a straight line in gain from one to the next - exactly what the plain shape played, so making it drawn changes no
+        sound. Each track's points are its own; the first and the last stay at 0 dB (the change begins and ends at the level round it), a
+        point never passes its neighbours.
+
+        A drawn change still has 'from' and 'to' - now the span of all its tracks' points, kept so by fit() - and a 'db' for each track: the
+        level of its points furthest from 0 (what the box in the edit window and the Volume adjustment box show). 'fadeIn' / 'fadeOut' stay
+        as they last were: nothing reads them while it is drawn, but an older fermata, which does not know 'shapes', plays the plain shape
+        they describe - and drops the points when it saves. Part of undo; rides with the music point by point (rippleAfter, Riders, Retime). */
+    struct Point
+    {
+        juce::int64 at = 0; float db = 0.0f;                                 // 'at': samples on the edit's timeline
+        int key = 0;                                                         // WHICH point it is: the same number on every track for a point the tracks got together (a
+    };                                                                       // corner; a point added on all of them) - what Alt + drag moves on all the tracks at once
+    std::vector<std::pair<juce::Uuid, std::vector<Point>>> shapes;           // track -> its points, in time order (empty: a plain change)
+    bool drawn() const noexcept { return fade == 0 && ! shapes.empty(); }
+    const std::vector<Point>* shapeOf (const juce::Uuid& track) const noexcept { for (auto& sh : shapes) if (sh.first == track) return &sh.second; return nullptr; }
+    std::vector<Point>* shapeOf (const juce::Uuid& track) noexcept { for (auto& sh : shapes) if (sh.first == track) return &sh.second; return nullptr; }
+    static float linOf (float d) noexcept { return d <= kOff ? 0.0f : dbToLinear (d); }
+    static float dbFromLin (float g) noexcept { return g <= 1.0e-5f ? kOff : juce::jmax (kOff, 20.0f * std::log10 (g)); }
+    /** The four corners of the plain shape on a track. */
+    std::vector<Point> plainPoints (const juce::Uuid& track, double rate) const
+    {
+        juce::int64 in = 0, out = 0; fades (rate, in, out);
+        const float d = dbOf (track);
+        return { { from, 0.0f, 1 }, { from + in, d, 2 }, { to - out, d, 3 }, { to, 0.0f, 4 } };
+    }
+    /** A track's points as they are now: its own when the change is drawn, else the plain shape's corners. Empty: the change is not on it. */
+    std::vector<Point> pointsOf (const juce::Uuid& track, double rate) const
+    {
+        if (fade != 0 || to <= from) return {};
+        if (const auto* sh = shapeOf (track)) return *sh;
+        if (drawn() || std::abs (dbOf (track)) < 0.005f) return {};
+        return plainPoints (track, rate);
+    }
+    /** The gain a list of points gives at t: 1 outside it, a straight line in gain between two of them. */
+    static float gainOf (const std::vector<Point>& p, juce::int64 t) noexcept
+    {
+        if (p.size() < 2 || t < p.front().at || t >= p.back().at) return 1.0f;
+        for (size_t i = 1; i < p.size(); ++i)
+            if (t < p[i].at)
+            {
+                const float a = linOf (p[i - 1].db), b = linOf (p[i].db);
+                return a + (b - a) * (float) ((double) (t - p[i - 1].at) / (double) (p[i].at - p[i - 1].at));
+            }
+        return 1.0f;
+    }
+    /** Every track of the change gets its corners as points of its own (nothing happens to one that is drawn already, or to a long fade). */
+    void makeDrawn (double rate)
+    {
+        if (fade != 0 || drawn() || to <= from) return;
+        for (auto& d : db) if (std::abs (d.second) >= 0.005f) shapes.push_back ({ d.first, plainPoints (d.first, rate) });
+        fit();
+    }
+    /** After the points were moved: each track's in time order with its ends at 0 dB and its levels within what a change may be; 'from' / 'to'
+        the span of them all; each track's 'db' the level of its points furthest from 0. Nothing is taken away (tidy does that). */
+    void fit()
+    {
+        if (! drawn()) return;
+        juce::int64 a = std::numeric_limits<juce::int64>::max(), b = std::numeric_limits<juce::int64>::min();
+        db.clear();
+        for (auto& sh : shapes)
+        {
+            auto& p = sh.second;
+            float most = 0.0f;                                                 // (not "far": a Windows macro)
+            for (size_t i = 0; i < p.size(); ++i)
+            {
+                if (i > 0) p[i].at = juce::jmax (p[i].at, p[i - 1].at);
+                p[i].at = juce::jmax ((juce::int64) 0, p[i].at);
+                p[i].db = (i == 0 || i + 1 == p.size()) ? 0.0f : (p[i].db <= kOff ? kOff : juce::jlimit (kOff, kVolumeChangeMaxDb, p[i].db));
+                if (std::abs (p[i].db) > std::abs (most)) most = p[i].db;
+            }
+            if (! p.empty()) { a = juce::jmin (a, p.front().at); b = juce::jmax (b, p.back().at); }
+            db.push_back ({ sh.first, most });
+            for (size_t i = 0; i < p.size(); ++i)                              // (every point of a track has a number of its own)
+            {
+                bool taken = p[i].key <= 0;
+                for (size_t j = 0; j < i && ! taken; ++j) taken = p[j].key == p[i].key;
+                if (taken) p[i].key = newKey();
+            }
+        }
+        if (b >= a) { from = a; to = b; }
+    }
+    /** A number no point of the change has yet. */
+    int newKey() const noexcept { int k = 0; for (auto& sh : shapes) for (auto& p : sh.second) k = juce::jmax (k, p.key); return k + 1; }
+    /** Where the point numbered 'key' is in a track's points (-1: that track has no such point). */
+    int indexOfKey (const juce::Uuid& track, int key) const noexcept
+    {
+        if (const auto* sh = shapeOf (track)) for (size_t i = 0; i < sh->size(); ++i) if ((*sh)[i].key == key) return (int) i;
+        return -1;
+    }
+    /** When a drag or a removal is over: a track left with nothing but 0 dB (or with fewer than three points, or no length) is no longer part
+        of the change. A change left with no track is empty (isEmpty: whoever holds it takes it out of the edit). */
+    void tidy()
+    {
+        if (! drawn()) return;
+        fit();
+        shapes.erase (std::remove_if (shapes.begin(), shapes.end(), [] (const std::pair<juce::Uuid, std::vector<Point>>& sh)
+        {
+            bool flat = true;
+            for (auto& p : sh.second) flat = flat && std::abs (p.db) < 0.005f;
+            return flat || sh.second.size() < 3 || sh.second.back().at <= sh.second.front().at;
+        }), shapes.end());
+        if (shapes.empty()) { db.clear(); return; }
+        fit();
+    }
+    /** The point of a track nearest 'at', no further from it than 'within' samples: its place in the track's points, or -1. */
+    int pointNear (const juce::Uuid& track, juce::int64 at, juce::int64 within) const noexcept
+    {
+        const auto* sh = shapeOf (track);
+        if (sh == nullptr) return -1;
+        int best = -1; juce::int64 bestD = within + 1;
+        for (size_t i = 0; i < sh->size(); ++i)
+            if (const auto d = std::abs ((*sh)[i].at - at); d < bestD) { bestD = d; best = (int) i; }
+        return best;
+    }
+    /** A new point on a track's line at 'at', at the level the line has there (so nothing is heard of it until it is moved). The change is
+        made drawn first. Its place in the track's points; -1: the change is not on that track, or 'at' is not inside its points. ('key': the
+        number it gets - 0: one no point has yet.) */
+    int addPoint (const juce::Uuid& track, juce::int64 at, double rate, int key = 0)
+    {
+        makeDrawn (rate);
+        auto* sh = shapeOf (track);
+        if (sh == nullptr || sh->size() < 2 || at <= sh->front().at || at >= sh->back().at) return -1;
+        size_t i = 1;
+        while (i + 1 < sh->size() && (*sh)[i].at <= at) ++i;
+        sh->insert (sh->begin() + (long) i, Point { at, dbFromLin (gainOf (*sh, at)), key > 0 && indexOfKey (track, key) < 0 ? key : newKey() });
+        fit();
+        return (int) i;
+    }
+    /** The same on EVERY track of the change whose line is there: one point each, all with the same number (so Alt + drag moves them
+        together). That number; 0 when no track's line is at 'at'. */
+    int addPointAll (juce::int64 at, double rate)
+    {
+        makeDrawn (rate);
+        const int key = newKey(); bool any = false;
+        std::vector<juce::Uuid> ids; for (auto& sh : shapes) ids.push_back (sh.first);
+        for (auto& id : ids) any = (addPoint (id, at, rate, key) >= 0) || any;
+        return any ? key : 0;
+    }
+    /** Point 'index' of a track moved to ('at', 'dbNew'): never past the point before or after it; the first and the last only in time. */
+    void movePoint (const juce::Uuid& track, int index, juce::int64 at, float dbNew)
+    {
+        auto* sh = shapeOf (track);
+        if (sh == nullptr || ! juce::isPositiveAndBelow (index, (int) sh->size())) return;
+        const auto i = (size_t) index;
+        const juce::int64 lo = i > 0 ? (*sh)[i - 1].at : 0, hi = i + 1 < sh->size() ? (*sh)[i + 1].at : std::numeric_limits<juce::int64>::max();
+        (*sh)[i].at = juce::jlimit (lo, juce::jmax (lo, hi), at);
+        (*sh)[i].db = dbNew;
+        fit();
+    }
+    /** A point taken away (not the first or the last: those are where the change begins and ends). */
+    bool removePoint (const juce::Uuid& track, int index)
+    {
+        auto* sh = shapeOf (track);
+        if (sh == nullptr || index <= 0 || index + 1 >= (int) sh->size()) return false;
+        sh->erase (sh->begin() + index);
+        fit();
+        return true;
+    }
+    /** Every point's place put through 'f' (the music moved: rippleAfter, Riders, the Retimer). Points that changed order are sorted; tracks
+        left with nothing are dropped (tidy). Nothing happens to a plain change - its two ends are moved by whoever calls. */
+    template <typename Fn> void mapPoints (Fn&& f)
+    {
+        if (! drawn()) return;
+        for (auto& sh : shapes)
+        {
+            for (auto& p : sh.second) p.at = f (p.at);
+            std::stable_sort (sh.second.begin(), sh.second.end(), [] (const Point& x, const Point& y) { return x.at < y.at; });
+        }
+        tidy();
+    }
+    /** Back to the plain shape: the points go; it begins and ends where they did, each track at the level its points reached, with the
+        glides it last had as a plain change (as long as there is room for). */
+    void makePlain() { if (drawn()) { fit(); shapes.clear(); db.erase (std::remove_if (db.begin(), db.end(), [] (const std::pair<juce::Uuid, float>& d) { return std::abs (d.second) < 0.005f; }), db.end()); } }
+
+    /** Sets a track's amount; 0 takes the track off the list. (4.2.25, a drawn change: the track's points between its ends all move by what
+        the amount changed - the whole shape up or down; 0 takes the track's points away with it; a track new to the change gets the first
+        track's points in time, at that level between its ends.) */
     void setDb (const juce::Uuid& track, float v)
     {
         v = v <= kOff ? kOff : juce::jlimit (kOff, kVolumeChangeMaxDb, v);
+        if (drawn())
+        {
+            if (std::abs (v) < 0.005f) { shapes.erase (std::remove_if (shapes.begin(), shapes.end(), [&] (const std::pair<juce::Uuid, std::vector<Point>>& sh) { return sh.first == track; }), shapes.end()); if (shapes.empty()) db.clear(); else fit(); return; }
+            if (auto* sh = shapeOf (track))
+            {
+                const float was = dbOf (track);
+                if (std::abs (v - was) < 0.005f) return;
+                for (size_t i = 1; i + 1 < sh->size(); ++i)
+                    (*sh)[i].db = v <= kOff ? kOff : ((*sh)[i].db <= kOff ? v : juce::jlimit (kOff + 1.0f, kVolumeChangeMaxDb, (*sh)[i].db + (v - was)));
+            }
+            else                                                             // (a track new to it: the first track's points in time, at this level between its ends)
+            {
+                auto f = shapes.front().second;
+                if (f.size() < 3) return;
+                for (size_t i = 0; i < f.size(); ++i) f[i].db = (i == 0 || i + 1 == f.size()) ? 0.0f : v;
+                shapes.push_back ({ track, std::move (f) });
+            }
+            fit();
+            return;
+        }
         for (size_t i = 0; i < db.size(); ++i)
             if (db[i].first == track) { if (std::abs (v) < 0.005f) db.erase (db.begin() + (long) i); else db[i].second = v; return; }
         if (std::abs (v) >= 0.005f) db.push_back ({ track, v });
     }
-    bool isEmpty() const noexcept { return to <= from || (fade == 0 && db.empty()); }
+    bool isEmpty() const noexcept { return to <= from || (fade == 0 && db.empty() && shapes.empty()); }
     /** The two fades in samples. When they are longer than the area between them they share it in proportion. */
     void fades (double rate, juce::int64& in, juce::int64& out) const noexcept
     {
@@ -407,6 +623,15 @@ struct VolumeArea
     bool gainFor (const juce::Uuid& track, double rate, AreaGain& g) const noexcept
     {
         if (fade != 0 || to <= from || ! touches (track)) return false;      // (a long fade is given to the pieces it lies over: EditDef::gainsOver)
+        if (drawn())                                                          // 4.2.25: this track's own points
+        {
+            const auto* sh = shapeOf (track);
+            if (sh == nullptr || sh->size() < 2 || sh->back().at <= sh->front().at) return false;
+            g.from = sh->front().at; g.to = sh->back().at; g.in = g.out = 0; g.gain = 1.0f;
+            g.pts.clear(); g.pts.reserve (sh->size());
+            for (auto& p : *sh) g.pts.push_back ({ p.at, linOf (p.db) });
+            return true;
+        }
         g.from = from; g.to = to; fades (rate, g.in, g.out); g.gain = dbToLinear (dbOf (track));
         return true;
     }
@@ -526,7 +751,11 @@ struct EditDef
     {
         float g = 1.0f;
         for (auto& a : areas)
-            if (t >= a.from && t < a.to) { AreaGain x; if (a.gainFor (track, sampleRate, x)) g *= x.at (t); }
+            if (t >= a.from && t < a.to)
+            {
+                if (a.drawn()) { if (const auto* sh = a.shapeOf (track)) g *= VolumeArea::gainOf (*sh, t); continue; }      // (4.2.25: nothing is made for it - the waveforms ask for every column)
+                AreaGain x; if (a.gainFor (track, sampleRate, x)) g *= x.at (t);
+            }
         return g;
     }
     // ---- 4.2.17: long fades (see VolumeArea::fade) ----
@@ -1474,8 +1703,9 @@ struct EditDef
         {
             a.from = juce::jmax ((juce::int64) 0, moved (a.from));
             a.to = juce::jmax ((juce::int64) 0, a.fade == VolumeArea::kFadeOut ? moved (a.to - 1) + 1 : moved (a.to));
+            a.mapPoints ([&] (juce::int64 t) { return juce::jmax ((juce::int64) 0, moved (t)); });      // (4.2.25: a drawn change - each of its points with its own music)
         }
-        areas.erase (std::remove_if (areas.begin(), areas.end(), [] (const VolumeArea& a) { return a.to <= a.from; }), areas.end());
+        areas.erase (std::remove_if (areas.begin(), areas.end(), [] (const VolumeArea& a) { return a.isEmpty(); }), areas.end());
     }
 
     /** Takes the audio between 'from' and 'to' off the main track and puts 'r' in its place, moving everything after 'to' by the difference in length

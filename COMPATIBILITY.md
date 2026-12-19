@@ -399,3 +399,18 @@ copies it like everything else, which is fine.
     headers only); in `src/core/StripOrder.h` an Ext Bus that is a mixer's main output is `movable` - a project in which one was given a
     place (`stripPlaces`) while it was not main, and then made main, now shows it at that place (it showed it at its usual place).
     fermata:Live uses none of the new calls.
+  - Still contract 3 (fermata 4.2.25, fermata:Live 0.10.54): one new key in a project file, inside an entry of an edit's
+    `"volumeAreas"`: `"shapes"` - a volume change DRAWN BY HAND: for each of its tracks (`"track"`) its `"points"`, each `"at"` (samples
+    on the edit's timeline), `"db"` and `"key"` (which point it is: the same number on every track for a point the tracks got together).
+    Written only for a drawn change, so an edit without one is written - and hashed for the history - exactly as before. The entry's
+    `"from"`, `"to"`, `"fadeIn"`, `"fadeOut"` and `"tracks"` are still written beside it (the span of the points, the fades the change
+    last had as a plain one, the level each track's points reach): a program from before reads those, plays that plain shape, and drops
+    the points when it saves. Shared code: `VolumeArea::Point`, `shapes`, `makeDrawn`, `pointsOf`, `addPoint`, `addPointAll`,
+    `movePoint`, `removePoint`, `makePlain`, `mapPoints`, `fit`, `tidy`, `AreaGain::pts` / `shift` (`src/core/Edit.h`; `touches`,
+    `setDb`, `isEmpty`, `gainFor` and `EditDef::areaGainAt` / `rippleAfter` know a drawn change); `Riders` (`src/core/EditVersions.h`)
+    and `retime` (`src/core/Retime.cpp`) carry each point with its music. Nothing saved: `RepairParams::consonantKeep`
+    (`src/core/SpectralRepair.h`), honoured by `audioops::applyFix` (`src/core/AudioOps.cpp`), with `consonants::levelSpec`, `levelGain`,
+    `levelText` (`src/core/Consonants.h`); `src/core/PlayBand.h` (new, header only) and `AudioEngine::setNextPlayBand`,
+    `changePlayBand`, `playBandOn` (`src/core/AudioEngine.h`, `.cpp`: applied to the outputs only for the play that asked, never while a
+    take records); in `src/ui/SpectralWindow.h` `RepairContext::band` (null: no Play band button - fermata:Live's Fixer leaves it so),
+    and the Consonants tab's "In the box" level, which every program that shows the window gets.

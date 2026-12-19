@@ -416,6 +416,20 @@ void applyFix (std::vector<std::vector<float>>& chans, double sr, long s0, long 
         keepMasked (before, chans, sr, s0, s1, spec);
         return;
     }
+    if (spec.kind == FixSpec::Kind::Patch && spec.repair.mode == RepairMode::Attenuate && spec.repair.consonant && spec.repair.consonantKeep > 0.0)
+    {   // 4.2.25 (asked for on 18 December 2026: "use the 'Consonants' engine ... to lower/boost the volume of the selected consonant across the multitrack ...
+        // the 's' at the end of the piece is too loud, I want to quieten it without it doing the whole selected square, just quietening the consonant inside
+        // it"): the consonant in the box quieter or louder. The stray-consonant ReTouch takes it out at full strength - what it takes out IS the consonant (what
+        // Copy consonant keeps: consonants::extract) - and that much of it goes back: so many times what was taken out. The vowel and the room under it are
+        // what the ReTouch left, as they were; where the ReTouch changed nothing (outside its box) nothing changes here. Nothing is moved in time.
+        const auto before = chans;
+        FixSpec out = spec; out.repair.consonantKeep = 0.0; out.repair.strength = 1.0; out.lostKnown = true; out.lost.clear();
+        applyFix (chans, sr, s0, s1, out, xfade);
+        const float g = (float) spec.repair.consonantKeep;
+        for (size_t c = 0; c < chans.size() && c < before.size(); ++c)
+            for (size_t n = 0; n < chans[c].size() && n < before[c].size(); ++n) chans[c][n] += g * (before[c][n] - chans[c][n]);
+        return;
+    }
     if (spec.kind == FixSpec::Kind::Paste)                                      // a kept consonant, added on top from s0 (s0 may be outside the audio: only the overlap)
     {
         juce::ignoreUnused (s1, xfade);

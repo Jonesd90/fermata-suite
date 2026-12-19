@@ -2091,6 +2091,18 @@ var Project::editToVarIn (const EditDef& eref, const juce::File& base, bool with
             for (auto& d : a.db) { var t = obj(); put (t, "track", d.first.toString()); put (t, "db", (double) d.second); ts.add (t); }
             put (ao, "tracks", ts);
             if (a.fade != 0) put (ao, "fade", a.fade);                                 // 4.2.17: a long fade of the edit (written only for one)
+            if (a.drawn())                                                             // 4.2.25: a change drawn by hand - each track's points (a new key, written only for one)
+            {
+                juce::Array<var> ss;
+                for (auto& sh : a.shapes)
+                {
+                    var so = obj(); put (so, "track", sh.first.toString());
+                    juce::Array<var> ps;
+                    for (auto& p : sh.second) { var po = obj(); put (po, "at", (juce::int64) p.at); put (po, "db", (double) p.db); put (po, "key", p.key); ps.add (po); }
+                    put (so, "points", ps); ss.add (so);
+                }
+                put (ao, "shapes", ss);
+            }
             as.add (ao);
         }
         put (o, "volumeAreas", as);
@@ -2695,6 +2707,20 @@ static std::unique_ptr<EditDef> editFromVarIn (const var& v, const juce::File& b
             if (auto* ts = av["tracks"].getArray())
                 for (auto& tv : *ts) if (const juce::Uuid t (tv["track"].toString()); ! t.isNull()) a.setDb (t, dbFromVar (tv["db"]));
             if (const int f = (int) av["fade"]; f == VolumeArea::kFadeOut || f == VolumeArea::kFadeIn) { a.fade = f; a.db.clear(); a.fadeIn = a.fadeOut = 0.0; }      // (4.2.17)
+            if (auto* ss = av["shapes"].getArray(); ss != nullptr && a.fade == 0)       // 4.2.25: drawn by hand (a project from before has none: the plain shape)
+            {
+                for (auto& sv : *ss)
+                {
+                    const juce::Uuid t (sv["track"].toString());
+                    auto* ps = sv["points"].getArray();
+                    if (t.isNull() || ps == nullptr || a.shapeOf (t) != nullptr) continue;
+                    std::vector<VolumeArea::Point> pts;
+                    for (auto& pv : *ps) pts.push_back ({ juce::jmax ((juce::int64) 0, samplesFromVar (pv["at"])), dbFromVar (pv["db"]), juce::jlimit (0, 1 << 24, (int) pv["key"]) });
+                    std::stable_sort (pts.begin(), pts.end(), [] (const VolumeArea::Point& x, const VolumeArea::Point& y) { return x.at < y.at; });
+                    if (pts.size() >= 3) a.shapes.push_back ({ t, std::move (pts) });
+                }
+                a.tidy();                                                               // (its ends at 0 dB, its span, each track's level; a track with nothing in it dropped)
+            }
             if (! a.isEmpty()) e->areas.push_back (a);
         }
     e->hardenEnds();                                    // older projects: the ends of the edit get their short fades too
@@ -3172,6 +3198,11 @@ juce::uint64 Project::undoHash (const EditDef& e)
             h.add (a.id); h.add (a.from); h.add (a.to); h.add (a.fadeIn); h.add (a.fadeOut);
             h.count (a.db.size()); for (auto& d : a.db) { h.add (d.first); h.add (d.second); }
             if (a.fade != 0) h.add (a.fade);                                           // (4.2.17: only for a long fade - the others hash as they did)
+            if (a.drawn())                                                             // (4.2.25: only for a drawn change - the others hash as they did)
+            {
+                h.count (a.shapes.size());
+                for (auto& sh : a.shapes) { h.add (sh.first); h.count (sh.second.size()); for (auto& p : sh.second) { h.add (p.at); h.add (p.db); h.add (p.key); } }
+            }
         }
     }
     for (auto& g : e.specGains)                                                        // 3.76.0 (only when there are any)

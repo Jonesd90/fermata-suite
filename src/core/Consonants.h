@@ -21,6 +21,20 @@ inline FixSpec copySpec (FixSpec s)
     return s;
 }
 
+/** 4.2.25: the consonant in the box so many dB quieter (-) or louder (+), and nothing else of the box - the copy's ReTouch (copySpec), with that much of
+    what it takes out put back (RepairParams::consonantKeep, audioops::applyFix). The same as Copy and remove followed by Paste at that level in the same
+    place, in one change and with nothing kept. 0 dB changes nothing; kLevelMinDb .. kLevelMaxDb. */
+inline constexpr double kLevelMinDb = -36.0, kLevelMaxDb = 12.0;
+inline double levelGain (double db) noexcept { return std::pow (10.0, juce::jlimit (kLevelMinDb, kLevelMaxDb, db) / 20.0); }
+inline FixSpec levelSpec (FixSpec s, double db)
+{
+    s = copySpec (s);
+    s.repair.consonantKeep = levelGain (db);
+    return s;
+}
+/** What the level change is called (status lines, the list of fixes): "-6 dB", "+3.5 dB". */
+inline juce::String levelText (double db) { return (db > 0.0 ? "+" : "") + juce::String (db, std::abs (db - std::round (db)) < 0.05 ? 0 : 1) + " dB"; }
+
 /** What the stray-consonant ReTouch takes out of the box [s0, s1), for every track: 'tracks' holds each track's channels over the same stretch (the box with
     the sound round it, which the ReTouch measures), all the same length. The result is the difference between each channel and the channel with the consonant
     turned down - the consonant itself, on each track as that track heard it - trimmed to where any track has more than about -100 dBFS of it (with 2 ms

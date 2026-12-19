@@ -561,6 +561,34 @@ public:
                 if (app.showEdit) app.showEdit (edit);
                 juce::Timer::callAfterDelay (700, [] { if (auto* w = findEditWindow()) w->checkStep ("title"); });
             });
+            // 4.2.25: Play band and the consonant's level in the ReTouch window (RepairDialog::checkBandLevel; in the log), left on the Consonants tab
+            add ("retouch-band-level", [this, edit, M]
+            {
+                mark (edit); fixtools::repairEdit (app, edit, M);
+                juce::Timer::callAfterDelay (1200, [] { if (auto* c = findRepair()) c->checkStep ("band-level"); });
+            });
+            // ... and a volume change drawn by hand in the Volume adjustment box (its note, its faders, Back to the plain shape)
+            add ("volume-area-drawn", [this, edit]
+            {
+                if (auto* e = app.project.findEdit (edit); e != nullptr && e->sampleRate > 0.0 && app.project.tracks.size() >= 2)
+                {
+                    const auto len = e->lengthSamples();
+                    e->areas.clear();
+                    VolumeArea a; a.id = juce::Uuid(); a.from = len * 3 / 10; a.to = len * 7 / 10; a.fadeIn = a.fadeOut = 0.5;
+                    a.setDb (app.project.tracks[0].id, -12.0f); a.setDb (app.project.tracks[1].id, -12.0f);
+                    a.makeDrawn (e->sampleRate);
+                    a.movePoint (app.project.tracks[0].id, 1, a.from + (a.to - a.from) / 4, -6.0f);
+                    e->areas.push_back (a);
+                    showVolumeArea (app, edit, a.id);
+                }
+            });
+            // 4.2.25: the points of a volume change - a -12 dB change over the first two tracks, its corners shown on each track's level line and worked
+            // on as a hand would: one track's corner dragged, the same with Alt (both tracks), a click on the line (EditTimeline::checkPoints; in the log)
+            add ("editwindow-points", [this, edit]
+            {
+                if (app.showEdit) app.showEdit (edit);
+                juce::Timer::callAfterDelay (700, [] { if (auto* w = findEditWindow()) w->checkStep ("points"); });
+            });
             add ("takelist", [this]
             {
                 if (app.project.takeWindows.empty() || ! app.showTakeList) return;

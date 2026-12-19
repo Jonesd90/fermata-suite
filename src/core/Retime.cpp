@@ -568,8 +568,9 @@ void applyPlan (EditDef& e, const Plan& p)
         {
             a.from = p.newSampleAt (a.from);
             a.to = a.fade == VolumeArea::kFadeOut ? p.newSampleAt (a.to - 1) + 1 : p.newSampleAt (a.to);      // (a long fade-out ends with its last sample of music)
+            a.mapPoints ([&] (juce::int64 t) { return p.newSampleAt (t); });                                  // (4.2.25: a drawn change - each of its points)
         }
-        e.areas.erase (std::remove_if (e.areas.begin(), e.areas.end(), [] (const VolumeArea& a) { return a.to <= a.from; }), e.areas.end());
+        e.areas.erase (std::remove_if (e.areas.begin(), e.areas.end(), [] (const VolumeArea& a) { return a.isEmpty(); }), e.areas.end());
         if (e.insertSample >= 0) e.insertSample = p.newSampleAt (e.insertSample);
     }
     if (! insertBefore.isNull()) e.insertIndex = e.indexOf (insertBefore);

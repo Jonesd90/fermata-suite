@@ -6,6 +6,130 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.2.25
+Built 18 December 2026 (the conversation for both programs), with Claude Fable. A volume change has points on each track's level line -
+drag one track's, Alt + drag all of them, click the line for more; the consonant in a box quieter or louder; Play band - only the
+pitch range of the box is heard.
+
+Asked for on 18 December 2026, with a picture of an edit with a -12 dB change over two of its tracks: "the ability to draw automation
+onto areas where I've changed the volume. For example in this section with a -12 dB volume drop across these two tracks, I want these to
+be automation points written in that I can change and add more points to" - and, asked which way round the mouse should work: "Normal
+click and drag to move one track's volume around. Alt+drag to move all that are in that batch together and by the same amount". And: "I
+also want to use the 'Consonants' engine in the retouch module to be able to manipulate the volume of selected consonants. fermata does
+a great job at identifying which bit of the selected area is a consonant and is able to remove it without disrupting the audio around
+it. Can we use that selected consonant and add a way to lower/boost the volume of the selected consonant across the multitrack in the
+retouch module? For example, one person has fedback that the 's' at the end of the piece is too loud, I want to quieten it without it
+doing the whole selected square, just quietening the consonant inside it." - "Put them both in one build together please". And, while
+it was being built: "I need to be able to make a selection in the retouch spectrogram and select a button that plays just the audio at
+the frequencies selected (so if the selection starts at 500Hz and stops at 1KHz it will only play that 500Hz band. Anything above or
+below will not be played."
+
+**How it was.** A volume change was one shape for all its tracks - a level for each, one start, one end, one glide in and one glide
+back - and it was changed only in its box, by numbers. The Consonants tab could copy a consonant, take it out and paste it, but not
+turn it down where it stood; Gain turned the whole box down, vowel and all. Play always played the whole sound.
+
+- **A volume change shows its points.** On each track it is on there is a small square at every corner of its line: where the change
+  begins, where its glide in ends, where its glide back begins, where it ends.
+- **Drag a point** and it moves in time and in level on THAT track only; the other tracks of the change stay as they are. **Alt + drag**
+  moves the same point on every track of the change, each by the same time and the same dB. A point never passes the points either side
+  of it. The first and the last point of a change stay at 0 dB (they are where it begins and ends) and move in time only. Nothing moves
+  for the first 3 pixels either way, so a level can be changed without the time and the time without the level; hold **Shift** for a
+  fifth of the way, for fine work. While a point is in the hand a label beside it says its level and its time. Dragged down to the edge
+  of the row, a point is "off" (silent).
+- **Click the line** between two points and there is a new point there, on that track; **Alt + click** puts one on every track of the
+  change. A new point sits on the line, so nothing is heard of it until it is moved.
+- **Right-click a point**: remove it (on its track, or on every track), type its level, take all the points away again ("Back to the
+  plain shape"), or open or remove the whole adjustment. **Double-click a point**: type its level in dB.
+- The mouse says what a click will do: a four-way arrow over a point, a cross over the line.
+- A change whose points have been moved or added to is **drawn by hand**: each track has its own points from then on. The Volume
+  adjustment box says so when it is opened for one: its faders move each track's whole shape up or down (a fader that is not moved
+  leaves its track exactly as it is), From, To and the fades are greyed, and **Back to the plain shape** takes the points away - from
+  where they began to where they ended, each track at the level its points reached, with the fades the change last had.
+- A track whose points are all back at 0 dB is no longer part of the change; a change with no track left is gone. A click on a point
+  that moves nothing changes nothing (a plain change stays plain).
+- The points stay over their music, each one for itself, when the edit changes (a take put in or taken out before them, a piece slid,
+  the ReTimEr). Each drag is one undo step. They are saved with the project.
+- Taking hold of a point stops what is playing, as taking hold of a fade's corner does: the change is heard from the next play.
+- **The level line's scale.** 0 dB is the middle of the row and 12 dB either way is four fifths of the way to its edge - nearly as
+  fine as it was. The last fifth now holds what lies beyond: up to +36 dB, down to -48 dB, with "off" on the edge itself. Until now
+  everything past 12 dB lay ON the edge, so a change of -12 dB - the one in the picture - could not have been seen to go any lower.
+  Lines and figures already in an edit are drawn a little nearer the middle than before; nothing about how they sound has changed.
+- **Consonants tab: "In the box" and Change its level**, in the ReTouch window and in Noise mode. Draw the box round the consonant
+  (from about 2 kHz up), set how many dB quieter (-) or louder (+), from -36 to +12, and press Change its level: the consonant in the
+  box is that much quieter or louder on EVERY track and channel. It is the consonant the stray-consonant ReTouch finds in the box - what
+  Copy consonant would keep - put back at that level: the vowel and the room under it, and everything else in the box, are left as
+  they are. A fix like the others: Play to listen, Undo takes it off, write back keeps it. Nothing is kept on the Consonants list.
+- **Play band** (a button beside Loop in the ReTouch window and in Noise mode; key **F**). With a box drawn, it plays what Play would,
+  but only the pitch range of the box - from its bottom edge to its top edge - is heard: an octave outside the box is 48 dB down. It
+  stays on, lit, for every play from that window until it is pressed again; drag the box while it plays and the band follows. With no
+  box it does nothing and says why. It changes only what is heard: no audio, no fix, no bounce and nothing recorded goes through it,
+  and while a take is being recorded it is not applied at all.
+- The ReTouch window's row with Play, Stop and Loop is 98 px longer (Play band), so at a narrow window its Undo / Redo / Write back
+  buttons go to a second row a little sooner. The Volume adjustment box for a drawn change is at least 660 px wide (it was 560).
+- **Shared:** `src/core/Edit.h` - `VolumeArea::Point`, `shapes` and what works on them (`makeDrawn`, `pointsOf`, `addPoint`,
+  `addPointAll`, `movePoint`, `removePoint`, `makePlain`, `mapPoints`, `fit`, `tidy`), `AreaGain::pts` and `shift`; `src/core/Project.cpp`
+  - a drawn change's points saved, read and hashed (`"shapes"`, only for one); `src/core/EditVersions.h` and `src/core/Retime.cpp` -
+  the points carried with the music; `src/core/SpectralRepair.h` - `RepairParams::consonantKeep`; `src/core/AudioOps.cpp` - the
+  consonant put back at a level; `src/core/Consonants.h` - `levelSpec`, `levelGain`, `levelText`; `src/core/PlayBand.h` (new) and
+  `src/core/AudioEngine.h`, `.cpp` - `setNextPlayBand`, `changePlayBand`, `playBandOn`; `src/ui/SpectralWindow.h` - `RepairContext::band`,
+  the Consonants tab's level controls, the Play band button. fermata:Live's Fixer gets Change its level; it has no Play band (its
+  player is its own).
+- **Asked for the same evening and NOT in this build** (it comes next, as 4.2.26): opening the offline tools - ReTouch, the
+  ReHarmoniSer, the pitch tools - on an overdub that is clicked with no 1 / 2 marks set. Those tools read only the main line of takes
+  today.
+
+### Checked here
+- The core tests, all of them (ALL TESTS PASSED), with three new parts. **The points**: a plain change shows four corners a track and
+  keeps none of them; made drawn, none of a thousand places plays differently, and what is handed to the player and to the offline
+  mixes agrees; one track's point moved leaves the other track as it was; a point never passes its neighbours, the ends stay at 0 dB,
+  a level is kept between silence and +36 dB; a point added on the line changes no level; the corners numbered alike on every track,
+  and a point added on every track at once; played through the pieces and across a join, each track its own shape; saved and read back
+  point for point; a different undo state for every move; carried by music put in and taken out before it, and by a piece slid under
+  half of it; the box's faders on a drawn change (the whole shape moved, a track added, a track taken off); a track back at 0 dB
+  dropped, and with the last one the change is empty; back to the plain shape; music taken out from under every point - the change
+  goes with it. **The consonant's level**, on a made-up sung vowel with an 's'-like burst, three channels of two tracks: at -6 dB the
+  burst is 0.54 of what it was (all of it would be 0.50) and at +6 dB 1.91 (2.00), in the same proportion on the loud channel, the
+  quieter one and the distant microphone; on every sample exactly what the ReTouch takes out, put back so many times; 0 dB changes
+  nothing; not a sample moved 0.2 s away from the box; the vowel's own harmonics inside the box's pitch range moved by 1 %, where a
+  -6 dB Gain box over the same square took 41 % of them. **Play band**: the filter by itself (through 500 - 1000 Hz a 750 Hz tone
+  loses 0.05 dB, 250 Hz is 48.2 dB down and 2 kHz 48.5 dB, each edge 3.0 dB; a band from the bottom has no high-pass and one to the
+  top no low-pass; each channel its own memory; silence in it after a stop) and through the engine (a take of 200 - 900 Hz tones
+  through 4 - 8 kHz: nothing left to measure; the band changed while it plays to one that holds them: heard again; the play after it
+  whole; asked for and taken back; and with a take recording beside it the play is heard whole, and through its band again when the
+  recording is over).
+- The windows, built and opened off screen at 1920 x 1040 and 1280 x 720, checking themselves in the log - every check "as it should
+  be" at both sizes, none wrong. The points, worked on through the edit window's own mouse handlers as a hand would: a click on a
+  corner changes nothing; a corner of the first track dragged later and up - that track only, to the level under the mouse; Alt +
+  drag on the second track - both tracks, the same time and the same dB; a click on the line - one new point, the level there as it
+  was; that point dragged past the edge of the row - off; taken away again; Alt + click - a point on both tracks at one time; the
+  pieces and the playhead untouched through all of it; and the scale, there and back. The ReTouch window: Play band with no box (not
+  lit, nothing played), with a 500 Hz - 1 kHz box (that band asked for, then the play, then the asking taken back), the box moved
+  while it plays (the band follows), Play while it is lit, and switched off (the whole sound); the Consonants tab's new controls
+  inside the panel, Change its level at -6 dB making a fix that changes the sound on every track and nowhere away from the box, and
+  Undo. The pictures were looked at: the edit window with the points on both tracks' lines, the ReTouch window's Consonants tab, the
+  Noise mode window, the Volume adjustment box for a drawn change.
+- Found by these checks and put right before this went out: a variable named `far` (a word Windows keeps for itself - the Windows
+  build would have failed); B was already the Brush in both windows, so Play band is F; the boxes for From, To and the fades did not
+  look greyed for a drawn change, and now do.
+- Every scene of the off-screen check was then run in one go at both sizes, as a look for anything else disturbed: 58 checks "as
+  it should be" and two wrong at each size - the overdub dragged by its header, and the join drawn as a gap (4.2.19's and 4.2.20's
+  checks). The same run of fermata 4.2.24, made for comparison, has the same two wrong and nothing else different but this build's
+  17 new lines: in a run of everything the edit window is zoomed far out and a scene before them has left a gap in the check
+  project, which neither check was written for. Run in their own group with this build, both are as they should be (all nine
+  lines). So they are not this build's; why a full run leaves that gap is still to be looked at.
+- What that full run found that does not fit: at 1920 x 1040 the same four lines as 4.2.24's run (a list box in the control-surface
+  window and the Find other versions window's summary line, cut). At 1280 x 720 - not compared with 4.2.24 line by line - the edit
+  window's "... Takes ..." read-out cut, and the ReHarmoniSer, the control-surface window and the Exports window scrolling. The
+  ReTouch window, Noise mode and the Volume adjustment box have no finding at either size; the edit window has only its read-out.
+- The Windows-only code compiled against stand-in headers ("Windows code: OK"); the key map and help-page tests, the compatibility
+  check and fermata:Live's recorder tests pass; fermata:Live's Fixer window compiles with the shared code.
+- **Not checked, because it cannot be here:** anything heard. No real output played a band, and no real 's' was turned down - the
+  test's consonant is a burst of noise over a made-up vowel, which says the arithmetic is right, not how it sounds on a choir. No real
+  mouse moved a point (the checks send the window the same events). The ReTimEr carrying the points has no test of its own: it makes
+  the same call the two tested ways make. The Windows build itself.
+- The six pre-delivery checks were not run for this build (last run: 4.2.22, three builds ago, all passed).
+
+
 ## 4.2.24
 Built 18 December 2026 (the conversation for both programs), with Claude Fable. The Trim window works on its own copy - Write Back To
 Clip; two buttons to hear the edit point; a shuttle dial; the METERS strip stays with the Main strip; a take's name always in view; a

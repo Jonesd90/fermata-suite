@@ -94,7 +94,7 @@ public:
         for (auto& m : e.barMarks) barMarks.push_back ({ m.id.toString(), m.seconds });                  // 4.2.11: the bar marks
         for (auto& f : e.feedback) feedback.push_back ({ f.key, f.seconds });
         for (auto& l : e.lanes) for (auto& p : l.pts) if (p.region.isNull()) points[p.id] = p.time;
-        for (auto& a : e.areas) areas[a.id] = { a.from, a.to };                           // 3.50.0: the volume areas
+        for (auto& a : e.areas) { areas[a.id] = { a.from, a.to }; if (a.drawn()) shapes[a.id] = a.shapes; }      // 3.50.0: the volume areas (4.2.25: and the points of a drawn one)
     }
 
     /** Puts everything where its music is now. What was not there when this was made (a marker added since) is left alone. */
@@ -131,7 +131,18 @@ public:
                 a.from = smp (it->second.first);
                 a.to = a.fade == VolumeArea::kFadeOut ? smp (it->second.second - 1) + 1 : smp (it->second.second);      // (4.2.17: a long fade-out ends with its last sample of music, not with what follows it)
                 if (a.to < a.from) std::swap (a.from, a.to);
+                // 4.2.25: a change drawn by hand - each point stays over its own music (from where it WAS, as everything here; a track whose
+                // points were added to or taken from since is left as it is)
+                if (const auto sh = shapes.find (a.id); sh != shapes.end() && a.drawn())
+                {
+                    for (auto& now : a.shapes)
+                        for (auto& then : sh->second)
+                            if (then.first == now.first && then.second.size() == now.second.size())
+                                for (size_t i = 0; i < now.second.size(); ++i) now.second[i].at = then.second[i].at;
+                    a.mapPoints (smp);
+                }
             }
+        e.areas.erase (std::remove_if (e.areas.begin(), e.areas.end(), [] (const VolumeArea& a) { return a.drawn() && a.isEmpty(); }), e.areas.end());
     }
 
 private:
@@ -140,6 +151,7 @@ private:
     std::vector<std::pair<juce::String, double>> barMarks;                     // (4.2.11)
     std::map<juce::Uuid, juce::int64> points;
     std::map<juce::Uuid, std::pair<juce::int64, juce::int64>> areas;
+    std::map<juce::Uuid, std::vector<std::pair<juce::Uuid, std::vector<VolumeArea::Point>>>> shapes;      // 4.2.25: a drawn change's points, as they were
     double fixIn = -1.0, fixOut = -1.0, playhead = 0.0;
 };
 

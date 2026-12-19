@@ -8,6 +8,20 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.54
+Built 18 December 2026 (the conversation for both programs), with fermata 4.2.25.
+
+- **The Fixer's Consonants tab has "In the box" and Change its level**: the consonant in the box so many dB quieter or louder on
+  every track - only the consonant, not the vowel under it or the rest of the box. It comes with the window fermata:Live shares with
+  fermata (below); a fix like the Fixer's others. (Copying consonants is still fermata's.)
+- **Shared:** `src/ui/SpectralWindow.h` - the Consonants tab's level controls (above); the Play band button and `RepairContext::band`,
+  which the Fixer leaves empty, so it has no such button (its player is its own, not fermata's engine). `src/core/SpectralRepair.h`,
+  `src/core/AudioOps.cpp`, `src/core/Consonants.h` - the consonant put back at a level (`RepairParams::consonantKeep`, `levelSpec`).
+  `src/core/PlayBand.h` (new) and `src/core/AudioEngine.h`, `.cpp` - a play heard through a band (`setNextPlayBand`; never applied while
+  anything records, and only where it is asked for: fermata:Live never asks). `src/core/Edit.h`, `src/core/Project.cpp`,
+  `src/core/EditVersions.h`, `src/core/Retime.cpp` - a volume change of an edit can have points drawn by hand (`"shapes"` inside an
+  entry of `"volumeAreas"`, written only for one). fermata:Live makes no edits: its recorder and its player are as they were.
+
 ## 0.10.53
 Built 18 December 2026 (the conversation for both programs), with fermata 4.2.24. Nothing of fermata:Live's own changed.
 

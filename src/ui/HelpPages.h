@@ -40,6 +40,8 @@ inline const std::vector<Page>& pages()
           "The edit window holds the pieces sent from the takes, joined one after another with crossfades. This is the piece as it will be heard.\n"
           "Double-click a piece, or a join's numbered flag, to open that join in the Trim window. Put marks 1 and 2 round a part to work on just that part with the tools: ReTouch, Pitch, ReHarmoniSer, "
           "ReTimEr, and Find other versions (every other take of the same music, to audition in its place).\n"
+          "A volume change (right-click a piece) shows its points on each track's level line: drag one to move that track's level or timing, Alt + drag to move it on every track of the change, "
+          "click the line for a new point, right-click a point to remove it.\n"
           "Every edit has a mixer of its own.",
           { "Edit window", "Edit window: with the mouse", "Take and edit windows: markers and the clock" } },
         { "trim", "Trim window",
@@ -62,11 +64,14 @@ inline const std::vector<Page>& pages()
           { "Mixer" } },
         { "repair", "Spectral Repair: ReTouch, DeClick and Denoise",
           "The repair window shows the marked part as a spectrogram: time left to right, pitch bottom to top, loudness as brightness. Select the sound you want gone - "
-          "a cough, a chair, a click - and repair it; nothing in the edit changes until you write it back to the clip.",
+          "a cough, a chair, a click - and repair it; nothing in the edit changes until you write it back to the clip.\n"
+          "Play band (F) plays only the pitch range of the box, to hear what is in it. On the Consonants tab, Change its level makes the consonant in the box quieter or louder "
+          "on every track without touching the rest of the box.",
           { "ReTouch, DeClick & Denoise (Spectral Repair)", "Spectral Repair and Noise mode: with the mouse" } },
         { "noise", "Noise mode",
           "Noise mode puts the whole edit into one spectral window, with gain, ReTouch, the background denoiser and DeClick together. Everything stays inside the window "
-          "until you write it back.",
+          "until you write it back.\n"
+          "Play band (F) plays only the pitch range of the box. On the Consonants tab, Change its level makes the consonant in the box quieter or louder on every track.",
           { "Noise mode", "Spectral Repair and Noise mode: with the mouse" } },
         { "pitch", "Pitch",
           "The Pitch tool retunes the marked part of the edit.",

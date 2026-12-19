@@ -338,6 +338,7 @@ void AudioEngine::prepare (double sr, int block)
     lastPlanSeen.store (nullptr);                  // (the audio thread is not running here: the plan it last saw may already be gone)
     sampleRate = sr;
     maxBlock = juce::jmax (16, block);
+    bandFilter.prepare (kMaxInputs);               // (4.2.25: Play band - a memory for every output there can be)
     // plug-ins that a project (re)load or a mix copy starts from now on are prepared for what the device really runs at, not 48 kHz / 512
     project.restoreSampleRate = sampleRate;
     project.restoreBlock = maxBlock;
@@ -1299,6 +1300,19 @@ void AudioEngine::process (const float* const* in, int numIn, float* const* out,
         }
     }
 
+    // 4.2.25: Play band, a listening aid (setNextPlayBand): while the play that asked for it lasts, every output is heard through its band. Never
+    // while anything is being recorded (an overdub plays while it records: that is heard whole). Before the dither, the talkback, the timecode and
+    // the pitch pipe, which are added below and are not part of what is being listened to.
+    {
+        const float lo = bandLo.load (std::memory_order_relaxed), hi = bandHi.load (std::memory_order_relaxed);
+        if (ps != nullptr && rs == nullptr && PlayBand::isBand (lo, hi, sampleRate))
+        {
+            bandFilter.use (lo, hi, sampleRate);
+            for (int c = 0; c < numOut && c < bandFilter.channels(); ++c) if (out[c] != nullptr) bandFilter.process (out[c], numSamples, c);
+        }
+        else bandFilter.idle();
+    }
+
     // Output dither. Each mixer can dither its driver outputs to 24 or 16 bit (TPDF, +-1 LSB) so the converter, or whatever is
     // fed after it, rounds noise instead of distortion. The offline render (bounce / mastering) never goes through here:
     // those files are dithered once, when they are written.
@@ -1959,6 +1973,9 @@ juce::String AudioEngine::startPlayback (std::unique_ptr<PlaybackSession> s, boo
     }
     s->autoNow.store (s->automation.get(), std::memory_order_release);
     s->start (waitForPreload);
+    // 4.2.25: Play band - this play takes the band that was asked for it (before the audio thread sees the session), and the asking is used up
+    bandLo.store (bandNextLo.exchange (0.0f, std::memory_order_relaxed), std::memory_order_relaxed);
+    bandHi.store (bandNextHi.exchange (0.0f, std::memory_order_relaxed), std::memory_order_relaxed);
     playSession = std::move (s);
     quickStop.store (false, std::memory_order_release);                     // (4.2.23: a quick stop asked for after the last play had gone)
     playStartedMs.store (juce::Time::getMillisecondCounter(), std::memory_order_relaxed);
@@ -2050,6 +2067,7 @@ void AudioEngine::serviceReplacedAutomation()
 
 void AudioEngine::stopPlayback (bool handOff)
 {
+    bandLo.store (0.0f, std::memory_order_relaxed); bandHi.store (0.0f, std::memory_order_relaxed);      // (4.2.25: Play band lasts as long as its play)
     if (playSession == nullptr) { quickStop.store (false, std::memory_order_release); if (! handOff && ! destroying) waitForStoppedPlays (3000); return; }
     playback.store (nullptr, std::memory_order_release);
     quickStop.store (false, std::memory_order_release);                     // (4.2.23: after the session has gone - the audio thread never sees it back)

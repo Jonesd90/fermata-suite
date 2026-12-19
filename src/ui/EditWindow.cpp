@@ -1740,6 +1740,7 @@ public:
             }
         }
         paintLevelLines (g, *e, tracks, rate, clip);                 // 3.49.0: the level each track really plays at (3.50.0: drawn over the boxes, so no edge runs through a figure)
+        paintAreaPoints (g, *e, tracks, rate, clip);                 // 4.2.25: the points of the volume changes, on those lines
 
         // where the next take will be placed: a flag in its own strip under the markers (drag it; it snaps to the starts and ends of the pieces)
         if (app.showInsertFlag && viewing == 0)                      // (3.54.0: nothing is placed into a frozen version)
@@ -2033,7 +2034,7 @@ public:
     { BusyLabel busyLabelHere ("the mouse in the edit window");
         grabKeyboardFocus();
         dragging = false; markDrag = false; markActive = false; markLineDrag = 0; lassoActive = lassoMoved = false;
-        overdubGrab = 0; overdubMoved = false;
+        overdubGrab = 0; overdubMoved = false; pointDrag = {};
         auto* ed = this->edit();
         if (ed == nullptr) return;
         markers.setNameWidth (viewport.getViewPositionX() + kNameW);
@@ -2151,6 +2152,14 @@ public:
                 rowDragFrom = row; rowDragTo = row; return;
             }
         }
+        // 4.2.25: a point of a volume change, or its line between two points - before the lasso, so that Alt + drag on one moves it on every track
+        if (! (e.mods.isCommandDown() || e.mods.isCtrlDown()))
+            if (const auto ph = areaPointAt (*ed, e.getPosition(), rate))
+            {
+                if (e.mods.isPopupMenu()) { if (ph->index >= 0) { showPointMenu (*ph); return; } }      // (right-click on the line itself: the piece's menu, as before)
+                else if (e.getNumberOfClicks() > 1) { if (ph->index >= 0) { askPointLevel (*ph); return; } }
+                else if (beginPointDrag (*ed, *ph, e, rate)) return;
+            }
         EditRegion* fadeHit = nullptr; bool fadeIn = true;
         if (! e.mods.isPopupMenu() && e.mods.isAltDown() && ! (e.mods.isCommandDown() || e.mods.isCtrlDown())
             && e.y >= bandH() && e.x >= viewport.getViewPositionX() + kNameW
@@ -2359,6 +2368,7 @@ public:
     { BusyLabel busyLabelHere ("the mouse in the edit window");
         auto* ed = edit();
         if (ed == nullptr) return;
+        if (pointDrag.on) { dragPointTo (*ed, e, juce::jmax (1.0, ed->sampleRate)); return; }      // 4.2.25
         if (markLineDrag != 0)                                                          // 3.25.0: moving mark 1 or 2 (never past the other; the marked tracks stay)
         {
             double t = juce::jmax (0.0, (e.x - kNameW) / pixelsPerSecond);
@@ -2533,6 +2543,9 @@ public:
         if (std::abs (e.x - (viewport.getViewPositionX() + kNameW)) <= 4 && e.y >= rulerH) { setMouseCursor (juce::MouseCursor::LeftRightResizeCursor); return; }
         if (inGuideLane (e.y) && e.x >= viewport.getViewPositionX() + kNameW) { setMouseCursor (juce::MouseCursor::DraggingHandCursor); return; }     // the guide: drag it sideways
         const bool overMark = ed != nullptr && ! e.mods.isAnyModifierKeyDown() && markLineAt (*ed, e.getPosition()) != 0;      // 3.25.0: a mark's line can be dragged
+        if (! overMark && ed != nullptr && ! (e.mods.isCommandDown() || e.mods.isCtrlDown()))        // 4.2.25: a point of a volume change (move it), or its line (a click makes one)
+            if (const auto ph = areaPointAt (*ed, e.getPosition(), juce::jmax (1.0, ed->sampleRate)))
+                { setMouseCursor (ph->index >= 0 ? juce::MouseCursor::UpDownLeftRightResizeCursor : juce::MouseCursor::CrosshairCursor); return; }
         const bool over = overMark || (ed != nullptr && e.x > kNameW && fadeHandleAt (*ed, e.getPosition(), juce::jmax (1.0, ed->sampleRate), fr, isIn));
         if (! over && ed != nullptr && e.x > kNameW && ! e.mods.isAnyModifierKeyDown() && ! ed->overdubs.empty())      // 4.2.19: an overdub says how it can be taken hold of
         {
@@ -2546,6 +2559,7 @@ public:
 
     void mouseUpImpl (const juce::MouseEvent& e)
     { BusyLabel busyLabelHere ("the mouse in the edit window");
+        if (pointDrag.on) { endPointDrag(); return; }                                    // 4.2.25
         if (lassoActive)
         {
             if (auto* ed = edit(); ed != nullptr && ! lassoMoved) applyLasso (*ed);       // Alt + click (no drag): the piece under the mouse, or none
@@ -3840,6 +3854,7 @@ public:
         auto* ed = edit();
         if (what.startsWith ("heads")) { checkHeads (what == "heads-lanes"); return; }       // (4.2.22: the name line and the meter either side of the middle)
         if (what == "title") { checkTitle(); return; }                                       // (4.2.24: a title in the name strip stays in view)
+        if (what == "points") { checkPoints(); return; }                                     // (4.2.25: the points of a volume change)
         if (what != "overdub" || ed == nullptr || ed->overdubs.empty() || ed->sampleRate <= 0.0) return;
         const double rate = ed->sampleRate;
         const auto id = ed->overdubs.back().id;
@@ -3993,8 +4008,7 @@ private:
         const auto bright = juce::Colour (0xff5fe8dc);
         const juce::Font font (juce::FontOptions (10.5f, juce::Font::bold));
         auto rowOf = [&] (const juce::Uuid& id) { for (size_t i = 0; i < tracks.size(); ++i) if (tracks[i].id == id) return (int) i; return -1; };
-        const float reach = (float) rowH * 0.5f - 4.0f;
-        auto yOf = [&] (int row, float db) { return (float) (top + row * rowH) + (float) rowH * 0.5f - (db <= -99.0f ? -1.0f : juce::jlimit (-1.0f, 1.0f, db / 12.0f)) * reach; };
+        auto yOf = [&] (int row, float db) { return levelY (row, db); };                    // (4.2.25: levelFrac - what is past 12 dB no longer lies on the edge)
         std::vector<int> labelRight (tracks.size(), std::numeric_limits<int>::min());      // where the last figure of each row ends (no figure is written over another)
         struct Label { int row = 0, x = 0; float y = 0.0f, db = 0.0f; };
         // 3.50.0: what plays is the piece's own level times the edit's volume areas over it (segmentsForEdit): that is what is drawn
@@ -4022,8 +4036,15 @@ private:
                 for (auto& a : ed.areas)
                     if (a.fade == 0 && a.to > r.startSample && a.from < r.endSample())           // (4.2.17: not a long fade - it has no level to write there)
                     {
-                        juce::int64 fin = 0, fout = 0; a.fades (rate, fin, fout);
-                        for (juce::int64 t : { a.from - 1, a.from, a.from + fin, a.to - fout, a.to - 1, a.to }) at.push_back (t - r.startSample);
+                        if (a.drawn())                                                           // (4.2.25: drawn by hand - every point of every track's own shape)
+                        {
+                            for (auto& sh : a.shapes) for (auto& p : sh.second) { at.push_back (p.at - 1 - r.startSample); at.push_back (p.at - r.startSample); }
+                        }
+                        else
+                        {
+                            juce::int64 fin = 0, fout = 0; a.fades (rate, fin, fout);
+                            for (juce::int64 t : { a.from - 1, a.from, a.from + fin, a.to - fout, a.to - 1, a.to }) at.push_back (t - r.startSample);
+                        }
                         underArea = true;
                     }
                 for (auto& a : at) a = juce::jlimit ((juce::int64) 0, len, a);
@@ -4095,6 +4116,389 @@ private:
         pieces (ed.regions, true);
         pieces (ed.overdubs, false);
     }
+    // ------------------------------------------------------------------------------------------------ 4.2.25: the points of a volume change
+    /** How far from the middle of its row a level is drawn, -1 (the bottom edge) .. 1 (the top): 0 dB in the middle, 12 dB either way over four
+        fifths of the room - nearly as fine as it was - and what lies beyond in the last fifth: up to +36 dB (the most a change may be), down
+        to -48 dB, with "off" on the edge itself. Until 4.2.25 everything past 12 dB lay ON the edge: a point at -12 dB - the change in the
+        picture that asked for the points - could not have been seen to go any lower. */
+    static float levelFrac (float db) noexcept
+    {
+        if (db <= -99.0f) return -1.0f;
+        const float a = std::abs (db), f = a <= 12.0f ? a / 12.0f * 0.8f : 0.8f + juce::jmin (1.0f, (a - 12.0f) / 36.0f) * 0.2f;
+        return db < 0.0f ? -juce::jmin (f, 0.99f) : f;
+    }
+    /** ... and back: the level that is drawn that far from the middle (the bottom edge: off). */
+    static float levelOfFrac (float f) noexcept
+    {
+        if (f <= -0.995f) return VolumeArea::kOff;
+        const float a = juce::jmin (1.0f, std::abs (f));
+        const float db = a <= 0.8f ? a / 0.8f * 12.0f : 12.0f + (a - 0.8f) / 0.2f * 36.0f;
+        return f < 0.0f ? -juce::jmin (db, 47.5f) : juce::jmin (db, kVolumeChangeMaxDb);
+    }
+    float levelReach() const noexcept { return (float) rowH * 0.5f - 4.0f; }
+    float levelY (int row, float db) const noexcept { return (float) (bandH() + row * rowH) + (float) rowH * 0.5f - levelFrac (db) * levelReach(); }
+    float levelAtY (int row, float y) const noexcept { return levelOfFrac (((float) (bandH() + row * rowH) + (float) rowH * 0.5f - y) / juce::jmax (1.0f, levelReach())); }
+    static constexpr int kPointReach = 6, kLineReach = 4;                // how near the mouse must be to a point / to the line between two (pixels)
+
+    /** What a track plays at timeline sample t, in dB, WITHOUT one volume change: the level of the piece there (the main pieces, then the
+        overdubs) and the other changes over it. That change's own level is added to this - which is where its points are drawn. */
+    float levelUnder (const EditDef& ed, const juce::Uuid& track, juce::int64 t, const juce::Uuid& exceptArea) const
+    {
+        float lin = 1.0f;
+        auto in = [&] (const std::vector<EditRegion>& list)
+        {
+            for (auto& r : list)
+                if (t >= r.startSample && t < r.endSample())
+                    for (size_t f = 0; f < r.files.size(); ++f)
+                        if (r.files[f].trackId == track) { lin = r.levelAt (f, t - r.startSample); return true; }
+            return false;
+        };
+        if (! in (ed.regions)) in (ed.overdubs);
+        for (auto& a : ed.areas)
+        {
+            if (a.id == exceptArea || a.fade != 0 || t < a.from || t >= a.to) continue;
+            if (a.drawn()) { if (const auto* sh = a.shapeOf (track)) lin *= VolumeArea::gainOf (*sh, t); }
+            else { AreaGain x; if (a.gainFor (track, juce::jmax (1.0, ed.sampleRate), x)) lin *= x.at (t); }
+        }
+        return juce::jmax (-100.0f, juce::Decibels::gainToDecibels (lin, -100.0f));
+    }
+    /** The level a point is drawn at: its own, on top of what lies under its change there. */
+    float pointShownDb (const EditDef& ed, const VolumeArea& a, const juce::Uuid& track, const VolumeArea::Point& p) const
+    {
+        return p.db <= VolumeArea::kOff ? -100.0f : juce::jmax (-100.0f, levelUnder (ed, track, p.at, a.id) + p.db);
+    }
+    /** A point of a volume change under the mouse, or the change's line between two of its points (index -1: a click there makes a point). */
+    struct PointHit { juce::Uuid areaId, track; int row = -1, index = -1, key = 0; juce::int64 at = 0; };
+    std::optional<PointHit> areaPointAt (const EditDef& ed, juce::Point<int> pos, double rate) const
+    {
+        if (rowH < 18 || ed.areas.empty() || pos.y < bandH() || pos.x <= viewport.getViewPositionX() + kNameW) return std::nullopt;
+        const int row = (pos.y - bandH()) / juce::jmax (1, rowH);
+        const auto rt = rowTracks();
+        if (! juce::isPositiveAndBelow (row, (int) rt.size()) || ! isTrackRow (row)) return std::nullopt;
+        const auto track = rt[(size_t) row].id;
+        const auto t = (juce::int64) std::llround ((double) (pos.x - kNameW) / pixelsPerSecond * rate);
+        std::optional<PointHit> best; int bestD = 1 << 30;
+        for (auto& a : ed.areas)
+        {
+            if (a.fade != 0 || pos.x < xOf ((double) a.from / rate) - kPointReach || pos.x > xOf ((double) a.to / rate) + kPointReach) continue;
+            const auto pts = a.pointsOf (track, rate);
+            if (pts.size() < 2) continue;
+            for (size_t i = 0; i < pts.size(); ++i)
+            {
+                const int px = xOf ((double) pts[i].at / rate), py = juce::roundToInt (levelY (row, pointShownDb (ed, a, track, pts[i])));
+                const int d = juce::jmax (std::abs (pos.x - px), std::abs (pos.y - py));
+                if (d <= kPointReach && d < bestD) { bestD = d; best = PointHit { a.id, track, row, (int) i, pts[i].key, pts[i].at }; }
+            }
+            if (! best && t > pts.front().at && t < pts.back().at)                      // on its line (a point of another change within reach still wins)
+            {
+                const float own = VolumeArea::gainOf (pts, t);
+                const float shown = own <= 1.0e-5f ? -100.0f : juce::jmax (-100.0f, levelUnder (ed, track, t, a.id) + juce::Decibels::gainToDecibels (own, -100.0f));
+                if (std::abs ((float) pos.y - levelY (row, shown)) <= (float) kLineReach) best = PointHit { a.id, track, row, -1, 0, t };
+            }
+        }
+        return best;
+    }
+    /** A small square at every point of every volume change, on the level line of the track it belongs to (a plain change: its four corners).
+        The one in the hand is larger and white, and says what it is at. */
+    void paintAreaPoints (juce::Graphics& g, const EditDef& ed, const std::vector<TrackDef>& tracks, double rate, juce::Rectangle<int> clip) const
+    {
+        if (rowH < 18 || tracks.empty() || ed.areas.empty()) return;
+        const auto bright = juce::Colour (0xff5fe8dc);
+        for (auto& a : ed.areas)
+        {
+            if (a.fade != 0 || xOf ((double) a.to / rate) + 8 < clip.getX() || xOf ((double) a.from / rate) - 8 > clip.getRight()) continue;
+            for (int row = 0; row < (int) tracks.size(); ++row)
+            {
+                const auto& id = tracks[(size_t) row].id;
+                const auto pts = a.pointsOf (id, rate);
+                for (auto& p : pts)
+                {
+                    const float x = (float) xOf ((double) p.at / rate), y = levelY (row, pointShownDb (ed, a, id, p));
+                    const bool held = pointDrag.on && pointDrag.areaId == a.id && p.key == pointDrag.key && (pointDrag.all || pointDrag.track == id);
+                    const float h = held ? 4.5f : 3.0f;
+                    g.setColour (juce::Colours::black.withAlpha (0.8f)); g.fillRect (x - h - 1.0f, y - h - 1.0f, 2.0f * h + 2.0f, 2.0f * h + 2.0f);
+                    g.setColour (held ? juce::Colours::white : bright); g.fillRect (x - h, y - h, 2.0f * h, 2.0f * h);
+                    if (held && pointDrag.track == id)                                    // what the one in the hand is at: its level and its time
+                    {
+                        const juce::String text = (p.db <= VolumeArea::kOff ? juce::String ("off") : (p.db > 0.0f ? "+" : "") + juce::String (p.db, 1) + " dB")
+                                                  + "   " + formatTimeShort ((double) p.at / rate, 2) + (pointDrag.all ? "   all tracks" : "");
+                        const juce::Font font (juce::FontOptions (11.0f, juce::Font::bold));
+                        const int w = juce::GlyphArrangement::getStringWidthInt (font, text) + 10;
+                        auto box = juce::Rectangle<int> ((int) x + 9, (int) y - 20, w, 15);
+                        if (box.getY() < bandH() + row * rowH + 1) box.setY ((int) y + 7);
+                        if (box.getRight() > clip.getRight() - 2) box.setX ((int) x - 9 - w);
+                        g.setColour (juce::Colours::black.withAlpha (0.8f)); g.fillRoundedRectangle (box.toFloat(), 3.0f);
+                        g.setColour (juce::Colours::white); g.setFont (font); g.drawText (text, box, juce::Justification::centred, false);
+                    }
+                }
+            }
+        }
+    }
+    /** The mouse went down on a point, or on the line (then the point is made there: on this track, or with Alt on every track of the change
+        whose line is there). A plain change gets its corners as points first (VolumeArea::makeDrawn: no sound changes). False: nothing to hold. */
+    bool beginPointDrag (EditDef& ed, const PointHit& h, const juce::MouseEvent& e, double rate)
+    {
+        auto* a = ed.findArea (h.areaId);
+        if (a == nullptr) return false;
+        if (app.isPlaying()) app.stopPlayback();                                         // (as a fade's corner: what plays was made before this)
+        pointDrag = {}; pointDrag.before = *a;
+        const bool all = e.mods.isAltDown();
+        a->makeDrawn (rate);
+        int key = h.key;
+        if (h.index < 0)
+        {
+            key = all ? a->addPointAll (h.at, rate) : 0;
+            if (key == 0) if (const int i = a->addPoint (h.track, h.at, rate); i >= 0) key = (*a->shapeOf (h.track))[(size_t) i].key;
+            if (key == 0) { *a = pointDrag.before; return false; }
+            pointDrag.added = true;
+        }
+        const int idx = a->indexOfKey (h.track, key);
+        if (idx < 0) { *a = pointDrag.before; return false; }
+        pointDrag.on = true; pointDrag.all = all; pointDrag.areaId = h.areaId; pointDrag.track = h.track; pointDrag.key = key; pointDrag.row = h.row;
+        pointDrag.base = *a;
+        pointDrag.shown0 = pointShownDb (ed, *a, h.track, (*a->shapeOf (h.track))[(size_t) idx]);
+        if (pointDrag.added) app.project.markDirty();
+        repaint();
+        return true;
+    }
+    /** The point goes with the mouse: along in time (never past the points either side of it) and up or down in level, as far as it is drawn
+        from where it was taken hold of - on its own track, or (Alt) on every track of the change, each by the same time and the same dB.
+        Nothing moves for the first 3 pixels either way, so a level can be changed without the time, and the time without the level. Shift: a
+        fifth of the way, for fine work. The first and the last point move in time only. */
+    void dragPointTo (EditDef& ed, const juce::MouseEvent& e, double rate)
+    {
+        auto* a = ed.findArea (pointDrag.areaId);
+        if (a == nullptr) { pointDrag = {}; return; }
+        const bool fine = e.mods.isShiftDown();
+        auto past = [fine] (int d) { const float v = d > 3 ? (float) (d - 3) : d < -3 ? (float) (d + 3) : 0.0f; return fine ? v * 0.2f : v; };
+        const float dx = past (e.getDistanceFromDragStartX()), dy = past (e.getDistanceFromDragStartY());
+        if (dx == 0.0f && dy == 0.0f && ! pointDrag.moved) return;
+        pointDrag.moved = true;
+        const auto dAt = (juce::int64) std::llround ((double) dx / pixelsPerSecond * rate);
+        float dDb = 0.0f; bool off = false;
+        if (dy != 0.0f)
+        {
+            const float now = levelAtY (pointDrag.row, levelY (pointDrag.row, pointDrag.shown0) + dy);
+            off = now <= VolumeArea::kOff;
+            dDb = now - juce::jmax (-48.0f, pointDrag.shown0);
+        }
+        *a = pointDrag.base;
+        auto moveOn = [&] (const juce::Uuid& track)
+        {
+            const int i = pointDrag.base.indexOfKey (track, pointDrag.key);
+            if (i < 0) return;
+            const auto bp = (*pointDrag.base.shapeOf (track))[(size_t) i];
+            float v = bp.db;
+            if (dy != 0.0f)
+            {
+                v = std::round ((juce::jmax (-48.0f, bp.db) + dDb) * 10.0f) / 10.0f;      // (in tenths of a dB)
+                if (v < -47.45f || (off && track == pointDrag.track)) v = VolumeArea::kOff;
+            }
+            a->movePoint (track, i, bp.at + dAt, v);
+        };
+        if (pointDrag.all) { std::vector<juce::Uuid> ids; for (auto& sh : pointDrag.base.shapes) ids.push_back (sh.first); for (auto& id : ids) moveOn (id); }
+        else moveOn (pointDrag.track);
+        app.project.markDirty(); repaint();
+    }
+    /** The mouse let go: one undo step for the whole drag. A click on a point that moved nothing leaves the change as it was (a plain one stays
+        plain); a track whose points are all back at 0 dB is no longer part of the change, and a change with no track left is gone. */
+    void endPointDrag()
+    {
+        const auto d = pointDrag; pointDrag = {};
+        auto* ed = edit();
+        auto* a = ed != nullptr ? ed->findArea (d.areaId) : nullptr;
+        const bool changed = d.added || d.moved;
+        if (a != nullptr)
+        {
+            if (! changed) *a = d.before;
+            else { a->tidy(); if (a->isEmpty()) ed->areas.erase (ed->areas.begin() + (a - ed->areas.data())); }
+        }
+        if (changed) app.project.changed();
+        repaint();
+    }
+    /** What is done to a point from its menu, or from the box its level is typed into: 'what' 1 - taken away on its track, 2 - on every track,
+        3 - its level set to 'db', 4 - the whole change back to its plain shape, 6 - the whole change taken away. One undo step. */
+    void changePoint (const PointHit& h, int what, float db = 0.0f)
+    {
+        auto* ed = edit();
+        auto* a = ed != nullptr ? ed->findArea (h.areaId) : nullptr;
+        if (a == nullptr) return;
+        const double rate = juce::jmax (1.0, ed->sampleRate);
+        if (what == 6) { ed->areas.erase (ed->areas.begin() + (a - ed->areas.data())); app.project.changed(); repaint(); return; }
+        if (what == 4) { a->makePlain(); if (a->isEmpty()) ed->areas.erase (ed->areas.begin() + (a - ed->areas.data())); app.project.changed(); repaint(); return; }
+        a->makeDrawn (rate);
+        if (what == 3) { if (const int i = a->indexOfKey (h.track, h.key); i >= 0) a->movePoint (h.track, i, (*a->shapeOf (h.track))[(size_t) i].at, db); }
+        else
+        {
+            std::vector<juce::Uuid> ids;
+            if (what == 2) for (auto& sh : a->shapes) ids.push_back (sh.first); else ids.push_back (h.track);
+            for (auto& id : ids) a->removePoint (id, a->indexOfKey (id, h.key));
+        }
+        a->tidy();
+        if (a->isEmpty()) ed->areas.erase (ed->areas.begin() + (a - ed->areas.data()));
+        app.project.changed(); repaint();
+    }
+    /** Double-click a point (or "Type its level..." in its menu): its level typed in, in dB ("-inf" or "off": silent). */
+    void askPointLevel (const PointHit& h)
+    {
+        auto* ed = edit();
+        const auto* a = ed != nullptr ? ed->findArea (h.areaId) : nullptr;
+        if (a == nullptr) return;
+        const auto pts = a->pointsOf (h.track, juce::jmax (1.0, ed->sampleRate));
+        if (! juce::isPositiveAndBelow (h.index, (int) pts.size())) return;
+        if (h.index == 0 || h.index + 1 == (int) pts.size()) { showVolumeArea (app, editId, h.areaId); return; }     // (where it begins and ends: no level of its own - a double-click there opens the adjustment, as it always did)
+        const float was = pts[(size_t) h.index].db;
+        auto* aw = new juce::AlertWindow ("Level of this point", app.project.nodeName (h.track) + ": dB against the level round the adjustment (0 = no change, -inf = silent).",
+                                          juce::MessageBoxIconType::NoIcon, place::anchor());
+        aw->addTextEditor ("db", was <= VolumeArea::kOff ? juce::String ("-inf") : juce::String (was, 1));
+        aw->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
+        aw->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+        juce::Component::SafePointer<EditTimeline> safe (this);
+        const auto hit = h;
+        aw->enterModalState (true, juce::ModalCallbackFunction::create ([aw, safe, hit] (int res)
+        {
+            const auto text = aw->getTextEditorContents ("db").trim().replaceCharacter (',', '.').upToFirstOccurrenceOf ("d", false, true).trim();
+            delete aw;
+            if (res != 1 || safe == nullptr || text.isEmpty()) return;
+            const bool silent = text.containsIgnoreCase ("inf") || text.equalsIgnoreCase ("off");
+            if (! silent && ! text.containsOnly ("+-0123456789.")) { safe->app.setNotice ("\"" + text + "\" is not a level: the point is as it was."); return; }
+            safe->changePoint (hit, 3, silent ? VolumeArea::kOff : (float) text.getDoubleValue());
+        }));
+    }
+    /** Right-click on a point. */
+    void showPointMenu (const PointHit& h)
+    {
+        auto* ed = edit();
+        const auto* a = ed != nullptr ? ed->findArea (h.areaId) : nullptr;
+        if (a == nullptr) return;
+        const auto pts = a->pointsOf (h.track, juce::jmax (1.0, ed->sampleRate));
+        const bool inner = h.index > 0 && h.index + 1 < (int) pts.size();
+        int tracksOn = 0; for (auto& d : a->db) if (a->touches (d.first)) ++tracksOn;
+        juce::PopupMenu m;
+        m.addSectionHeader ("Volume adjustment: " + app.project.nodeName (h.track));
+        m.addItem (1, "Remove this point", inner);
+        m.addItem (2, "Remove this point on every track", inner && tracksOn > 1);
+        m.addItem (3, "Type its level...", inner);
+        m.addSeparator();
+        m.addItem (4, "Back to the plain shape (takes the points away)", a->drawn());
+        m.addItem (5, "Change this volume adjustment...");
+        m.addItem (6, "Remove this volume adjustment");
+        juce::Component::SafePointer<EditTimeline> safe (this);
+        const auto hit = h; auto* appPtr = &app; const auto eid = editId;
+        m.showMenuAsync (juce::PopupMenu::Options(), [safe, hit, appPtr, eid] (int r)
+        {
+            if (r == 0 || safe == nullptr) return;
+            if (r == 3) safe->askPointLevel (hit);
+            else if (r == 5) showVolumeArea (*appPtr, eid, hit.areaId);
+            else safe->changePoint (hit, r);
+        });
+    }
+    /** For the small-screen check (4.2.25): a -12 dB change over the middle of the edit's first two tracks, worked on with the events a hand
+        would send - a corner of one track dragged (that track only), the same with Alt (both tracks, by the same amount), a click on the line (a
+        point there, no level changed), a click on a point (nothing), a point taken away - and what came of each written to the log. */
+    void checkPoints()
+    {
+        auto* ed = edit();
+        const auto rt = rowTracks();
+        if (ed == nullptr || ed->regions.empty() || ed->sampleRate <= 0.0 || rt.size() < 2 || rowH < 18) { juce::Logger::writeToLog ("check: volume points - WRONG: no edit with two track rows to try them on"); return; }
+        const double rate = ed->sampleRate;
+        const auto len = ed->lengthSamples();
+        const auto tA = rt[0].id, tB = rt[1].id;
+        ed->areas.clear();
+        { VolumeArea a; a.id = juce::Uuid(); a.from = len * 3 / 10; a.to = len * 7 / 10; a.fadeIn = a.fadeOut = (double) len / rate * 0.05; a.setDb (tA, -12.0f); a.setDb (tB, -12.0f); ed->areas.push_back (a); }
+        const auto id = ed->areas[0].id;
+        auto A = [&] () -> VolumeArea& { return *ed->findArea (id); };
+        const int visW = juce::jmax (100, viewport.getMaximumVisibleWidth() - kNameW);
+        pixelsPerSecond = juce::jlimit (1.0, 800.0, (double) visW / juce::jmax (0.5, (double) len / rate));      // (the whole edit in view)
+        updateSize(); viewport.setViewPosition (0, viewport.getViewPositionY());
+        auto ev = [this] (juce::Point<int> at, juce::Point<int> down, bool alt)
+        {
+            const auto now = juce::Time::getCurrentTime();
+            return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), at.toFloat(), juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier | (alt ? juce::ModifierKeys::altModifier : 0)),
+                                     juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, juce::MouseInputSource::defaultRotation,
+                                     juce::MouseInputSource::defaultTiltX, juce::MouseInputSource::defaultTiltY, this, this, now, down.toFloat(), now, 1, at != down);
+        };
+        auto drag = [&] (juce::Point<int> from, int dx, int dy, bool alt)
+        {
+            mouseDown (ev (from, from, alt));
+            if (dx != 0 || dy != 0) { mouseDrag (ev (from.translated (dx / 2, dy / 2), from, alt)); mouseDrag (ev (from.translated (dx, dy), from, alt)); }
+            mouseUp (ev (from.translated (dx, dy), from, alt));
+        };
+        auto at = [&] (int row, int index)                                              // where a point of a row's track is drawn
+        {
+            const auto pts = A().pointsOf (rt[(size_t) row].id, rate);
+            const auto& p = pts[(size_t) juce::jlimit (0, (int) pts.size() - 1, index)];
+            return juce::Point<int> (xOf ((double) p.at / rate), juce::roundToInt (levelY (row, pointShownDb (*ed, A(), rt[(size_t) row].id, p))));
+        };
+        auto pt = [&] (const juce::Uuid& t, int index) { const auto pts = A().pointsOf (t, rate); return pts[(size_t) juce::jlimit (0, (int) pts.size() - 1, index)]; };
+        auto say = [] (const juce::String& did, bool ok) { juce::Logger::writeToLog ("check: volume points - " + did + (ok ? ": as it should be" : ": WRONG")); };
+        const auto pieces = ed->regions.size(); const double head = ed->playheadSeconds;
+        bool scale = true;                                                               // the scale the levels are drawn on, there and back
+        for (float db : { -45.0f, -30.0f, -12.0f, -6.0f, 0.0f, 3.0f, 12.0f, 20.0f, 36.0f }) scale = scale && std::abs (levelOfFrac (levelFrac (db)) - db) < 0.05f;
+        say ("the scale of the level line: 12 dB at " + juce::String (levelFrac (12.0f), 2) + " of the way to the edge, -48 dB just short of it, off on it; a level there and back is the same",
+             scale && levelOfFrac (-1.0f) == VolumeArea::kOff && levelFrac (-100.0f) == -1.0f && levelFrac (-12.0f) > -0.81f && levelFrac (-30.0f) < levelFrac (-12.0f));
+        // a click on a corner: nothing - the change stays plain
+        drag (at (0, 1), 0, 0, false);
+        say ("a click on a corner: nothing changed (still a plain change)", ! A().drawn() && A().dbOf (tA) == -12.0f);
+        // one track's corner dragged: later and higher, that track only
+        const auto a1 = pt (tA, 1), b1 = pt (tB, 1);
+        const int dx = juce::jmax (12, xOf ((double) pt (tA, 2).at / rate) - xOf ((double) a1.at / rate)) / 4;
+        const int up = juce::jmax (6, (int) (levelReach() * 0.3f));
+        drag (at (0, 1), dx + 3, -(up + 3), false);
+        const auto a1n = pt (tA, 1), b1n = pt (tB, 1);
+        const float under = levelUnder (*ed, tA, a1.at, id);                                 // (the piece's own level there: the point is drawn on top of it)
+        const float want = levelAtY (0, levelY (0, under - 12.0f) - (float) up) - under;
+        say ("a corner of the first track dragged " + juce::String (dx) + " px later and " + juce::String (up) + " px up: " + juce::String ((double) (a1n.at - a1.at) / rate, 2) + " s later, at "
+             + juce::String (a1n.db, 1) + " dB (" + juce::String (want, 1) + " is where the mouse went); the second track's as it was (" + juce::String (b1n.db, 1) + " dB)",
+             A().drawn() && std::abs (xOf ((double) a1n.at / rate) - xOf ((double) a1.at / rate) - dx) <= 1 && std::abs (a1n.db - want) <= 0.11f && a1n.db > -11.9f && b1n.at == b1.at && b1n.db == b1.db);
+        // Alt + drag on the second track's third corner: both tracks, the same time and the same dB
+        const auto a2 = pt (tA, 2), b2 = pt (tB, 2);
+        drag (at (1, 2), -(dx + 3), -(up + 3), true);
+        const auto a2n = pt (tA, 2), b2n = pt (tB, 2);
+        say ("Alt + drag on the second track's third corner, " + juce::String (dx) + " px earlier and " + juce::String (up) + " px up: both tracks " + juce::String ((double) (b2.at - b2n.at) / rate, 2)
+             + " s earlier, to " + juce::String (b2n.db, 1) + " and " + juce::String (a2n.db, 1) + " dB",
+             b2n.at < b2.at && a2n.at - a2.at == b2n.at - b2.at && std::abs ((a2n.db - a2.db) - (b2n.db - b2.db)) < 0.051f && b2n.db > b2.db + 1.0f);
+        // a click on the line between two points: a point there, on that track, and nothing heard of it
+        {
+            const auto mid = (pt (tA, 1).at + pt (tA, 2).at) / 2;
+            const float before = ed->areaGainAt (tA, mid), beforeEarly = ed->areaGainAt (tA, (pt (tA, 0).at + pt (tA, 1).at) / 2);
+            const float own = VolumeArea::gainOf (A().pointsOf (tA, rate), mid);
+            const juce::Point<int> on (xOf ((double) mid / rate), juce::roundToInt (levelY (0, levelUnder (*ed, tA, mid, id) + juce::Decibels::gainToDecibels (own, -100.0f))));
+            const auto nA = A().pointsOf (tA, rate).size(), nB = A().pointsOf (tB, rate).size();
+            drag (on, 0, 0, false);
+            say ("a click on the first track's line between two points: " + juce::String ((int) (A().pointsOf (tA, rate).size() - nA)) + " new point there, the second track's as they were, the level there as it was",
+                 A().pointsOf (tA, rate).size() == nA + 1 && A().pointsOf (tB, rate).size() == nB && std::abs (ed->areaGainAt (tA, mid) - before) < 1.0e-3f
+                 && std::abs (ed->areaGainAt (tA, (pt (tA, 0).at + pt (tA, 1).at) / 2) - beforeEarly) < 1.0e-4f);
+            // ... dragged down past the bottom of the row: off
+            drag (at (0, 2), 0, rowH, false);
+            say ("that point dragged down past the edge of the row: " + (pt (tA, 2).db <= VolumeArea::kOff ? juce::String ("off") : juce::String (pt (tA, 2).db, 1) + " dB"), pt (tA, 2).db <= VolumeArea::kOff && ed->areaGainAt (tA, mid) == 0.0f);
+            // ... and taken away again (as its menu does)
+            const auto pts = A().pointsOf (tA, rate);
+            changePoint ({ id, tA, 0, 2, pts[2].key, pts[2].at }, 1);
+            say ("that point taken away: the first track has " + juce::String ((int) A().pointsOf (tA, rate).size()) + " points again", A().pointsOf (tA, rate).size() == nA);
+        }
+        // Alt + click on the line: a point on every track
+        {
+            const auto mid = (pt (tB, 1).at + pt (tB, 2).at) / 2;
+            const float own = VolumeArea::gainOf (A().pointsOf (tB, rate), mid);
+            const juce::Point<int> on (xOf ((double) mid / rate), juce::roundToInt (levelY (1, levelUnder (*ed, tB, mid, id) + juce::Decibels::gainToDecibels (own, -100.0f))));
+            const auto wasA = A().pointsOf (tA, rate), wasB = A().pointsOf (tB, rate);
+            drag (on, 0, 0, true);
+            const auto pa = A().pointsOf (tA, rate), pb = A().pointsOf (tB, rate);
+            bool together = false;                                                       // a point new to each track, at one time and with one number
+            for (auto& x : pa)
+            {
+                bool isNew = true; for (auto& o : wasA) isNew = isNew && o.key != x.key;
+                if (isNew) for (auto& y : pb) { bool newB = true; for (auto& o : wasB) newB = newB && o.key != y.key; together = together || (newB && y.key == x.key && y.at == x.at && std::abs (xOf ((double) x.at / rate) - on.x) <= 1); }
+            }
+            say ("Alt + click on the second track's line: " + juce::String ((int) (pa.size() - wasA.size())) + " new point on the first track and " + juce::String ((int) (pb.size() - wasB.size()))
+                 + " on the second, at the same time", pa.size() == wasA.size() + 1 && pb.size() == wasB.size() + 1 && together);
+        }
+        say ("through all of it: the pieces and the playhead as they were", ed->regions.size() == pieces && ed->playheadSeconds == head && ed->areas.size() == 1);
+        app.project.changed();
+        repaint();
+    }
+
     /** 3.18.5: a volume change, as the double-click and the right-click menu open it: the piece it is in, where, and its group. */
     struct GainHit { juce::Uuid regionId; juce::int64 at = 0; juce::String group; juce::Uuid areaId = juce::Uuid::null(); };     // (3.50.0: areaId - a volume area of the edit; the rest: a change from before, in a piece)
     /** 3.45.0: one volume change as it is drawn - a lone change, or every point of a "between the 1/2 marks" change (its group, across pieces): where it
@@ -4185,6 +4589,7 @@ private:
             GainUnit u; u.hit = hit;
             u.x0 = xOf ((double) a.from / rate); u.x1 = juce::jmax (u.x0 + 3, xOf ((double) a.to / rate));
             juce::int64 fin = 0, fout = 0; a.fades (rate, fin, fout);
+            if (a.drawn()) fin = fout = 0;                                              // (4.2.25: drawn by hand - its glides are whatever its points make them)
             const int inPx = (int) ((double) fin / rate * pixelsPerSecond), outPx = (int) ((double) fout / rate * pixelsPerSecond);
             u.points.push_back ({ u.x0, inPx, true });
             u.points.push_back ({ u.x1 - outPx, outPx, true });
@@ -4592,6 +4997,14 @@ private:
     bool insertDrag = false, insertSnapped = true; int insertShownX = 0, insertDragIndex = 0, insertGrab = 0; juce::int64 insertDragSample = 0;                 // the insert flag being dragged
     juce::Uuid shuffleId = juce::Uuid::null(); juce::int64 shuffleGrab = 0, shuffleSample = 0, shuffleGhost = 0; bool shuffleMoved = false; int shuffleStartX = 0;     // a piece being shuffled by its banner (null: none; see clipMoveRegion)
     int fadeDrag = 0; juce::Uuid fadeId; double fadeBase = 0.0;      // dragging a piece's fade-in (1) or fade-out (2) from its corner
+    /** 4.2.25: a point of a volume change in the hand (beginPointDrag / dragPointTo / endPointDrag). */
+    struct PointDrag
+    {
+        bool on = false, all = false, added = false, moved = false;  // all: Alt - the same point on every track of the change; added: it was made by this click
+        juce::Uuid areaId, track; int key = 0, row = 0;
+        VolumeArea before, base;                                     // the change before the mouse went down; and with the point in it, before it was moved
+        float shown0 = 0.0f;                                         // the level the point was drawn at when it was taken hold of
+    } pointDrag;
     juce::VBlankAttachment vblank { this, [this] { movePlayhead(); } };     // (last, so everything it uses exists first)
 };
 

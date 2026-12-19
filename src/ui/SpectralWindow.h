@@ -146,6 +146,10 @@ struct RepairContext
     std::function<void (double fromSec, double toSec, bool loop)> play;                 // message thread: plays from..to (seconds from the start of the area), optionally looped
     std::function<void (bool)> setLooping, hold;                                        // message thread
     std::function<double()> position;                                                   // message thread: seconds from the start of the area, or < 0 when this is not playing
+    /** 4.2.25, Play band (asked for on 18 December 2026: "a button that plays just the audio at the frequencies selected"): message thread. running
+        false - the NEXT play() is heard through loHz .. hiHz only (0, 0: the whole sound, and a band no play has taken is taken back); running true -
+        the band of the play that is running changes to this one (the box dragged while it plays). Null: this window cannot do it, and has no button. */
+    std::function<void (double loHz, double hiHz, bool running)> band;
     std::function<void (std::function<bool()>)> pairWritten;                            // one stream window of an OUT / IN pair: 'Write back' only makes this stream ready (the pair puts both into the edit together)
     std::vector<denoise::Profile> roomMono;                                             // the project's room tone for each picture track (the mono mix; an invalid profile = none for that track)
     juce::String roomSource;                                                            // where the project's room tone came from ("" = none learned)
@@ -2131,6 +2135,7 @@ public:
     void checkStep (const juce::String& what) override
     {
         if (what == "channels") { if (scanned && ! running) checkChannels (0); return; }      // (4.2.21: the channels in the picture, through a fix, Undo, Redo and Show before)
+        if (what == "band-level") { if (scanned && ! running) checkBandLevel (0); return; }   // (4.2.25: Play band, and the consonant in the box quieter)
         if (what != "fix" || ! scanned || running) return;
         FixSpec fx; fx.kind = FixSpec::Kind::Patch; fx.f0 = 800.0; fx.f1 = 3000.0;
         const auto len = (juce::int64) std::llround (seconds() * ctx.rate);
@@ -2238,6 +2243,13 @@ public:
         playBtn.onClick = [this] { playPressed(); };
         stopBtn.onClick = [this] { if (ctx.stop) ctx.stop(); };
         loopBtn.onClick = [this] { if (! isPlayingNow()) return; if (loopBtn.getToggleState()) playPressed(); else if (ctx.setLooping) ctx.setLooping (false); };
+        // 4.2.25: Play band - what is played is heard through the box's pitch range only
+        bandBtn.setClickingTogglesState (true); bandBtn.setColour (juce::TextButton::buttonOnColourId, theme::accent); bandBtn.setWantsKeyboardFocus (false);
+        bandBtn.setTooltip ("Play band: plays what is in view, but only the pitch range of the box - everything above and below it is filtered out (a box from 500 Hz to 1 kHz: only that band is heard). "
+                            "It stays on, lit, for every play from this window until you press it again; drag the box while it plays and the band follows. It only changes what you hear: "
+                            "the audio and the fixes are not touched. Key: F");
+        bandBtn.onClick = [this] { bandPressed(); };
+        addChildComponent (bandBtn); bandBtn.setVisible (ctx.band != nullptr);
         hearBox.onChange = [this] { if (isPlayingNow()) playPressed(); };
         ticker.owner = this; ticker.startTimerHz (30);
         if (ctx.hold) ctx.hold (true);
@@ -2273,7 +2285,7 @@ public:
         close.setTooltip ("Closes the window and puts everything back as it was (nothing is kept).");
         revertBtn.setTooltip ("Takes the last fix off again. Press it again to take off the one before.");
         compareBtn.setTooltip ("Switches the picture between the original and the repaired sound.");
-        view.onSelection = [this] { refreshControls(); invalidate(); };
+        view.onSelection = [this] { refreshControls(); invalidate(); if (bandOn() && isPlayingNow()) ctx.band (view.selF0(), view.selF1(), true); };      // (4.2.25: the band that is playing follows the box)
         setupTabs();
         setupConsonants();
         loadControls();
@@ -2337,7 +2349,7 @@ public:
         if (p.containsKey (prefKey ("multi"))) multiBtn.setToggleState (p.getBoolValue (prefKey ("multi")), juce::dontSendNotification);
         if (p.containsKey (prefKey ("link"))) linkBtn.setToggleState (p.getBoolValue (prefKey ("link")), juce::dontSendNotification);
         if (p.containsKey (prefKey ("roll"))) view.setRoll (p.getDoubleValue (prefKey ("roll")));
-        num ("consLevel", level);
+        num ("consLevel", level); num ("consBoxLevel", boxLevel);
         if (p.containsKey (prefKey ("humHard"))) humPanel.setHardness (p.getDoubleValue (prefKey ("humHard")));
         tab = juce::jlimit (0, (int) kTabCount - 1, p.getIntValue (prefKey ("tab"), kTabTouch)); lightTab();
         const int sc = scaleBox.getSelectedId();
@@ -2351,7 +2363,7 @@ public:
         p.setValue (prefKey ("method"), methodBox.getSelectedId()); p.setValue (prefKey ("bands"), bandsBox.getSelectedId()); p.setValue (prefKey ("dir"), dirBox.getSelectedId());
         p.setValue (prefKey ("scale"), scaleBox.getSelectedId()); p.setValue (prefKey ("detail"), detailBox.getSelectedId());
         p.setValue (prefKey ("multi"), multiBtn.getToggleState()); p.setValue (prefKey ("link"), linkBtn.getToggleState()); p.setValue (prefKey ("roll"), view.rollValue()); p.setValue (prefKey ("tab"), tab);
-        p.setValue (prefKey ("consLevel"), level.getValue());
+        p.setValue (prefKey ("consLevel"), level.getValue()); p.setValue (prefKey ("consBoxLevel"), boxLevel.getValue());
         p.setValue (prefKey ("humHard"), humPanel.hardness());
     }
     /** Closing (Cancel, the X or Escape) with fixes made but not written back asks first (they used to go without a word - Escape is easily pressed).
@@ -2386,7 +2398,7 @@ public:
     static constexpr int sliderW = 140;                                           // a slider with its number: short on purpose
     static constexpr int kChoicesW = 184 + 8 + 180 + 8 + 108 + 8 + 142 + 8 + 112;                       // the five choices of ReTouch in a row
     static constexpr int kAmountsW = (58 + sliderW) + kCapGap + (116 + sliderW) + kCapGap + (100 + sliderW) + 3 * 26 + kCapGap + 16 + kActionW;   // its three sliders (L C R after the last) and the button in a row
-    static constexpr int kListenW = 70 + 6 + 60 + 6 + 64 + 12 + 62 + 170, kBarMinW = 90, kFixesW = 120 + 8 + 70 + 6 + 64 + 8 + 176 + 8 + 96;      // (3.81.0: + Redo)
+    static constexpr int kListenW = 70 + 6 + 60 + 6 + 64 + 6 + 92 + 12 + 62 + 170, kBarMinW = 90, kFixesW = 120 + 8 + 70 + 6 + 64 + 8 + 176 + 8 + 96;      // (3.81.0: + Redo)
     int tab = kTabTouch;
     juce::TextButton tabBtn[kTabCount];
     juce::Label gainHint;
@@ -2415,7 +2427,7 @@ public:
             case kTabGain:    return { &gainBtn, &gainHint, &gainCap, &gainSlider };
             case kTabClick:   return { &sensCap, &sens, &declickBtn };
             case kTabConsonant: return { &copyBtn, &copyMoveBtn, &consHint, &consCap, &consBox, &renameBtn, &forgetBtn, &levelCap, &level,
-                                         &nudgeCap, &nudgeL5, &nudgeL1, &nudgeRead, &nudgeR1, &nudgeR5, &pasteBtn };
+                                         &nudgeCap, &nudgeL5, &nudgeL1, &nudgeRead, &nudgeR1, &nudgeR5, &pasteBtn, &boxLevelCap, &boxLevel, &boxLevelBtn };
             case kTabHum:     return { &humPanel, &dehumBtn };
             default:          return { &amountCap, &amount, &residualCap, &residual, &roomBtn, &roomCap, &denoiseBtn, &quietBox };
         }
@@ -2506,7 +2518,10 @@ public:
             case kTabConsonant:
             {   // copy; the kept ones; then the level, the nudge and Paste (in the action corner)
                 auto r0 = rowOf (in, 0);
-                putLeft (r0, copyBtn, 150); putLeft (r0, copyMoveBtn, 150, 12); consHint.setBounds (r0);
+                putLeft (r0, copyBtn, 150); putLeft (r0, copyMoveBtn, 150, 12);
+                boxLevelCap.setBounds (r0.removeFromLeft (66)); boxLevel.setBounds (r0.removeFromLeft (sliderW)); r0.removeFromLeft (6);      // 4.2.25: the consonant in the box quieter / louder
+                putLeft (r0, boxLevelBtn, 124, 12);
+                consHint.setBounds (r0);
                 auto r1 = rowOf (in, 1);
                 consCap.setBounds (r1.removeFromLeft (44)); r1.removeFromLeft (4);
                 forgetBtn.setBounds (r1.removeFromRight (70)); r1.removeFromRight (6); renameBtn.setBounds (r1.removeFromRight (84)); r1.removeFromRight (8);
@@ -2560,7 +2575,8 @@ public:
         if (trRows == 1) placeFixes (row.removeFromRight (kFixesW));
         playBtn.setBounds (row.removeFromLeft (70)); row.removeFromLeft (6);
         stopBtn.setBounds (row.removeFromLeft (60)); row.removeFromLeft (6);
-        loopBtn.setBounds (row.removeFromLeft (64)); row.removeFromLeft (12);
+        loopBtn.setBounds (row.removeFromLeft (64)); row.removeFromLeft (ctx.band != nullptr ? 6 : 12);
+        if (ctx.band != nullptr) { bandBtn.setBounds (row.removeFromLeft (92)); row.removeFromLeft (12); }      // (4.2.25)
         hearCap.setBounds (row.removeFromLeft (62)); hearBox.setBounds (row.removeFromLeft (170)); row.removeFromLeft (8);
         bar.setBounds (row.withTrimmedRight (trRows == 1 ? 16 : 0).reduced (0, 3));                      // (the progress bar of a scan or a fix, shown only while it runs)
         if (trRows == 2) placeFixes ({ area.getX(), row.getBottom() + kRowGap, area.getWidth(), kTransportH });
@@ -2652,6 +2668,12 @@ protected:
             selectTab (kTabConsonant);
             return true;
         }
+        if ((k.getTextCharacter() == 'f' || k.getTextCharacter() == 'F') && ! k.getModifiers().isAnyModifierKeyDown() && ctx.band != nullptr)      // 4.2.25: F - Play band (the box's frequencies only; B is the brush)
+        {
+            bandBtn.setToggleState (! bandBtn.getToggleState(), juce::dontSendNotification);
+            bandPressed();
+            return true;
+        }
         if ((k.getTextCharacter() == 'p' || k.getTextCharacter() == 'P') && ! k.getModifiers().isAnyModifierKeyDown())      // P: paste the chosen consonant at the playhead
         {
             selectTab (kTabConsonant);
@@ -2734,13 +2756,35 @@ private:
     /** What is played: the part of the picture that is in view (zoom in to hear less, out to hear more), not just the box. */
     void playRange()
     {
+        const bool band = bandOn();                                              // 4.2.25: Play band - this play through the box's pitch range only
+        if (band) ctx.band (view.selF0(), view.selF1(), false);
         if (ctx.play) ctx.play (view.playFrom(), juce::jmin (seconds(), view.visT1()), loopBtn.getToggleState());
+        if (ctx.band) ctx.band (0.0, 0.0, false);                                // (a band that no play took - nothing started - is not left for whatever plays next)
+    }
+    /** 4.2.25: Play band is lit and there is a box whose pitch range it can play. */
+    bool bandOn() const { return ctx.band != nullptr && bandBtn.getToggleState() && view.hasSelection() && view.selF1() > view.selF0(); }
+    juce::String bandNote() const
+    {
+        return bandOn() ? " PLAY BAND: only " + juce::String ((int) std::lround (view.selF0())) + " - " + juce::String ((int) std::lround (view.selF1())) + " Hz is heard (press Play band again for the whole sound)." : juce::String();
+    }
+    /** The Play band button (key F). Lit: what is in view plays at once, through the box's band. Unlit: the whole sound again (a play that is running starts again whole). */
+    void bandPressed()
+    {
+        if (! scanned || running) { bandBtn.setToggleState (false, juce::dontSendNotification); return; }
+        if (bandBtn.getToggleState() && ! view.hasSelection())
+        {
+            bandBtn.setToggleState (false, juce::dontSendNotification);
+            status.setText ("Draw a box first: Play band plays only the pitch range of the box (from its bottom edge to its top edge).", juce::dontSendNotification);
+            return;
+        }
+        if (bandBtn.getToggleState() || isPlayingNow()) playPressed();
+        else status.setText ("Play band is off: Play plays the whole sound.", juce::dontSendNotification);
     }
     void playOriginal()
     {
         if (applied) { if (ctx.stop) ctx.stop(); if (ctx.unapply) ctx.unapply(); applied = false; }
         playRange();
-        status.setText ("Playing the ORIGINAL sound, the part you can see. The playhead is on the picture.", juce::dontSendNotification);
+        status.setText ("Playing the ORIGINAL sound, the part you can see. The playhead is on the picture." + bandNote(), juce::dontSendNotification);
         refreshControls();
     }
     void playRepaired()
@@ -2751,7 +2795,7 @@ private:
             applied = true;
         }
         playRange();
-        status.setText ("Playing the REPAIRED sound (through the repair). " + keepName() + " keeps it, Undo takes the last fix off, or draw another box and ReTouch / De-click again.", juce::dontSendNotification);
+        status.setText ("Playing the REPAIRED sound (through the repair). " + keepName() + " keeps it, Undo takes the last fix off, or draw another box and ReTouch / De-click again." + bandNote(), juce::dontSendNotification);
         refreshControls();
     }
     void startRepairedPlayback()
@@ -2807,7 +2851,7 @@ private:
         else info.setText (juce::String ("Nothing selected")
                            + (committed.empty() ? juce::String() : juce::String ("      ") + juce::String ((int) history.size()) + " fix(es) made"), juce::dontSendNotification);
         const bool ready = scanned && ! running;
-        playBtn.setEnabled (ready); stopBtn.setEnabled (ready); loopBtn.setEnabled (ready); hearBox.setEnabled (ready);
+        playBtn.setEnabled (ready); stopBtn.setEnabled (ready); loopBtn.setEnabled (ready); hearBox.setEnabled (ready); bandBtn.setEnabled (ready);
         previewBtn.setEnabled (ready && view.hasSelection()); declickBtn.setEnabled (ready); gainBtn.setEnabled (ready && view.hasSelection());
         denoiseBtn.setEnabled (ready && view.hasSelection() && haveRoomTone()); roomBtn.setEnabled (ready && view.hasSelection());
         dehumBtn.setEnabled (ready && humPanel.anyOn()); humPanel.setReady (ready, view.hasSelection());                     // 3.44.0
@@ -2828,6 +2872,7 @@ private:
         refreshConsonantList();
         const bool canCopy = ready && view.hasSelection() && ctx.readChannels != nullptr && ctx.keepConsonant != nullptr;
         copyBtn.setEnabled (canCopy); copyMoveBtn.setEnabled (canCopy);
+        boxLevelBtn.setEnabled (ready && view.hasSelection());                     // (4.2.25: nothing is kept, so fermata:Live's Fixer has it too)
         const bool haveSel = selectedConsonant() != nullptr;
         consBox.setEnabled (! consList.empty()); renameBtn.setEnabled (haveSel && ctx.renameConsonant != nullptr); forgetBtn.setEnabled (haveSel && ctx.forgetConsonant != nullptr);
         pasteBtn.setEnabled (ready && haveSel);
@@ -3383,6 +3428,7 @@ private:
     juce::Slider gainSlider; juce::Label gainCap;                                                             // 3.29.0: the Gain tab's amount, in the panel (G applies it at once)
     juce::TextButton playBtn { "Play" }, stopBtn { "Stop" };
     juce::ToggleButton loopBtn { "Loop" };
+    juce::TextButton bandBtn { "Play band" };                      // 4.2.25: lit - every play from this window through the box's pitch range only
     juce::Label hearCap; juce::ComboBox hearBox;
     bool prepared = false, applied = false, accepted = false, changedWhileRunning = false;
     size_t preparedOps = 0;                                        // how many changes the prepared files contain
@@ -3512,6 +3558,85 @@ private:
             if (self->running || self->pendingPic != nullptr) self->checkWhenIdle (next); else next();
         });
     }
+    /** For the small-screen check (4.2.25). Play band: what the button asks of the program - with stand-ins for the player, since nothing can be
+        heard there - with no box, with a box, with the box moved while it "plays", and switched off. Then the consonant's level: a box from 2 kHz
+        up in the middle of the picture, "In the box" at -6 dB, Change its level pressed - a fix like the others, the sound changed only round the
+        box, Undo takes it off. */
+    void checkBandLevel (int step)
+    {
+        auto log = [] (const juce::String& t, bool ok) { juce::Logger::writeToLog ("check: play band and consonant level - " + t + (ok ? ": as it should be" : ": WRONG")); };
+        auto next = [this, step] { checkWhenIdle ([this, step] { checkBandLevel (step + 1); }); };
+        const double len = seconds(), top = juce::jmin (16000.0, ctx.rate * 0.45);
+        switch (step)
+        {
+            case 0:
+            {
+                struct Said { juce::StringArray lines; bool playing = false; };
+                auto said = std::make_shared<Said>();
+                const auto play0 = ctx.play; const auto band0 = ctx.band; const auto pos0 = ctx.position; const auto stop0 = ctx.stop;
+                const bool had = ctx.band != nullptr;
+                ctx.band = [said] (double lo, double hi, bool running) { said->lines.add ((running ? "now " : "next ") + juce::String ((int) std::lround (lo)) + "-" + juce::String ((int) std::lround (hi))); };
+                ctx.play = [said] (double, double, bool) { said->lines.add ("play"); said->playing = true; };
+                ctx.stop = [said] { said->playing = false; };
+                ctx.position = [said] { return said->playing ? 0.5 : -1.0; };
+                view.clearSelection();
+                bandBtn.setToggleState (true, juce::dontSendNotification); bandPressed();
+                log (juce::String ("the button is ") + (had ? "there" : "NOT there") + "; pressed with no box: nothing is played and it is not lit", had && said->lines.isEmpty() && ! bandBtn.getToggleState());
+                view.selectBox (len * 0.4, len * 0.6, 500.0, 1000.0);
+                said->lines.clear();
+                bandBtn.setToggleState (true, juce::dontSendNotification); bandPressed();
+                log ("pressed with a box from 500 Hz to 1 kHz: " + said->lines.joinIntoString (", "),
+                     said->lines == juce::StringArray { "next 500-1000", "play", "next 0-0" } && bandBtn.getToggleState() && status.getText().contains ("500 - 1000 Hz"));
+                said->lines.clear();
+                view.selectBox (len * 0.4, len * 0.6, 2000.0, 4000.0);                    // the box moved while it plays: the band follows
+                log ("the box moved to 2 - 4 kHz while it plays: " + said->lines.joinIntoString (", "), said->lines.contains ("now 2000-4000") && ! said->lines.contains ("play"));
+                said->lines.clear();
+                playPressed();                                                             // Play (or Space) while it is lit: the band again
+                log ("Play while it is lit: " + said->lines.joinIntoString (", "), said->lines == juce::StringArray { "next 2000-4000", "play", "next 0-0" });
+                said->lines.clear();
+                bandBtn.setToggleState (false, juce::dontSendNotification); bandPressed();
+                log ("pressed again while it plays: " + said->lines.joinIntoString (", ") + " - the whole sound", said->lines == juce::StringArray { "play", "next 0-0" } && ! bandBtn.getToggleState());
+                ctx.play = play0; ctx.band = band0; ctx.position = pos0; ctx.stop = stop0;
+                // the consonant's level
+                selectTab (kTabConsonant);
+                view.selectBox (len * 0.45, len * 0.55, 2000.0, top);
+                boxLevel.setValue (-6.0, juce::dontSendNotification);
+                refreshControls();
+                log (juce::String ("the Consonants tab: \"In the box\" at ") + juce::String (boxLevel.getValue(), 1) + " dB, Change its level " + (boxLevelBtn.isEnabled() ? "ready" : "NOT ready") + ", its controls inside the panel",
+                     boxLevelBtn.isShowing() && boxLevelBtn.isEnabled() && boxLevel.isShowing() && contentR.contains (boxLevelBtn.getBounds()) && contentR.contains (boxLevel.getBounds())
+                     && ! boxLevelBtn.getBounds().intersects (copyMoveBtn.getBounds()) && boxLevelBtn.getWidth() >= 110);
+                changeConsonantLevel();
+                next(); break;
+            }
+            case 1:
+            {
+                const bool made = ! history.empty() && history.back().tracks != nullptr && origTracks != nullptr && history.back().tracks->size() == origTracks->size() && ! committed.empty();
+                bool every = made, outside = true; double most = 0.0;
+                if (made)
+                {
+                    const auto a = (juce::int64) std::llround ((len * 0.45 - 0.3) * ctx.rate), b = (juce::int64) std::llround ((len * 0.55 + 0.3) * ctx.rate);
+                    for (size_t i = 0; i < origTracks->size(); ++i)
+                    {
+                        const auto& now = (*origTracks)[i]; const auto& was = (*history.back().tracks)[i];
+                        bool changed = false;
+                        for (size_t n = 0; n < now.size() && n < was.size(); ++n)
+                            if (now[n] != was[n]) { changed = true; most = juce::jmax (most, (double) std::abs (now[n] - was[n])); if ((juce::int64) n < a || (juce::int64) n >= b) outside = false; }
+                        every = every && changed;
+                    }
+                }
+                const bool spec = made && committed.back().spec.repair.consonant && std::abs (committed.back().spec.repair.consonantKeep - consonants::levelGain (-6.0)) < 1.0e-9;
+                log (juce::String ("Change its level at -6 dB: a fix was made (") + (spec ? "the consonant's, with half of it put back" : "NOT the consonant's level") + "), the sound changed on "
+                     + (every ? "every track" : "NOT every track") + " by up to " + juce::String (most, 4) + ", and " + (outside ? "nowhere" : "ALSO") + " away from the box",
+                     made && spec && every && outside && most > 0.0 && status.getText().contains ("-6 dB"));
+                revert(); next(); break;
+            }
+            case 2:
+                log ("Undo: the sound as it was", history.empty());
+                selectTab (kTabConsonant); view.selectBox (len * 0.45, len * 0.55, 2000.0, top);      // (left on the Consonants tab with its box, for the picture)
+                break;
+            default: break;
+        }
+    }
     void checkChannels (int step)
     {
         auto log = [] (const juce::String& t, bool ok) { juce::Logger::writeToLog ("check: channels - " + t + (ok ? ": as it should be" : ": WRONG")); };
@@ -3574,6 +3699,7 @@ private:
     juce::Label consHint, consCap, levelCap, nudgeCap, nudgeRead;
     juce::ComboBox consBox;
     juce::Slider level;
+    juce::Label boxLevelCap; juce::Slider boxLevel; juce::TextButton boxLevelBtn { "Change its level" };      // 4.2.25: the consonant in the box quieter or louder
     std::vector<ConsonantDef> consList;                            // the project's kept consonants, as the list shows them
     juce::String consListKey;                                      // (what the list was made from: it is made again only when that changes)
     juce::Uuid consSel;                                            // the one chosen in the list
@@ -3623,6 +3749,17 @@ private:
         };
         nb (nudgeL5, -5, "The consonant just pasted 5 ms earlier (Shift + comma)."); nb (nudgeL1, -1, "The consonant just pasted 1 ms earlier (comma).");
         nb (nudgeR1, 1, "The consonant just pasted 1 ms later (full stop)."); nb (nudgeR5, 5, "The consonant just pasted 5 ms later (Shift + full stop).");
+        // 4.2.25: the consonant in the box quieter or louder (consonants::levelSpec)
+        label (boxLevelCap, "In the box");
+        boxLevel.setSliderStyle (juce::Slider::LinearHorizontal); boxLevel.setRange (consonants::kLevelMinDb, consonants::kLevelMaxDb, 0.5); boxLevel.setValue (-6.0, juce::dontSendNotification); boxLevel.setScrollWheelEnabled (false);
+        boxLevel.setTextBoxStyle (juce::Slider::TextBoxRight, false, 60, 22); boxLevel.setTextValueSuffix (" dB"); boxLevel.setDoubleClickReturnValue (true, -6.0);
+        boxLevel.setTooltip ("How much quieter (-) or louder (+) the consonant in the box becomes when you press Change its level. Only the consonant moves: the vowel and the room under it, and "
+                            "everything else in the box, stay as they are. Double-click: -6 dB.");
+        boxLevelBtn.setTooltip ("Makes the consonant in the box quieter or louder by the amount set, on EVERY track and channel, each by the same amount (an 's' that sticks out at the end of a phrase, say). "
+                               "It is the consonant the stray-consonant ReTouch finds in the box - what Copy consonant would keep - put back at that level; the rest of the box is not touched "
+                               "(Gain would turn the whole box down). Draw the box round the consonant from about 2 kHz up. Like the other fixes: Play to listen, Undo takes it off.");
+        boxLevelBtn.onClick = [this] { changeConsonantLevel(); };
+        addChildComponent (boxLevel); addChildComponent (boxLevelBtn); boxLevelBtn.setWantsKeyboardFocus (false);
         copyBtn.onClick = [this] { copyConsonant (false); };
         copyMoveBtn.onClick = [this] { copyConsonant (true); };
         renameBtn.onClick = [this] { renamePressed(); };
@@ -3630,6 +3767,20 @@ private:
         pasteBtn.onClick = [this] { pasteConsonant(); };
         pasteBtn.setColour (juce::TextButton::buttonColourId, theme::accent);
         for (auto* c : std::initializer_list<juce::Component*> { &copyBtn, &copyMoveBtn, &renameBtn, &forgetBtn, &pasteBtn, &consBox }) { addChildComponent (c); c->setWantsKeyboardFocus (false); }
+    }
+    /** 4.2.25 (asked for on 18 December 2026: "lower/boost the volume of the selected consonant across the multitrack ... the 's' at the end of the piece is
+        too loud, I want to quieten it without it doing the whole selected square, just quietening the consonant inside it"): the consonant the stray-consonant
+        ReTouch finds in the box, put back so many dB quieter or louder on every track (consonants::levelSpec). A fix like the others: Play, Undo, write back. */
+    void changeConsonantLevel()
+    {
+        if (! scanned || running || ! view.hasSelection()) return;
+        const double db = boxLevel.getValue();
+        if (std::abs (db) < 0.05) { status.setText ("0 dB changes nothing: set how much quieter (-) or louder (+) the consonant in the box should be.", juce::dontSendNotification); return; }
+        juce::int64 t0 = 0, t1 = 0;
+        const auto spec = consonants::levelSpec (buildSpec (t0, t1, 0), db);
+        if (t1 - t0 < (juce::int64) (0.005 * ctx.rate)) { status.setText ("The box is too short to hold a consonant.", juce::dontSendNotification); return; }
+        nextNote = "The consonant in the box is " + consonants::levelText (db) + " on every track; the rest of the box is as it was. ";
+        startFix (spec, t0, t1);
     }
     const ConsonantDef* selectedConsonant() const { for (auto& c : consList) if (c.id == consSel) return &c; return nullptr; }
     bool lastIsPaste() const { return ! committed.empty() && committed.back().spec.kind == FixSpec::Kind::Paste; }

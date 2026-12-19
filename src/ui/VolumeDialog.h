@@ -249,8 +249,13 @@ public:
         else { area.id = juce::Uuid(); area.setAround (st.from, juce::jmax (st.from, st.to), 0.3, st.markedOnly ? 0.3 : 0.0, rate, editEnd = e->lengthSamples()); }
         if (area.id.isNull()) area.id = juce::Uuid();
         editEnd = juce::jmax (e->lengthSamples(), area.to);       // (an area that already reaches past the end of the edit keeps its end)
-        area.flatPart (rate, flatFrom, flatTo);
-        { juce::int64 in = 0, out = 0; area.fades (rate, in, out); area.fadeIn = (double) in / rate; area.fadeOut = (double) out / rate; }      // (the fades as they are: two that had to share the area say what each got)
+        if (area.drawn()) { flatFrom = area.from; flatTo = area.to; }      // 4.2.25: drawn by hand - no From / To / fades of its own (see drawnNote)
+        else
+        {
+            area.flatPart (rate, flatFrom, flatTo);
+            juce::int64 in = 0, out = 0; area.fades (rate, in, out); area.fadeIn = (double) in / rate; area.fadeOut = (double) out / rate;      // (the fades as they are: two that had to share the area say what each got)
+        }
+        if (area.drawn()) note = (note.isNotEmpty() ? note + "\n" : juce::String()) + drawnNote();
         // the tracks offered: every track with audio under the area (a new area between the marks: of those, the marked ones), and any the area is on already
         for (auto& t : app.project.tracks)
         {
@@ -285,6 +290,7 @@ public:
         done_.setBounds (bottom.removeFromLeft (100).reduced (2)); cancel.setBounds (bottom.removeFromLeft (100).reduced (2));
         play.setBounds (bottom.removeFromRight (90).reduced (2));
         if (remove.isVisible()) remove.setBounds (bottom.removeFromRight (160).reduced (2));
+        if (plain.isVisible()) plain.setBounds (bottom.removeFromRight (156).reduced (2));
         r.removeFromBottom (6);
         auto times = r.removeFromBottom (26);
         auto field = [&times] (juce::Label& cap, int capW, juce::TextEditor& ed, int edW) { cap.setBounds (times.removeFromLeft (capW)); ed.setBounds (times.removeFromLeft (edW).reduced (0, 2)); times.removeFromLeft (12); };
@@ -331,6 +337,7 @@ private:
             const float d = area.dbOf (tracks[(size_t) i]);
             s->setValue (d <= VolumeArea::kOff ? -100.0 : (double) d, juce::dontSendNotification);
             s->onValueChange = [this] { pending = true; };
+            faderWas.push_back (s->getValue());
             content.addAndMakeVisible (*s);
             auto l = std::make_unique<juce::Label>();
             l->setText (app.project.nodeName (tracks[(size_t) i]), juce::dontSendNotification);
@@ -381,8 +388,17 @@ private:
         done_.setColour (juce::TextButton::buttonColourId, theme::accent);
         for (auto* b : { &play, &done_, &cancel }) addAndMakeVisible (b);
         addChildComponent (remove); remove.setVisible (existing);
+        // 4.2.25: a change drawn by hand - its start, its end and its glides are its points' (the four boxes are not for it); the faders move each
+        // track's whole shape; "Back to the plain shape" takes the points away
+        plain.setButtonText ("Back to the plain shape");
+        plain.setTooltip ("Takes the points away: the adjustment is the plain shape again - from where its points began to where they ended, each track at the level its points reached, "
+                          "with the fades it last had. From, To and the fades can then be typed here.");
+        plain.onClick = [this] { backToPlain(); };
+        addChildComponent (plain); plain.setVisible (area.drawn());
+        for (auto* ed : { &fromEd, &toEd, &fadeInEd, &fadeOutEd }) { ed->setEnabled (! area.drawn()); ed->setAlpha (area.drawn() ? 0.4f : 1.0f); }
+        for (auto* l : { &fromCap, &toCap, &fadeInCap, &fadeOutCap }) l->setAlpha (area.drawn() ? 0.4f : 1.0f);          // (greyed: they are the plain shape's)
         content.setSize (juce::jmax (1, n) * kColW, 330);
-        setSize (juce::jlimit (560, 1000, (n + 1) * kColW + 30), note.isNotEmpty() ? 616 : 556);
+        setSize (juce::jlimit (area.drawn() ? 660 : 560, 1000, (n + 1) * kColW + 30), note.isNotEmpty() ? 616 : 556);
         describe();
         startTimerHz (10);                                       // (a fader being dragged is heard as it moves, ten times a second)
     }
@@ -435,8 +451,14 @@ private:
         pending = false;
         auto* e = app.project.findEdit (editId);
         if (e == nullptr) return;
-        readFields();
-        for (size_t i = 0; i < faders.size(); ++i) area.setDb (tracks[i], faders[i]->getValue() <= -99.9 ? VolumeArea::kOff : (float) faders[i]->getValue());
+        if (! area.drawn()) readFields();
+        for (size_t i = 0; i < faders.size(); ++i)
+        {
+            const double v = faders[i]->getValue();
+            if (area.drawn() && i < faderWas.size() && std::abs (v - faderWas[i]) < 0.05) continue;      // (4.2.25, drawn by hand: a fader that was not moved leaves its track's points exactly as they are)
+            area.setDb (tracks[i], v <= -99.9 ? VolumeArea::kOff : (float) v);
+            if (i < faderWas.size()) faderWas[i] = v;
+        }
         auto* live = e->findArea (area.id);
         if (area.isEmpty()) { if (live != nullptr) e->areas.erase (e->areas.begin() + (live - e->areas.data())); }
         else if (live != nullptr) *live = area;
@@ -464,6 +486,15 @@ private:
         }
         int pieces = 0;
         if (auto* e = app.project.findEdit (editId)) for (auto& r : e->regions) if (r.endSample() > area.from && r.startSample < area.to) ++pieces;
+        if (area.drawn())                                          // 4.2.25
+        {
+            int pts = 0; for (auto& sh : area.shapes) pts += (int) sh.second.size();
+            text << "\nDrawn by hand: " << pts << " points on " << (int) area.shapes.size() << (area.shapes.size() == 1 ? " track" : " tracks") << ", from " << formatTimeShort ((double) area.from / rate, 2)
+                 << " to " << formatTimeShort ((double) area.to / rate, 2) << " (" << juce::String ((double) (area.to - area.from) / rate, 2) << " s), over " << pieces << (pieces == 1 ? " piece." : " pieces.")
+                 << "\nThe figures are the level each track's points reach.";
+            summary.setText (text, juce::dontSendNotification);
+            return;
+        }
         juce::int64 in = 0, out = 0; area.fades (rate, in, out);
         text << "\nAt that level from " << formatTimeShort ((double) flatFrom / rate, 2) << " to " << formatTimeShort ((double) flatTo / rate, 2)
              << " (" << juce::String ((double) (flatTo - flatFrom) / rate, 2) << " s)."
@@ -471,6 +502,35 @@ private:
              << juce::String ((double) (area.to - area.from) / rate, 2) << " s in all, over " << pieces << (pieces == 1 ? " piece." : " pieces.");
         if (badField.isNotEmpty()) text << "   (" << badField << " could not be read: it is as it was.)";
         summary.setText (text, juce::dontSendNotification);
+    }
+
+    /** 4.2.25: what the box says about a change drawn by hand. */
+    static juce::String drawnNote()
+    {
+        return "Drawn by hand in the edit window: each track has its own points there. A fader here moves that track's whole shape up or down. "
+               "From, To and the fades belong to the plain shape: \"Back to the plain shape\" takes the points away so that they can be typed again.";
+    }
+    /** 4.2.25: the points taken away (VolumeArea::makePlain): the plain shape, with its From, To and fades to type again. */
+    void backToPlain()
+    {
+        area.makePlain();
+        if (area.isEmpty()) { removeIt(); return; }
+        area.flatPart (rate, flatFrom, flatTo);
+        { juce::int64 in = 0, out = 0; area.fades (rate, in, out); area.fadeIn = (double) in / rate; area.fadeOut = (double) out / rate; }
+        for (auto* ed : { &fromEd, &toEd, &fadeInEd, &fadeOutEd }) { ed->setEnabled (true); ed->setAlpha (1.0f); }
+        for (auto* l : { &fromCap, &toCap, &fadeInCap, &fadeOutCap }) l->setAlpha (1.0f);
+        fromEd.setText (formatTimeShort ((double) flatFrom / rate, 2), false); toEd.setText (formatTimeShort ((double) flatTo / rate, 2), false);
+        fadeInEd.setText (juce::String (area.fadeIn, 2), false); fadeOutEd.setText (juce::String (area.fadeOut, 2), false);
+        for (size_t i = 0; i < faders.size(); ++i)
+        {
+            const float d = area.dbOf (tracks[i]);
+            faders[i]->setValue (d <= VolumeArea::kOff ? -100.0 : (double) d, juce::dontSendNotification);
+            if (i < faderWas.size()) faderWas[i] = faders[i]->getValue();
+        }
+        plain.setVisible (false);
+        info.setText ("The points are gone: this is the plain shape again. Done keeps it; Cancel leaves the adjustment as it was drawn.", juce::dontSendNotification);
+        resized();
+        applyNow();
     }
 
     void removeIt()
@@ -494,7 +554,8 @@ private:
     std::vector<std::unique_ptr<juce::Slider>> faders; std::vector<std::unique_ptr<juce::Label>> labels;
     std::unique_ptr<juce::Slider> allFader; juce::Label allLabel, title, summary, info, fromCap, toCap, fadeInCap, fadeOutCap; double lastAll = 0.0;
     juce::Component content; juce::Viewport viewport;
-    juce::TextEditor fromEd, toEd, fadeInEd, fadeOutEd; juce::TextButton play, done_, cancel, remove;
+    juce::TextEditor fromEd, toEd, fadeInEd, fadeOutEd; juce::TextButton play, done_, cancel, remove, plain;
+    std::vector<double> faderWas;                              // 4.2.25: each fader as it stood when it was last read (a drawn change: only a fader that was moved moves its track)
 };
 
 inline void launchVolumeArea (AppContext& app, const juce::Uuid& editId, const VolumeAreaPanel::Start& st, const juce::String& title)

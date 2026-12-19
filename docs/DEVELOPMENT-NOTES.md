@@ -2620,6 +2620,53 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.2.25 - points on a volume change; the consonant's level; Play band (18 December 2026)
+
+- **The points are the change's own, per track.** `VolumeArea::shapes` is track -> `Point { at, db, key }` in time order; empty = a
+  plain change, which is still what a new change is. `makeDrawn` gives every track the plain shape's four corners (keys 1 - 4, the
+  same on every track), and `AreaGain::pts` / `VolumeArea::gainOf` play a straight line IN GAIN between points - what the plain
+  trapezoid always played - so making a change drawn changes no sample (tested at a thousand places against the plain shape). The
+  first and last point are held at 0 dB by `fit()`, which also keeps `from` / `to` (the span of all tracks' points) and `db` (each
+  track's level furthest from 0) true: every older reader of an area (`touches`, the box in the edit window, the dialog's faders, an
+  older fermata) still finds numbers that mean something. `fadeIn` / `fadeOut` are left as they last were and nothing reads them
+  while the change is drawn; `makePlain` goes back to them.
+- **`key` is what Alt + drag follows.** "The same point on every track" cannot be an index (one track may have had a point added) or a
+  time (one track's corner may have been moved alone): it is the number the tracks were given together - a corner, or a point made
+  with Alt + click (`addPointAll`). `fit()` renumbers a point with no number or a repeated one, so a hand-written file cannot break it.
+- **With the music**: `mapPoints (f)` puts every point through the same mapping the area's two ends get, then sorts and `tidy()`s.
+  `EditDef::rippleAfter` and `retime` call it directly; `editversions::Riders` keeps the shapes as they were and maps from THOSE (as it
+  does for everything it carries), only for a track whose number of points has not changed since.
+- **On the audio thread** `AreaGain::at` halves its way to the segment (asked for every sample played, for every track under a change);
+  `EditDef::areaGainAt` (the waveforms and level lines ask it for every column) reads the shape without building an `AreaGain`.
+- **The edit window.** `EditTimeline::areaPointAt` is asked BEFORE the Alt lasso in `mouseDownImpl` (Alt + drag in a row is otherwise
+  the lasso) and never with Ctrl / Cmd (piece selection). A point is drawn at `levelUnder` (the piece's own level there and the OTHER
+  changes over it) plus its own dB - so it sits on the played-level line, and at a step the two points of the pair are drawn apart.
+  `beginPointDrag` keeps the change as it was (`before`) and as it is with the point in it (`base`); every `dragPointTo` starts again
+  from `base` and moves the point by the mouse's distance, so nothing drifts; `endPointDrag` puts `before` back when nothing moved
+  (a click must not turn a plain change into a drawn one), else `tidy()` and one `changed()`.
+- **The scale** (`levelFrac` / `levelOfFrac`): one function for the line, the points, the hit test and the drag, so they cannot
+  disagree. 12 dB at 0.8 of the way; 12 .. 48 dB over the last 0.2; a level below -48 dB is drawn at 0.99 so that only "off" is on the
+  edge. The drag works in what is DRAWN (the level under the mouse, there and back), so the point stays under the mouse anywhere on
+  the scale; levels are kept in tenths of a dB.
+- **The consonant's level is one more number on the stray-consonant ReTouch**, not a new process: `RepairParams::consonantKeep`, the
+  gain at which what the ReTouch takes out is put back (0 = taken out, as it always was). `audioops::applyFix` runs the ReTouch at
+  full strength on `chans`, having kept what came in (`before`), and adds `keep * (before - fixed)`. Where the ReTouch
+  changed nothing the sum is exact, so nothing outside its reach moves (tested: not a sample 0.2 s from the box). It is Copy and
+  remove followed by Paste at that level in the same place, without the kept consonant. `consonants::levelSpec` builds on `copySpec`,
+  so lost samples are never looked for (nothing may move in time). The side of the box that is "background" is found on all the tracks
+  together by the windows' own fix paths, as for any stray-consonant fix.
+- **Play band is the engine's, on its outputs.** `setNextPlayBand` arms a band; `startPlayback` gives it to the session it starts
+  (before the audio thread sees that session) and the arming is used up; `stopPlayback` clears it. A window therefore does: arm, play,
+  disarm - the disarm so that a play that never started cannot hand its band to whatever plays next. `changePlayBand` moves the band
+  of the play that is running and does nothing otherwise. In `process()` the filter runs after the mixers' outputs are summed and
+  before the dither, the talkback, the timecode and the pitch pipe (which are not what is being listened to), and only while
+  `ps != nullptr && rs == nullptr`: a session is playing and nothing records. `PlayBand` is eight biquads a channel in doubles
+  (Butterworth, 8th order each side), with room made in `prepare()`; `use()` sets coefficients without allocating, and starts from
+  silence after `idle()` but keeps its memory when only the band changes.
+- **B was taken** (the Brush, since 3.33.0, in `SelectToolsBar::key`): Play band is F. Found when the hot-key lines were written.
+- **Not done, on purpose**: a playing edit does not follow a point as it is dragged (the segments are built when the play starts; the
+  fade corners have the same rule). fermata:Live's Fixer has no Play band: its `Player` is not the `AudioEngine`.
+
 ## 4.2.24 - the Trim window's own copy and Write Back To Clip; the two stream buttons; the shuttle; METERS with Main; the strip's title (18 December 2026)
 
 - **The copy.** `TrimComponent::edit()` is `work.get()` - a `std::unique_ptr<EditDef>` copied from the project's edit by `takeCopy()` (the

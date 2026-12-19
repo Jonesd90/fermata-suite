@@ -10,6 +10,7 @@
 #include "TakeWriter.h"
 #include "PitchPipe.h"
 #include "RateBridge.h"
+#include "PlayBand.h"
 #include <mutex>
 
 namespace td
@@ -223,6 +224,24 @@ public:
         everything is done here, as it always was, and the sessions handed off earlier are waited for too: when it returns, no file that was
         playing is open any more (a process window deletes its preview files straight after). */
     void stopPlayback (bool handOff = false);
+    /** 4.2.25 (asked for on 18 December 2026: "make a selection in the retouch spectrogram and select a button that plays just the audio at the
+        frequencies selected ... Anything above or below will not be played"): PLAY BAND, a listening aid (the filter: PlayBand.h). The NEXT
+        play that is started is heard through the band loHz .. hiHz, on every output, for as long as it lasts; the play after it is whole
+        again. setNextPlayBand (0, 0) takes back a band that no play has used. Only what is HEARD: no file, no bounce and nothing that is
+        recorded goes through it, and while anything is being recorded it is not applied at all. Message thread. */
+    void setNextPlayBand (double loHz, double hiHz) noexcept
+    {
+        const bool is = PlayBand::isBand (loHz, hiHz, sampleRate);
+        bandNextLo.store (is ? (float) loHz : 0.0f, std::memory_order_relaxed); bandNextHi.store (is ? (float) hiHz : 0.0f, std::memory_order_relaxed);
+    }
+    /** The band of the play that is running, changed while it plays (the box dragged): only when that play HAS a band, and only to a band. */
+    void changePlayBand (double loHz, double hiHz) noexcept
+    {
+        if (! playBandOn() || ! PlayBand::isBand (loHz, hiHz, sampleRate)) return;
+        bandLo.store ((float) loHz, std::memory_order_relaxed); bandHi.store ((float) hiHz, std::memory_order_relaxed);
+    }
+    /** A play that is heard through a band is running. */
+    bool playBandOn() const noexcept { return playSession != nullptr && bandHi.load (std::memory_order_relaxed) > bandLo.load (std::memory_order_relaxed); }
     /** 4.2.24: the shuttle - a session made with PlaybackSession::setShuttle is playing (standing still counts). Message thread. */
     bool isShuttling() const noexcept { return playSession != nullptr && playSession->isShuttle() && playback.load() == playSession.get(); }
     /** 4.2.24: the speed of the shuttle that is playing (times normal, negative = backwards, 0 = standing still); nothing otherwise. Message thread. */
@@ -631,6 +650,10 @@ private:
     Project& project;
     double sampleRate = 48000.0;
     int maxBlock = 512;
+    // 4.2.25: Play band (setNextPlayBand) - the band the next play takes, the band of the play that is running (both 0: none), and the filter,
+    // which is the audio thread's alone (prepare makes its room while that thread is not running)
+    std::atomic<float> bandNextLo { 0.0f }, bandNextHi { 0.0f }, bandLo { 0.0f }, bandHi { 0.0f };
+    PlayBand bandFilter;
     int deviceInputs = 0, deviceOutputs = 0;
     // 3.8.0: the live sample-rate converter between the engine and the device (null: the engine runs at the device's own rate). Only replaced while the
     // device is stopped (startForDevice); used only by the audio callback (deviceBlock).

@@ -35,6 +35,8 @@ struct RepairParams
                                                         // away from the main consonant (found from all the tracks together while the before / after slider is in the middle)
     double consonantBefore = -1.0;                      // consonant: how much the sound BEFORE the box is matched (1 = only before, 0 = only after), found by the repair window on
     int    consonantEdge = 0;                           // all the tracks together, and the edge the main consonant is at (+1 after the box, -1 before it). -1: each call finds it
+    double consonantKeep = 0.0;                         // 4.2.25, consonant: how much of what is taken out goes BACK, as a gain - 0 = taken out (as it always was), 0.5 = the
+                                                        // consonant 6 dB quieter, 1 = nothing changes, 2 = 6 dB louder (audioops::applyFix; consonants::levelSpec)
 };
 
 /** A spectrogram of several tracks merged into one picture (the loudest track at every point), in dB.
