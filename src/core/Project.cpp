@@ -244,6 +244,7 @@ inline double rateFromVar (const var& v) { const double d = (double) v; return s
 inline double secondsFromVar (const var& v) { const double d = (double) v; return std::isfinite (d) ? juce::jlimit (-3600.0, 3600.0, d) : 0.0; }
 
 static thread_local bool g_clearEmptySlots = false;        // 3.27.1: set by applyMix (MixParts::clearEmptySlots): a slot the snapshot has empty is emptied too
+static thread_local bool g_keepAsSaved = false;            // 4.2.26: set by applyMix for a mixer that is asleep: what is read is kept as saved, in place of whatever the slot held
 static thread_local const std::vector<juce::Uuid>* g_renderOnlyMixers = nullptr;   // 3.45.1: set by cloneForRender while it reads the copy (null: every mixer's plug-ins start)
 
 void slotsFromVar (InsertSlot* slots, const var& v, const InsertFactory& factory, double sr = 48000.0, int maxBlock = 512, int count = kNumSlots)
@@ -264,7 +265,9 @@ void slotsFromVar (InsertSlot* slots, const var& v, const InsertFactory& factory
         if (p != nullptr) slots[i].set (std::move (p), sr, maxBlock, 2);
         else
         {
-            // the plug-in could not be started (or is on the ignored list): the slot keeps it, settings and all, so it is saved again as it was
+            // the plug-in could not be started (or is on the ignored list; 4.2.26: or its mixer is asleep, and nothing is started in it): the slot
+            // keeps it, settings and all, so it is saved again as it was
+            if (g_keepAsSaved && slots[i].isLoaded()) slots[i].clear (sr, maxBlock, 2);      // (a plug-in running in a sleeping mixer's slot makes way for what the mix puts there)
             slots[i].savedDescription = desc; slots[i].savedState = state;
             if (auto xml = juce::XmlDocument::parse (desc)) slots[i].savedName = xml->getStringAttribute ("name");
         }
@@ -1534,6 +1537,11 @@ void Project::applyMix (MixerState& to, const var& snap, double sampleRate, int 
     const bool withInserts = (bool) snap.getProperty ("inserts", false) && parts.inserts;
     if (withInserts && beforeInsertsReplaced) beforeInsertsReplaced (to);    // (3.27.1: a plug-in's window never outlives its plug-in - Paste mix, Undo copy, the quit box's revert all come through here)
     struct ClearFlag { ClearFlag (bool b) { g_clearEmptySlots = b; } ~ClearFlag() { g_clearEmptySlots = false; } } clearFlag (withInserts && parts.clearEmptySlots);
+    // 4.2.26: a mix given to a mixer that is ASLEEP starts nothing there - its plug-ins go into the slots as saved (a copy to "every other mixer"
+    // would otherwise start the plug-ins of every Edit's mixer, which is what being asleep is for). They start when the mixer is woken.
+    struct SavedFlag { SavedFlag (bool b) { g_keepAsSaved = b; } ~SavedFlag() { g_keepAsSaved = false; } } savedFlag (to.asleep);
+    const InsertFactory noPlugins;
+    const InsertFactory& factory = to.asleep ? noPlugins : insertFactory;
     const std::vector<juce::Uuid> noLegacy;
     if (auto* ss = snap["strips"].getArray())
         for (auto& sv : *ss)
@@ -1541,7 +1549,7 @@ void Project::applyMix (MixerState& to, const var& snap, double sampleRate, int 
             const juce::Uuid id (sv["track"].toString());
             StripState* s = nullptr;
             for (auto& p : to.stripPool) if (p->trackId == id) s = p.get();
-            if (s != nullptr) stripFromVar (*s, sv, insertFactory, sampleRate, maxBlock, withInserts, noLegacy, parts.faders, parts.pan, parts.sends);   // (a track that no longer exists is skipped)
+            if (s != nullptr) stripFromVar (*s, sv, factory, sampleRate, maxBlock, withInserts, noLegacy, parts.faders, parts.pan, parts.sends);   // (a track that no longer exists is skipped)
         }
     if (auto* fs = snap["buses"].getArray())
         for (auto& fv : *fs)
@@ -1549,7 +1557,7 @@ void Project::applyMix (MixerState& to, const var& snap, double sampleRate, int 
             const juce::Uuid id (fv["bus"].toString());
             BusState* f = nullptr;
             for (auto& p : to.busPool) if (p->busId == id) f = p.get();
-            if (f != nullptr) busFromVar (*f, fv, insertFactory, sampleRate, maxBlock, withInserts, false, parts.faders, parts.sends, parts.pan);
+            if (f != nullptr) busFromVar (*f, fv, factory, sampleRate, maxBlock, withInserts, false, parts.faders, parts.sends, parts.pan);
         }
     if (parts.faders) vcaStatesFromVar (to, snap["vcaStates"]);
     markDirty();
@@ -2905,8 +2913,11 @@ bool Project::fromVar (const var& root)
             // 3.45.1: a render copy starts the plug-ins of the mixers it renders through only (see cloneForRender); the others keep theirs as saved
             const bool startPlugins = g_renderOnlyMixers == nullptr || g_renderOnlyMixers->empty()
                                       || std::find (g_renderOnlyMixers->begin(), g_renderOnlyMixers->end(), m->id) != g_renderOnlyMixers->end();
+            // 4.2.26: an Edit's mixer is read ASLEEP when the program asks for that (lazyEditMixers; never a render copy, which starts what it
+            // renders through): its plug-ins stay in their slots as saved, and start the first time the mixer is called on (wakeMixer)
+            const bool sleeps = lazyEditMixers && g_renderOnlyMixers == nullptr && ! m->editId.isNull() && insertFactory != nullptr;
             const InsertFactory noPlugins;
-            const InsertFactory& factory = startPlugins ? insertFactory : noPlugins;
+            const InsertFactory& factory = (startPlugins && ! sleeps) ? insertFactory : noPlugins;
             if (auto* ss = v["strips"].getArray())
                 for (auto& sv : *ss)
                     stripFromVar (*m->stripFor (juce::Uuid (sv["track"].toString())), sv, factory, restoreSampleRate, restoreBlock, true, legacyFx);
@@ -2935,6 +2946,7 @@ bool Project::fromVar (const var& root)
                     for (auto& pv : *ps) if (pv.toString().isNotEmpty()) m->setPin (juce::Uuid (pv.toString()), side);
             if (! m->pinnedLeft.empty())  m->pinLeftWidth  = juce::jlimit (0, 20000, (int) v.getProperty ("pinLeftWidth", 0));
             if (! m->pinnedRight.empty()) m->pinRightWidth = juce::jlimit (0, 20000, (int) v.getProperty ("pinRightWidth", 0));
+            m->asleep = sleeps && waitingPlugins (*m) > 0;      // (4.2.26: one with no plug-in at all has nothing to wait for)
             mixers.push_back (std::move (m));
         }
 
@@ -3780,13 +3792,23 @@ juce::StringArray Project::pluginsMissingFrom (const Project& copy, const juce::
     const bool composer = hasAtmosComposer();
     auto leftOut = [composer] (const juce::String& d) { const auto k = atmosLinkOf (d); return k == AtmosLink::Composer || k == AtmosLink::Beam || (k == AtmosLink::Spacelab && composer); };
     const int count = kNumSlots + (postFaderSlots ? 1 : 0);        // (3.40.0: the post-fader slot counts while it is part of the sound)
+    // 4.2.26: a mixer that is ASLEEP plays with the plug-ins its slots keep as saved, once it is woken - so for a render through it those are
+    // the ones the copy must have. (Without this a plug-in that would not start in the copy went missing from the bounce without a word: none
+    // of a sleeping mixer's is "running".) In a mixer that is awake a slot that keeps one as saved is one that could not be started, which the
+    // mix plays without: not counted, as before.
+    const bool asleep = live->asleep;
     auto compare = [&] (const InsertSlot* a, const InsertSlot* b, const juce::String& where)       // b null: the copy has no such strip at all
     {
         for (int i = 0; i < count; ++i)
-            if (a[i].isLoaded() && ! a[i].bypass.get() && (b == nullptr || ! b[i].isLoaded())
-                && a[i].getProcessorUnsafe()->getDescription().isNotEmpty()                       // (one with no description is not saved and not re-created: nothing was asked for)
-                && ! leftOut (a[i].getProcessorUnsafe()->getDescription()))                       // (3.39.0: an Atmos link, left out on purpose: see cloneForRender)
-                out.add (a[i].getName() + " on " + where);
+        {
+            const bool waits = asleep && ! a[i].isLoaded() && a[i].savedDescription.isNotEmpty();
+            if (! a[i].isLoaded() && ! waits) continue;
+            const auto desc = waits ? a[i].savedDescription : a[i].getProcessorUnsafe()->getDescription();
+            if (! a[i].bypass.get() && (b == nullptr || ! b[i].isLoaded())
+                && desc.isNotEmpty()                                                              // (one with no description is not saved and not re-created: nothing was asked for)
+                && ! leftOut (desc))                                                              // (3.39.0: an Atmos link, left out on purpose: see cloneForRender)
+                out.add ((waits ? (a[i].savedName.isNotEmpty() ? a[i].savedName : juce::String ("A plug-in")) : a[i].getName()) + " on " + where);
+        }
     };
     for (auto& s : live->stripPool)
     {
@@ -3805,6 +3827,46 @@ juce::StringArray Project::pluginsMissingFrom (const Project& copy, const juce::
         compare (b->slots, o != nullptr ? o->slots : nullptr, nm);
     }
     return out;
+}
+
+int Project::waitingPlugins (const MixerState& m) const
+{
+    int n = 0;
+    auto in = [&n] (const InsertSlot* slots, int count) { for (int i = 0; i < count; ++i) if (! slots[i].isLoaded() && slots[i].savedDescription.isNotEmpty()) ++n; };
+    for (auto& st : m.stripPool) { in (st->slots, kChanSlots); for (auto& sd : st->sends.pool) in (sd->slots, kSendSlots); }
+    for (auto& bs : m.busPool)   { in (bs->slots, kChanSlots); for (auto& sd : bs->sends.pool) in (sd->slots, kSendSlots); }
+    return n;
+}
+
+Project::Woken Project::wakeMixer (MixerState& m)
+{
+    Woken w;
+    if (! m.asleep) return w;
+    // whether the mixer is as it was last kept: it still is afterwards (a plug-in that runs is hashed by its parameters, one kept as saved by its
+    // settings as saved - mixKeepHash - so the hash moves though nothing of the mix did)
+    const auto kt = kept.find (m.id);
+    const bool asKept = kt != kept.end() && kt->second.mixHash == mixKeepHash (m, &kt->second.mixParts);
+    const double sr = restoreSampleRate > 0.0 ? restoreSampleRate : 48000.0;
+    const int blk = restoreBlock > 0 ? restoreBlock : 512;
+    auto start = [&] (InsertSlot* slots, int count)
+    {
+        for (int i = 0; i < count; ++i)
+        {
+            auto& s = slots[i];
+            if (s.isLoaded() || s.savedDescription.isEmpty()) continue;
+            const auto desc = s.savedDescription, state = s.savedState, name = s.savedName;      // (copies: set() forgets the slot's own)
+            std::unique_ptr<InsertProcessor> p;
+            if (insertFactory) p = insertFactory (desc, state);
+            if (p != nullptr && s.set (std::move (p), sr, blk, 2)) { ++w.started; continue; }
+            s.savedDescription = desc; s.savedState = state; s.savedName = name;                  // not started (or the slot was busy): kept as saved, "not loaded"
+            ++w.failed;
+        }
+    };
+    for (auto& st : m.stripPool) { start (st->slots, kChanSlots); for (auto& sd : st->sends.pool) start (sd->slots, kSendSlots); }
+    for (auto& bs : m.busPool)   { start (bs->slots, kChanSlots); for (auto& sd : bs->sends.pool) start (sd->slots, kSendSlots); }
+    m.asleep = false;
+    if (asKept) kt->second.mixHash = mixKeepHash (m, &kt->second.mixParts);
+    return w;
 }
 
 juce::StringArray Project::repairInterruptedRecordings()

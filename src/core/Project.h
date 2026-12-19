@@ -710,6 +710,19 @@ public:
     juce::StringArray pluginsMissingFrom (const Project& copy, const juce::Uuid& mixerId) const;
     double restoreSampleRate = 48000.0; int restoreBlock = 512;    // used when plug-ins are re-created by fromVar()
 
+    // ---- 4.2.26: an Edit's mixer starts its plug-ins the first time it is called on, not when the project is read (see MixerState::asleep)
+    /** Set by the program before it reads a project: every Edit's mixer is read asleep. Off (as in a render copy, a test, fermata:Live): every
+        mixer's plug-ins start as the project is read, as they always did. */
+    bool lazyEditMixers = false;
+    /** How many plug-ins of a mixer are kept as saved and not running: the ones wakeMixer would start (plus any that could not be started). */
+    int waitingPlugins (const MixerState&) const;
+    /** Starts the plug-ins of a mixer that is asleep, each from the description and the settings it was saved with (through insertFactory, at
+        restoreSampleRate / restoreBlock, for its slot's layout). One that does not start stays in its slot as saved - "not loaded", as when a
+        project is read. The mixer is awake afterwards, whatever started. If it was as last kept (windowsChangedSinceKept) it still is: starting
+        its plug-ins is not a change. The caller rebuilds the engine's plan. Nothing happens to a mixer that is awake. */
+    struct Woken { int started = 0, failed = 0; };
+    Woken wakeMixer (MixerState&);
+
     /** The whole project as saved. withWindows false: without the take windows and edits (a save adds them as their own files: see planWindowFiles). */
     juce::var toVar (bool withWindows = true) const;
     void addWindowsToVar (juce::var& root) const;        // the "takeWindows" and "edits" arrays

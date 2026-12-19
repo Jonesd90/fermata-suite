@@ -462,6 +462,16 @@ struct MixerState
     Flag followProcessing { false };                       // a cue mixer only: its own mix rests (kept as it is) and its Ext buses play the processing mixer's main output
     std::atomic<bool> monoCheck { false };                 // audition switch (not saved): the Ext bus outputs carry (L+R)/2 on both sides, to hear mono-compatibility problems
     std::atomic<int> ditherBits { 24 };                    // dither on this mixer's driver outputs: 0 = off, 24 or 16 bit TPDF (what the converter / next device keeps)
+    /** 4.2.26 (asked for on 19 December 2026, of a project with many tracks, plug-ins on each and many Edits: "I think fermata is loading all the
+        plugins as soon as the project is loaded, making the loading time be quite long ... each time a mixer is called on for the first time, is
+        when the mixer is loaded, rather than all of them at the beginning of opening the session"): this mixer's plug-ins have NOT been started
+        yet. Every slot that has one holds it as it was saved (InsertSlot::savedDescription / savedState - the way a plug-in that could not be
+        started is held), so the mixer is written back exactly as it was read, and a render copy starts its own from that as it always did.
+        Only an Edit's mixer is ever read asleep (Project::lazyEditMixers): the processing mixer and the cue mixers play all the time.
+        Project::wakeMixer starts them; nothing may PLAY a mixer that is asleep (the program wakes it first - an edit window or a mixer window
+        opened, an edit played). A slot given a running plug-in while its mixer sleeps simply runs: asleep only says some may be waiting.
+        Message thread only. */
+    bool asleep = false;
 
     // Pools are never shrunk while the project is open, so the audio thread can hold raw pointers.
     std::vector<std::unique_ptr<StripState>> stripPool;

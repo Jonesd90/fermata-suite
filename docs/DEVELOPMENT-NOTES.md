@@ -2620,6 +2620,62 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.2.26 - an Edit's mixer starts its plug-ins on first use; the offline tools on a clicked overdub (19 December 2026)
+
+- **Asleep is a state of the mixer, not of the slots.** `MixerState::asleep` (message thread only) says "this mixer's plug-ins were
+  read and not started". The slots themselves hold each plug-in the way a plug-in that could not be started has been held since
+  3.x: `InsertSlot::savedDescription` / `savedState` / `savedName`, nothing loaded. Everything that already knew that state keeps
+  working unchanged - `toVar` writes it back to the letter, the mixer window shows "<name> (not loaded)", `slotInUse` counts it, a
+  render copy starts it from the saved state - which is why this needed so little new code and no new key in a file.
+- **Who sleeps**: `Project::fromVar`, only with `lazyEditMixers` on (AppContext's constructor sets it; a `Project` made anywhere else -
+  the tests', the temporaries that read one window or one mix, fermata:Live's - has it off), only for a mixer with an `editId`, never
+  while `cloneForRender` is reading (`g_renderOnlyMixers`), and only if it has at least one plug-in waiting (`waitingPlugins`), so a
+  mixer with none is simply awake. The processing mixer and the cue mixers always start: a take can be recorded the moment the
+  project is open, and nothing may have to be started then.
+- **Who wakes it**: `AppContext::wakeMixer` / `wakeMixerOfEdit`, called from the first line of `EditWindowComponent`'s and
+  `MixerComponent`'s constructors and from the two places a session with an `editId` is started (`beginSession`, the shuttle's
+  funnel) - so no edit can be heard through a mixer without its plug-ins. It shows the busy box (the stall watch is told it is waited
+  for: `BusyLabel`), wraps the factory to name each plug-in and to honour the ignored list, calls `Project::wakeMixer`, rebuilds the
+  engine's plan (the plug-ins' delays), and lists what would not start. A new entry point that plays or shows an Edit's mixer must
+  call it too; one that only reads settings (a snapshot, a copy of the mix, a render) need not.
+- **Never during a take, and never by itself** ("the recording needs to be absolutely paramount"): `wakeMixer` returns false while
+  `engine.isRecording()` and says why in the notice line. It is NOT retried from a timer when the take stops (the first version of
+  this did that): starting plug-ins holds the message thread for seconds, and the moment a take stops is exactly when Record may be
+  pressed again. Instead each window that shows the mixer owns a `WakeOnClick` (AppContext.h), a mouse listener on the whole window
+  that calls `wakeMixer` at every click - nothing once the mixer is awake - and a play of the edit wakes it in `beginSession`, which
+  refuses to play an edit through a sleeping mixer rather than play it dry. So the wait always follows something the person did in
+  that edit.
+- **A wake is not a change.** `mixKeepHash` hashes a running plug-in by its description and parameters and a kept one by description
+  and state, so the hash moves when a mixer wakes; `Project::wakeMixer` re-bases the kept hash - only if the mixer was as kept just
+  before - so "changed since kept" does not light up for an edit that was merely opened.
+- **`applyMix` into a sleeping mixer** (a mix copied onto it, an undo of one, a stashed mix put back at open) runs with an empty
+  factory and `g_keepAsSaved`: every plug-in of the mix is kept as saved, and a plug-in someone put into a slot by hand meanwhile
+  makes way for it. The mixer stays asleep.
+- **Renders do not wake anything.** They never used the live mixer's plug-ins: `cloneForRender` starts its own from `toVar()`. The
+  one thing that looked at the live mixer was `pluginsMissingFrom` (which plug-ins of the live mixer are missing from the copy -
+  it counted only RUNNING ones): for a sleeping mixer it now counts the slots that keep a plug-in as saved (not bypassed, not an
+  Atmos link), named by `savedName`.
+- **`PieceLayer` (FixToolsCommon.h) is how a tool is pointed at an overdub.** The tools' code was written against `e->regions`; an
+  overdub lives in `e->overdubs`. Rather than teach each tool two lists, the layer answers four questions - `pieces()`, `put()`,
+  `applyJobs()`, `setUndo()` (and `range()`, `tracks()`, `whyNot()` for opening) - and the tools ask it instead of the edit. For the
+  main line every answer is what the code did before (`e->regions`, `applyRegionJobs`, `setUndoForEdit`), so nothing changes there.
+- **An overdub is corrected whole, on a stand-in edit.** `applyJobs` runs the unchanged `applyRegionJobs` on an empty `EditDef` that
+  holds only the clip, then puts the one corrected clip back under the same id. Whole, because `applyRegionJob` cuts a piece at the
+  ends of a partial job and the three clips would be free to move apart; the layer refuses a result that is not one clip. The job
+  spans the clip exactly (`from` = its start, `to` = its end), so no cut is made and its fades are the original's.
+- **The ReHarmoniSer's jobs** end where a piece's files end (`a2`, `b2`): if an overdub's file is a few samples shorter than the clip
+  says, the job no longer spans the clip and Write back is refused ("would have been cut into 2 clips") rather than cutting it. Not
+  seen; it would need a recording that stopped short.
+- **The edit window**: `overdubForTools()` - the clicked piece, if it is an overdub and no marks are set. With marks, the marks win
+  (they are a stretch of the main line). `withWholePiece` is untouched: it gives a clicked MAIN piece temporary marks, which would be
+  wrong for an overdub (the marks would select the pieces under it).
+- **Left as they were**: Noise mode (`noiseModeEdit` builds the whole main line once), the ReTimEr, Export for Processing, the
+  Spectrogram Editing window. They can take a `PieceLayer` the same way when asked for.
+- **The off-screen check** has `holdMs` on a scene (Checker.h): the windows are left alone that long after the first picture, for a
+  check that goes on working in them. `retouch-overdub` uses it: the edit window's own ReTouch button on a clicked overdub, a fix,
+  Write back, then what became of the overdub and Undo fix. `lazy-mixer` puts the edit's mixer to sleep with a stand-in plug-in (the
+  check's machine has none) and opens its edit window, asks what a click in it asks (`"wake-click"`), then opens its own window.
+
 ## 4.2.25 - points on a volume change; the consonant's level; Play band (18 December 2026)
 
 - **The points are the change's own, per track.** `VolumeArea::shapes` is track -> `Point { at, db, key }` in time order; empty = a

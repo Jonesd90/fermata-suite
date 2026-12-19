@@ -2136,6 +2136,15 @@ public:
     {
         if (what == "channels") { if (scanned && ! running) checkChannels (0); return; }      // (4.2.21: the channels in the picture, through a fix, Undo, Redo and Show before)
         if (what == "band-level") { if (scanned && ! running) checkBandLevel (0); return; }   // (4.2.25: Play band, and the consonant in the box quieter)
+        if (what == "fix-write")                                                              // (4.2.26: a fix, then Write back - the window closes itself; what became of the
+        {                                                                                     //  audio it was opened on is looked at by whoever asked: tools/fit-check's retouch-overdub)
+            if (! scanned || running) { juce::Logger::writeToLog ("check: fix and write back - the window was not ready - WRONG"); return; }
+            FixSpec fx; fx.kind = FixSpec::Kind::Patch; fx.f0 = 800.0; fx.f1 = 3000.0;
+            const auto len = (juce::int64) std::llround (seconds() * ctx.rate);
+            startFix (fx, len * 2 / 5, len * 3 / 5);
+            checkWhenIdle ([this] { finish(); });
+            return;
+        }
         if (what != "fix" || ! scanned || running) return;
         FixSpec fx; fx.kind = FixSpec::Kind::Patch; fx.f0 = 800.0; fx.f1 = 3000.0;
         const auto len = (juce::int64) std::llround (seconds() * ctx.rate);

@@ -3228,6 +3228,8 @@ constexpr int kPinBand = 26;         // where there is no pinned area yet: the b
 MixerComponent::MixerComponent (AppContext& a, const juce::Uuid& id)
     : app (a), mixerId (id), holder (new MixerStripsHolder()), leftHolder (new MixerStripsHolder()), rightHolder (new MixerStripsHolder())
 {
+    app.wakeMixer (mixerId);                                // 4.2.26: an Edit's mixer starts its plug-ins the first time it is called on (not while a take records: then at
+    wakeOnClick = std::make_unique<WakeOnClick> (*this, [this] { app.wakeMixer (this->mixerId); });     //  the next click in this window once it has stopped)
     setMixDark (theme::isDark());                           // the mixers follow the program-wide dark / light look
     shownDark = mixTheme().dark; shownGen = theme::generation();
     mixLook.apply();

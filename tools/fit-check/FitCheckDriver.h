@@ -567,6 +567,15 @@ public:
                 mark (edit); fixtools::repairEdit (app, edit, M);
                 juce::Timer::callAfterDelay (1200, [] { if (auto* c = findRepair()) c->checkStep ("band-level"); });
             });
+            // 4.2.26: an Edit's mixer that has not started its plug-ins yet starts them when it is called on - its edit window opening, a click in
+            // that window, then its own window opening (AppContext::wakeMixer; in the log). With a stand-in for the plug-in: this machine has none.
+            add ("lazy-mixer", [this, edit] { lazyMixerScene (edit); });
+            // 4.2.26: the offline tools on an overdub that was clicked, with no marks set - through the edit window's own buttons (in the log: what the
+            // buttons are given). ReTouch goes all the way: a fix, Write back, and what became of the overdub - one clip still, where it was, on
+            // corrected files, the main line untouched - then Undo fix. The ReHarmoniSer and the Pitch window: as they open on it.
+            add ("retouch-overdub", [this, edit] { overdubToolScene (edit, "retouch", true); }, {}, false, 9500);
+            add ("reharmoniser-overdub", [this, edit] { overdubToolScene (edit, "reharmoniser", false); });
+            add ("pitch-overdub", [this, edit] { overdubToolScene (edit, "pitch", false); });
             // ... and a volume change drawn by hand in the Volume adjustment box (its note, its faders, Back to the plain shape)
             add ("volume-area-drawn", [this, edit]
             {
@@ -771,6 +780,211 @@ private:
             }
         }
         e->showFxJoins = show;
+    }
+    /** 4.2.26: an Edit's mixer that is "asleep" (MixerState::asleep: read with its plug-ins kept as saved, not started) is woken by the window of
+        its edit opening, and - put to sleep again each time - by what a click in that window asks for, and by its own window opening. What is looked at: the plug-in is started once each time, with the
+        settings that were saved, and the mixer is awake. The plug-in is a stand-in the project's factory is given for the length of the check
+        (there are no plug-ins on the machine that runs it), and the slot is emptied again at the end. */
+    void lazyMixerScene (const juce::Uuid& edit)
+    {
+        struct StandIn : InsertProcessor
+        {
+            explicit StandIn (juce::String s) : state (std::move (s)) {}
+            void prepare (double, int, int) override {}
+            void process (juce::AudioBuffer<float>&) override {}
+            juce::String getName() const override { return "Stand-in"; }
+            juce::String getDescription() const override { return "<PLUGIN name=\"Stand-in\" format=\"fit-check-stand-in\"/>"; }
+            juce::String getStateBase64() const override { return state; }
+            juce::String state;
+        };
+        auto note = [] (const juce::String& what, bool ok, const juce::String& detail)
+        { juce::Logger::writeToLog ("check: lazy mixer - " + what + ": " + detail + (ok ? " - as it should be" : " - WRONG")); };
+        auto* m = app.project.mixerOfEdit (edit);
+        if (m == nullptr || m->stripPool.empty()) { note ("the edit's own mixer", false, "there is none, or it has no strips"); return; }
+        const auto mixerId = m->id;
+        const bool closed = findEditWindow() == nullptr && findMixerWindow() == nullptr;
+        note ("before", closed, closed ? "the edit's window and its mixer's are closed" : "one of them is still open (the check needs both closed)");
+        auto started = std::make_shared<juce::StringArray>();
+        const auto real = app.project.insertFactory;
+        app.project.insertFactory = [real, started] (const juce::String& desc, const juce::String& state) -> std::unique_ptr<InsertProcessor>
+        {
+            if (desc.contains ("fit-check-stand-in")) { started->add (state); return std::make_unique<StandIn> (state); }
+            return real ? real (desc, state) : nullptr;
+        };
+        auto sleep = [this, edit] (const juce::String& state)
+        {
+            auto* mx = app.project.mixerOfEdit (edit); if (mx == nullptr || mx->stripPool.empty()) return;
+            auto& s = mx->stripPool.front()->slots[0];
+            s.clear (48000.0, 512);
+            s.savedDescription = "<PLUGIN name=\"Stand-in\" format=\"fit-check-stand-in\"/>"; s.savedState = state; s.savedName = "Stand-in";
+            mx->asleep = true;
+        };
+        auto awake = [this, edit, started] (int count, const juce::String& state)
+        {
+            auto* mx = app.project.mixerOfEdit (edit); if (mx == nullptr || mx->stripPool.empty()) return false;
+            auto& s = mx->stripPool.front()->slots[0];
+            return ! mx->asleep && s.isLoaded() && s.savedDescription.isEmpty() && started->size() == count && (*started)[count - 1] == state;
+        };
+        sleep ("first settings");
+        const int waiting = app.project.waitingPlugins (*m);
+        note ("the mixer put to sleep", waiting == 1 && m->asleep && started->isEmpty(), juce::String (waiting) + " plug-in waiting, " + juce::String (started->size()) + " started");
+        if (app.showEdit) app.showEdit (edit);
+        juce::Timer::callAfterDelay (500, [this, edit, mixerId, started, real, sleep, awake, note]
+        {
+            const bool one = awake (1, "first settings");
+            note ("its edit's window opened", one, one ? juce::String ("the plug-in was started, with the settings it was saved with; the mixer is awake")
+                                                       : juce::String (started->size()) + " started (" + started->joinIntoString (", ") + ")");
+            sleep ("second settings");
+            if (auto* w = findEditWindow()) w->checkStep ("wake-click");
+            const bool two = awake (2, "second settings");
+            note ("asleep again, and a click in the edit's window", two, two ? juce::String ("the plug-in was started again, with the settings it was saved with")
+                                                                                 : juce::String (started->size()) + " started (" + started->joinIntoString (", ") + ")");
+            sleep ("third settings");
+            if (app.showMixer) app.showMixer (mixerId);
+            juce::Timer::callAfterDelay (500, [this, edit, started, real, awake, note]
+            {
+                const bool three = awake (3, "third settings");
+                note ("asleep again, and its own window opened", three, three ? juce::String ("the plug-in was started again, with the settings it was saved with")
+                                                                                  : juce::String (started->size()) + " started (" + started->joinIntoString (", ") + ")");
+                if (auto* mx = app.project.mixerOfEdit (edit); mx != nullptr && ! mx->stripPool.empty()) mx->stripPool.front()->slots[0].clear (48000.0, 512);     // (as it was)
+                app.project.insertFactory = real;
+                app.engine.rebuildPlan(); app.project.structure.sendChangeMessage();
+            });
+        });
+    }
+    /** 4.2.26: an overdub in the edit, clicked with no marks 1 / 2 set, and a tool's button pressed (EditWindowComponent::checkOverdubTool).
+        'write' (ReTouch): then a fix and Write back in the window that opened (RepairDialog: "fix-write"), and what became of the overdub. */
+    void overdubToolScene (const juce::Uuid& edit, const juce::String& tool, bool write)
+    {
+        auto note = [] (const juce::String& what, bool ok, const juce::String& detail)
+        { juce::Logger::writeToLog ("check: overdub tools - " + what + ": " + detail + (ok ? " - as it should be" : " - WRONG")); };
+        struct Was { juce::Uuid id; EditRegion clip; juce::String mainSig; juce::StringArray mainFiles; };
+        auto was = std::make_shared<Was>();
+        auto filesOf = [] (const std::vector<EditRegion>& v) { juce::StringArray a; for (auto& r : v) for (auto& f : r.files) a.add (f.file.getFullPathName()); return a; };
+        if (auto* e = app.project.findEdit (edit); e != nullptr && ! e->regions.empty() && e->sampleRate > 0.0)
+        {
+            const auto sr = (juce::int64) e->sampleRate;
+            size_t longest = 0;
+            for (size_t i = 1; i < e->regions.size(); ++i) if (e->regions[i].length() > e->regions[longest].length()) longest = i;
+            auto r = e->regions[longest];
+            r.id = juce::Uuid(); r.gains.clear(); r.fixIn = r.fixOut = r.snipIn = r.snipOut = false; r.normaliseIn = false; r.waiting = {};
+            r.srcIn += sr; r.srcOut = juce::jmin (r.srcOut, r.srcIn + 3 * sr);
+            e->overdubs.clear();
+            if (r.srcOut > r.srcIn) e->addOverdub (r, 6 * sr);
+            e->fixIn = e->fixOut = -1.0; e->fixTracks.clear();
+            if (! e->overdubs.empty()) { was->id = e->overdubs.front().id; was->clip = e->overdubs.front(); }
+            was->mainSig = fixtools::regionsSignature (e->regions); was->mainFiles = filesOf (e->regions);
+        }
+        if (was->id.isNull()) { note ("an overdub to click", false, "none could be made"); return; }
+        if (tool == "pitch") overdubLayerCheck (edit, was->id);
+        if (app.showEdit) app.showEdit (edit);
+        juce::Timer::callAfterDelay (300, [tool, note] { if (auto* w = findEditWindow()) w->checkStep ("overdub-tool:" + tool); else note ("the edit window", false, "it is not open"); });
+        if (! write) return;
+        juce::Timer::callAfterDelay (1700, [this, edit, was, note, filesOf]
+        {
+            auto* c = findRepair();
+            note ("ReTouch pressed", c != nullptr, c != nullptr ? "the ReTouch window opened on the overdub" : "no ReTouch window opened");
+            if (c == nullptr) return;
+            c->checkStep ("fix-write");
+            whenRepairGone (0, [this, edit, was, note, filesOf] (bool gone)
+            {
+                note ("a fix, then Write back", gone, gone ? "the window wrote and closed" : "the window is still open");
+                auto* e = app.project.findEdit (edit);
+                if (! gone || e == nullptr) return;
+                const bool one = e->overdubs.size() == 1 && e->overdubs.front().id == was->id;
+                note ("the overdub afterwards", one, one ? "one clip still, the same one" : juce::String ((int) e->overdubs.size()) + " clips");
+                if (! one) return;
+                const auto& now = e->overdubs.front(); const auto& old = was->clip;
+                const bool place = now.startSample == old.startSample && now.srcIn == old.srcIn && now.srcOut == old.srcOut
+                                   && now.inStart == old.inStart && now.inEnd == old.inEnd && now.outStart == old.outStart && now.outEnd == old.outEnd && ! now.fixIn && ! now.fixOut;
+                note ("its place, length and fades", place, place ? "as they were" : "changed");
+                int swapped = 0, there = 0;
+                for (size_t k = 0; k < now.files.size() && k < old.files.size(); ++k)
+                    if (now.files[k].file != old.files[k].file) { ++swapped; if (now.files[k].file.existsAsFile()) ++there; }
+                const bool files = swapped == (int) now.files.size() && there == swapped && swapped > 0;
+                note ("its audio", files, juce::String (swapped) + " of " + juce::String ((int) now.files.size()) + " tracks on corrected files, " + juce::String (there) + " of them on the disk");
+                const bool mainSame = fixtools::regionsSignature (e->regions) == was->mainSig && filesOf (e->regions) == was->mainFiles;
+                note ("the pieces under it", mainSame, mainSame ? "not touched" : "changed");
+                juce::Timer::callAfterDelay (400, [this, edit, was, note]      // (the fix's undo knows the edit as it stands once the write has finished: one turn later)
+                {
+                    fixtools::undoLastFix (app);
+                    auto* e2 = app.project.findEdit (edit);
+                    bool back = e2 != nullptr && e2->overdubs.size() == 1 && e2->overdubs.front().id == was->id && e2->overdubs.front().files.size() == was->clip.files.size();
+                    if (back) for (size_t k = 0; k < was->clip.files.size(); ++k) back = back && e2->overdubs.front().files[k].file == was->clip.files[k].file;
+                    note ("Undo fix", back, back ? "the overdub plays its own files again" : "it does not");
+                });
+            });
+        });
+    }
+    /** 4.2.26: what Pitch process does to an overdub - the same calls its window makes (prepRegionJob, runRegionJob, PieceLayer::applyJobs), made
+        here because the check cannot set a value in that window and press Process: the overdub whole, with a second of extra audio processed
+        at each end ("Process extra") - one clip still, where it was, on new files, the pieces under it untouched; then put back. And a job for
+        the middle of the overdub only, which would leave three clips free to move apart - refused, the overdub as it was. */
+    void overdubLayerCheck (const juce::Uuid& edit, const juce::Uuid& od)
+    {
+        using namespace fixtools;
+        auto note = [] (const juce::String& what, bool ok, const juce::String& detail)
+        { juce::Logger::writeToLog ("check: overdub tools - " + what + ": " + detail + (ok ? " - as it should be" : " - WRONG")); };
+        auto* e = app.project.findEdit (edit);
+        if (e == nullptr || e->sampleRate <= 0.0) return;
+        const PieceLayer layer { od };
+        juce::int64 from = 0, to = 0;
+        const bool ranged = layer.range (*e, from, to);
+        const auto base = layer.pieces (*e);
+        const bool whole = ranged && base.size() == 1 && from == base.front().startSample && to == base.front().endSample() && layer.tracks (*e).empty() && layer.whyNot (*e).isEmpty();
+        note ("what a tool is given of the overdub", whole, whole ? juce::String ("the one clip, from its first sample to its last, every track") : juce::String ((int) base.size()) + " pieces");
+        if (base.size() != 1) return;
+        const auto r = base.front();
+        const auto sr = (juce::int64) e->sampleRate;
+        const auto folder = app.project.audioFolder().getChildFile ("Fixes");
+        const auto mainSig = regionsSignature (e->regions);
+        auto make = [&] (juce::int64 a, juce::int64 b, juce::int64 pad, std::vector<RegionJob>& jobs) -> juce::String
+        {
+            FixSpec spec; spec.kind = FixSpec::Kind::Pitch; spec.cents = 20.0;
+            RegionJob rj;
+            if (! prepRegionJob (folder, r, rj, a, b, a - pad, b + pad, a - pad, b + pad, spec)) return "no files";
+            jobs.push_back (std::move (rj));
+            td::AudioJob job;
+            return runRegionJob (jobs.back(), job, 0.0f, 1.0f);
+        };
+        auto sameFiles = [] (const EditRegion& x, const EditRegion& y)
+        { if (x.files.size() != y.files.size()) return false; for (size_t k = 0; k < x.files.size(); ++k) if (x.files[k].file != y.files[k].file) return false; return true; };
+        auto forget = [] (std::vector<RegionJob>& jobs) { for (auto& j : jobs) for (auto& res : j.results) res.file.deleteFile(); jobs.clear(); };
+        {
+            std::vector<RegionJob> jobs;
+            const auto err = make (r.srcIn, r.srcOut, sr, jobs);
+            const bool applied = err.isEmpty() && layer.applyJobs (*e, base, jobs, "pitch +20c");
+            const auto now = layer.pieces (*e);
+            int swapped = 0; if (now.size() == 1) for (size_t k = 0; k < now.front().files.size() && k < r.files.size(); ++k) if (now.front().files[k].file != r.files[k].file && now.front().files[k].file.existsAsFile()) ++swapped;
+            const bool ok = applied && e->overdubs.size() == 1 && now.size() == 1 && now.front().id == od && now.front().startSample == r.startSample && now.front().srcIn == r.srcIn
+                            && now.front().srcOut == r.srcOut && ! now.front().fixIn && ! now.front().fixOut && swapped == (int) r.files.size() && swapped > 0
+                            && regionsSignature (e->regions) == mainSig;
+            note ("its pitch changed, with a second extra at each end", ok, ok ? juce::String ("one clip still, where it was, on ") + juce::String (swapped) + " new files; the pieces under it untouched"
+                                                                              : (err.isNotEmpty() ? err : (applied ? juce::String ("not as it should be afterwards") : "refused: " + td::gApplyWhy)));
+            const bool back = layer.put (*e, base) && layer.pieces (*e).size() == 1 && sameFiles (layer.pieces (*e).front(), r);
+            note ("put back", back, back ? "the overdub plays its own files again" : "it does not");
+            forget (jobs);
+        }
+        {
+            std::vector<RegionJob> jobs;
+            const auto err = make (r.srcIn + sr / 2, r.srcOut - sr / 2, 0, jobs);
+            const bool refused = err.isEmpty() && ! layer.applyJobs (*e, base, jobs, "pitch +20c");
+            const auto now = layer.pieces (*e);
+            const bool untouched = e->overdubs.size() == 1 && now.size() == 1 && sameFiles (now.front(), r) && now.front().srcIn == r.srcIn && now.front().srcOut == r.srcOut
+                                   && regionsSignature (e->regions) == mainSig;
+            note ("a job for the middle of the overdub only", refused && untouched, err.isNotEmpty() ? err : (refused ? "refused (" + td::gApplyWhy + "), the overdub as it was" : juce::String ("not refused")));
+            forget (jobs);
+        }
+        app.project.changed();
+    }
+    void whenRepairGone (int tries, std::function<void (bool)> then)
+    {
+        juce::Timer::callAfterDelay (150, [this, tries, then]
+        {
+            if (findRepair() == nullptr) then (true);
+            else if (tries > 45) then (false);
+            else whenRepairGone (tries + 1, then);
+        });
     }
     void mark (const juce::Uuid& edit)
     {

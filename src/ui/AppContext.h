@@ -599,6 +599,16 @@ public:
     bool canUndoCopyMix() const { return ! mixUndo.empty(); }
     juce::String undoCopyMix();
     MixerState* findMixer (const juce::Uuid&) const;
+    /** 4.2.26 (asked for on 19 December 2026: "each time a mixer is called on for the first time, is when the mixer is loaded, rather than all of
+        them at the beginning of opening the session"): an Edit's mixer is read asleep (Project::lazyEditMixers, MixerState::asleep) and its
+        plug-ins are started here, the first time it is called on - its edit window or its mixer window opened, the edit played. A window says
+        which plug-in is starting; one on the ignored list stays as saved; the ones that would not start are listed once, as when a project
+        opens. NEVER while a take is being recorded (starting a plug-in holds the program up, seconds at a time): the mixer stays asleep and
+        a line says so. And never by itself afterwards - the moment a take stops is when the next one may have to start: a mixer that was
+        called on during a take starts its plug-ins at the next click in its edit's window or its own (WakeOnClick), or when the edit is
+        played. True: the mixer is awake (or there is no such mixer). */
+    bool wakeMixer (const juce::Uuid& mixerId);
+    bool wakeMixerOfEdit (const juce::Uuid& editId);
     /** Sets one send of a track / Int Bus (<= -60 dB = off). Refuses sends that would loop; re-plans the engine when a send is switched on. */
     SendResult setSendLevel (MixerState&, const juce::Uuid& src, const juce::Uuid& dest, float db);
     bool isEngineerMixer (const juce::Uuid& id) const { return ! project.mixers.empty() && project.mixers.front()->id == id; }
@@ -811,5 +821,15 @@ public:
     float trimWaveZoom = 1.0f;
     juce::ChangeBroadcaster trimWaveZoomChanged;
     void changeTrimWaveZoom (float factor);
+};
+/** 4.2.26: a window that shows an Edit's mixer, or the edit itself, asks for that mixer's plug-ins again at every click in it (wakeMixer does
+    nothing once the mixer is awake). So a window that was opened while a take was recording - when nothing is started - gets its plug-ins the
+    first time it is used once the take is over, and not by itself the moment the take stops. Owned by the window; listens to all of it. */
+struct WakeOnClick : juce::MouseListener
+{
+    WakeOnClick (juce::Component& c, std::function<void()> f) : comp (c), wake (std::move (f)) { comp.addMouseListener (this, true); }
+    ~WakeOnClick() override { comp.removeMouseListener (this); }
+    void mouseDown (const juce::MouseEvent&) override { if (wake) wake(); }
+    juce::Component& comp; std::function<void()> wake;
 };
 } // namespace td

@@ -28,19 +28,21 @@ public:
     void begin (int delayMs = 5000) { juce::Timer::callAfterDelay (delayMs, [this] { runScene (0); }); }
 
 protected:
-    struct Scene { juce::String name; std::function<void()> open; juce::StringArray tabs; bool mainOnly = false; };
+    struct Scene { juce::String name; std::function<void()> open; juce::StringArray tabs; bool mainOnly = false; int holdMs = 0; };
     juce::Component& main;
     juce::File out, report;
     std::vector<Scene> scenes;
     std::set<juce::Component*> before;
     int shot = 0, totalProblems = 0;
 
-    /** A scene. FIT_ONLY (3.72.0; optional: names, with commas between): only those scenes - "main" is always there. */
-    void add (const juce::String& n, std::function<void()> f, juce::StringArray tabs = {}, bool mainOnly = false)
+    /** A scene. FIT_ONLY (3.72.0; optional: names, with commas between): only those scenes - "main" is always there.
+        'holdMs' (4.2.26): the scene's windows are left alone for that long after the first picture - for a check of its own that goes on working in
+        them (a fix, then Write back) and must not have its window closed under it. */
+    void add (const juce::String& n, std::function<void()> f, juce::StringArray tabs = {}, bool mainOnly = false, int holdMs = 0)
     {
         const auto only = juce::SystemStats::getEnvironmentVariable ("FIT_ONLY", {});
         if (only.isNotEmpty() && ! mainOnly && ! juce::StringArray::fromTokens (only, ",", "").contains (n)) return;
-        scenes.push_back ({ n, std::move (f), std::move (tabs), mainOnly });
+        scenes.push_back ({ n, std::move (f), std::move (tabs), mainOnly, holdMs });
     }
     void say (const juce::String& s) { report.appendText (s + "\n"); }
 
@@ -79,6 +81,7 @@ protected:
         auto list = fresh();
         if (list.empty()) say ("== " + scenes[i].name + ": nothing opened");
         for (auto* w : list) look (w, scenes[i].name, "as it opened");
+        if (scenes[i].holdMs > 0) { juce::Timer::callAfterDelay (scenes[i].holdMs, [this, i] { tab (i, 0, "", [this, i] { grow (i); }); }); return; }     // (4.2.26)
         tab (i, 0, "", [this, i] { grow (i); });                 // (its tabs at the size it opened at, then as big as the screen lets it be)
     }
     void grow (size_t i)

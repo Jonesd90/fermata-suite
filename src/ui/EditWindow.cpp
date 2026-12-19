@@ -5686,6 +5686,8 @@ std::vector<lanefold::Lane> EditWindowComponent::foldableLanes() const
 
 EditWindowComponent::EditWindowComponent (AppContext& a, const juce::Uuid& id) : app (a), editId (id), laneFolds (a, id)
 {
+    app.wakeMixerOfEdit (editId);                           // 4.2.26: this edit's mixer is called on - its plug-ins start now, if they have not yet (not while a take records:
+    wakeOnClick = std::make_unique<WakeOnClick> (*this, [this] { app.wakeMixerOfEdit (editId); });      //  then at the next click in this window once it has stopped, or when the edit is played)
     keymap::KeyMap::setSection (*this, "Edit window");      // 3.69.0: its keys are the "Edit window" list's (HotKeysLines.h, KeyMap.h)
     getProperties().set (ownsRKeyProperty(), true);         // R here butts the selected pieces together: it does not start a recording
     auto* vp = new EditViewport();
@@ -5823,6 +5825,9 @@ EditWindowComponent::EditWindowComponent (AppContext& a, const juce::Uuid& id) :
     automationButton.setToggleState (edit() != nullptr && edit()->automationOn, juce::dontSendNotification);
     automationButton.onClick = [this] { if (auto* e = edit()) { e->automationOn = automationButton.getToggleState(); app.project.changed(); timeline->updateSize(); timeline->repaint(); } };       // (the rows change: the buses and VCAs come under the tracks, or go)
     // With no 1 / 2 flags set, a piece that was selected whole (Ctrl + click) is loaded in full into the process window.
+    // (4.2.26: an OVERDUB that was clicked, with no marks set, opens in ReTouch, the ReHarmoniSer and the Pitch window too - on its own audio, whole:
+    //  overdubForTools(), and the tools' ...Overdub functions. It is not given marks, as a main piece is here: the marks are a stretch of the edit's
+    //  main line, and the overdub lies over it.)
     auto withWholePiece = [this] (std::function<void()> run)
     {
         auto* e = edit(); bool temp = false;
@@ -5836,19 +5841,22 @@ EditWindowComponent::EditWindowComponent (AppContext& a, const juce::Uuid& id) :
         if (temp) if (auto* e2 = edit()) { e2->fixIn = -1.0; e2->fixOut = -1.0; }
     };
     pitchButton.setTooltip ("Two tabs. Pitch curve: draw a line of pitch against time between marks 1 and 2 (+100 cents at the top, -100 at the bottom), for a note that drifts flat or sharp; audition it, then accept or revert. "
-                            "Pitch process: shifts the audio between the marks by semitones and / or cents (it can also process extra audio at each end, up to 9 s, so the edit points can be moved outward later).");
-    pitchButton.onClick = [this, withWholePiece] { withWholePiece ([this] { fixtools::pitchTabsEdit (app, editId, this); }); };
+                            "Pitch process: shifts the audio between the marks by semitones and / or cents (it can also process extra audio at each end, up to 9 s, so the edit points can be moved outward later). "
+                            "With no marks set and an overdub clicked: that overdub, from its first sound to its last.");
+    pitchButton.onClick = [this, withWholePiece] { if (const auto od = overdubForTools(); ! od.isNull()) { fixtools::pitchTabsOverdub (app, editId, od, this); return; } withWholePiece ([this] { fixtools::pitchTabsEdit (app, editId, this); }); };
     repairButton.setTooltip ("Shows the audio between marks 1 and 2 of all tracks as one spectrogram. Draw a box round a noise (drag its edges to adjust it) and rebuild it from the clean sound next to it (ReTouch), turn it up or down (Gain), "
-                             "take the background noise out of it with the room tone (Denoise), or use De-click to find and mend clicks. Key: Enter, with marks 1 and 2 set.");
-    repairButton.onClick = [this, withWholePiece] { withWholePiece ([this] { fixtools::repairEdit (app, editId, this); }); };
+                             "take the background noise out of it with the room tone (Denoise), or use De-click to find and mend clicks. Key: Enter, with marks 1 and 2 set. "
+                             "With no marks set and an overdub clicked: that overdub's own audio, from its first sound to its last.");
+    repairButton.onClick = [this, withWholePiece] { if (const auto od = overdubForTools(); ! od.isNull()) { fixtools::repairOverdub (app, editId, od, this); return; } withWholePiece ([this] { fixtools::repairEdit (app, editId, this); }); };
     roomToneButton.setTooltip ("Room tone: tells Fermata which part of the recording holds nothing but the room, on every track - a take marked as the room tone in a take window (right-click the take), "
                                "or marks 1 - 2 of this edit. Every track's noise is learned from it once and kept with the project; the ReTouch and Noise mode windows then denoise any box you draw with it.");
     roomToneButton.onClick = [this] { fixtools::roomToneEdit (app, editId, this); };
     noiseModeButton.setTooltip ("Noise mode: the whole edit in one spectral window (built once at several zoom levels) with Gain, ReTouch, De-click and the denoiser all to hand while it plays. "
                                 "Each fix goes into the edit at once and the next works on the result; Undo takes one off; Write back to clip keeps them (the window stays open); Finished closes it. No marks needed.");
     noiseModeButton.onClick = [this] { fixtools::noiseModeEdit (app, editId, this); };
-    reharmoniserButton.setTooltip ("ReHarmoniSer: retunes single out-of-tune notes in the audio between marks 1 and 2 of all tracks, every track in exactly the same way; check it by ear, then Write back to clip");
-    reharmoniserButton.onClick = [this, withWholePiece] { withWholePiece ([this] { fixtools::reharmoniserEdit (app, editId, this); }); };
+    reharmoniserButton.setTooltip ("ReHarmoniSer: retunes single out-of-tune notes in the audio between marks 1 and 2 of all tracks, every track in exactly the same way; check it by ear, then Write back to clip. "
+                                   "With no marks set and an overdub clicked: the notes of that overdub, from its first sound to its last");
+    reharmoniserButton.onClick = [this, withWholePiece] { if (const auto od = overdubForTools(); ! od.isNull()) { fixtools::reharmoniserOverdub (app, editId, od, this); return; } withWholePiece ([this] { fixtools::reharmoniserEdit (app, editId, this); }); };
     retimerButton.setTooltip ("ReTimEr: slows down or speeds up the music without changing its pitch, on every track together - the piece you clicked (evenly, with 20 s of its take "
                               "either side so its edit points can still be trimmed), or the part between marks 1 and 2 (with a ramp into the new speed and one back out). "
                               "Everything after it moves along. Listen to it, then Write back to clip.");
@@ -6021,7 +6029,41 @@ EditWindowComponent::EditWindowComponent (AppContext& a, const juce::Uuid& id) :
     setSize (juce::jlimit (900, 1700, juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()->userArea.getWidth() - 60), 420);
 }
 
-void EditWindowComponent::checkStep (const juce::String& what) { if (timeline != nullptr) timeline->checkStep (what); }
+void EditWindowComponent::checkStep (const juce::String& what)
+{
+    if (what.startsWith ("overdub-tool:")) { checkOverdubTool (what.fromFirstOccurrenceOf (":", false, false)); return; }      // (4.2.26)
+    if (what == "wake-click") { if (wakeOnClick != nullptr && wakeOnClick->wake) wakeOnClick->wake(); return; }               // (4.2.26: what a click anywhere in the window asks for)
+    if (timeline != nullptr) timeline->checkStep (what);
+}
+
+/** For the small-screen check (tools/fit-check, 4.2.26): the edit's first overdub is clicked with no marks 1 / 2 set and one of the tool buttons is
+    pressed - "retouch", "reharmoniser" or "pitch" - as the person would. What the buttons are given is written to the log first: the overdub when
+    nothing is marked; nothing of the kind once marks are set, or when a main piece is the one that was clicked. */
+void EditWindowComponent::checkOverdubTool (const juce::String& tool)
+{
+    auto note = [] (const juce::String& what, bool ok, const juce::String& detail)
+    { juce::Logger::writeToLog ("check: overdub tools - " + what + ": " + detail + (ok ? " - as it should be" : " - WRONG")); };
+    auto* e = edit();
+    if (e == nullptr || timeline == nullptr || e->overdubs.empty() || e->regions.empty()) { note ("an edit with an overdub", false, "there is none"); return; }
+    const auto od = e->overdubs.front().id, mainPiece = e->regions.front().id;
+    const double in = e->fixIn, out = e->fixOut;
+    e->fixIn = e->fixOut = -1.0;
+    timeline->selectedRegion = od; timeline->selectedRegions = { od }; timeline->selectedJoin = -1;
+    const bool given = overdubForTools() == od;
+    e->fixIn = 1.0; e->fixOut = 2.0;
+    const bool marksWin = overdubForTools().isNull();
+    e->fixIn = e->fixOut = -1.0;
+    timeline->selectedRegion = mainPiece;
+    const bool mainIsNot = overdubForTools().isNull();
+    timeline->selectedRegion = od;
+    note ("the overdub clicked, no marks", given, given ? "the tools are given the overdub" : "they are not given it");
+    note ("the overdub clicked, marks 1 and 2 set", marksWin, marksWin ? "the tools work between the marks" : "the overdub is given all the same");
+    note ("a main piece clicked, no marks", mainIsNot, mainIsNot ? "no overdub is given" : "an overdub is given");
+    juce::ignoreUnused (in, out);                               // (the marks stay off: the tool opens on the overdub)
+    if (tool == "retouch") repairButton.onClick();
+    else if (tool == "reharmoniser") reharmoniserButton.onClick();
+    else if (tool == "pitch") pitchButton.onClick();
+}
 
 EditWindowComponent::~EditWindowComponent()
 {
@@ -6691,6 +6733,15 @@ void EditWindowComponent::buttSelected()
     if (d != 0) { app.project.changed(); timeline->repaint(); }
 }
 
+juce::Uuid EditWindowComponent::overdubForTools() const
+{
+    auto* e = edit();
+    if (e == nullptr || timeline == nullptr) return juce::Uuid::null();
+    if (e->fixIn >= 0.0 && e->fixOut > e->fixIn) return juce::Uuid::null();          // marks 1 and 2 are set: the tools work between them
+    const auto id = timeline->selectedRegion;
+    return (! id.isNull() && e->isOverdub (id)) ? id : juce::Uuid::null();
+}
+
 void EditWindowComponent::trimSelected()
 {
     auto* e = edit();
@@ -6973,7 +7024,7 @@ bool EditWindowComponent::keyPressed (const juce::KeyPress& k)
     if (k == juce::KeyPress::returnKey || c == 'h')              // Enter: Repair & DeClick; H: ReHarmoniSer: both for the part between marks 1 and 2
     {
         auto* e = edit();
-        if (e == nullptr || e->fixIn < 0.0 || e->fixOut <= e->fixIn) return false;
+        if (e == nullptr || ((e->fixIn < 0.0 || e->fixOut <= e->fixIn) && overdubForTools().isNull())) return false;      // (4.2.26: or an overdub clicked, with no marks)
         if (k == juce::KeyPress::returnKey) repairButton.onClick(); else reharmoniserButton.onClick();
         return true;
     }

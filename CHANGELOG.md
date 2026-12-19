@@ -6,6 +6,99 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.2.26
+Built 19 December 2026 (the conversation for both programs), with Claude Fable. A big project opens sooner: an edit's mixer starts its
+plug-ins the first time it is used, not when the project opens. And ReTouch, the ReHarmoniSer and the Pitch window open on an overdub
+that is clicked with no marks set.
+
+Asked for on 19 December 2026, with the session file of a big project: "now that I have many tracks, each with their own set of plugins
+and multiple revisions of mix and edits, I think fermata is loading all the plugins as soon as the project is loaded, making the
+loading time be quite long. Would making it so that ONLY plugins that are loaded in an active mixer would be loaded. So each time a
+mixer is called on for the first time, is when the mixer is loaded, rather than all of them at the beginning of opening the session?"
+And on 18 December: "if the user clicks on an 'overdubbed' bit of audio with no 1/2 selection made, then they should be able to bring
+up any of the offline processor tools to manipulate that audio section (e.g. the retouch, reharmoniser etc..." - and the next morning:
+"I tried clicking on an overdubbed bit of audio but it didn't allow me to open it in the retouch. Can we make it so it happens please?"
+
+**How it was.** Opening a project started every plug-in of every mixer in it: the processing mixer's, the cue mixers', and those of
+every edit's own mixer - and every edit has one, a whole mix with all its plug-ins. With a dozen edits that is a dozen more mixers'
+worth of plug-ins started before the project could be used, every one of them for an edit that was not on screen. (The session file
+lists the mixers; what is in them is in the files beside it, which were not sent, so how many plug-ins that is and how long they took
+could not be counted here.) The offline tools read only the main line of takes: with an overdub clicked and no marks set they asked
+for marks.
+
+- **When a project opens, only the processing mixer and the cue mixers start their plug-ins.** An edit's mixer is read with every
+  plug-in kept exactly as it was saved - which plug-in, in which slot, with all its settings - and none of them started.
+- **An edit's mixer starts its plug-ins the first time it is called on**: when its edit window opens, when its own mixer window opens,
+  or when the edit is played from anywhere else. A "Starting the plug-ins of ..." box names each plug-in as it starts (3 of 12). From
+  then on that mixer is as it always was, until the project is closed. So the time the plug-ins take is no longer spent at the start
+  for everything: it is spent once for each edit, when that edit is first used.
+- **Nothing is started while a take is recording**, and nothing starts by itself when it stops - that is the moment the next take
+  may have to begin. An edit window or mixer opened during a take shows the plug-ins by name as "not loaded" and a line says why;
+  once the take is over they start at the next click anywhere in that window, or when that edit is played. The edit is never played
+  without its plug-ins: a play asked for during the take says why instead.
+- **A mixer that is never called on is saved back exactly as it was read** - the same plug-ins with the same settings, to the letter -
+  and it does not count as changed.
+- **Bounce, Listening copies, the exports and mastering are as they were.** A render has always worked on a copy of the mixer with
+  plug-ins of its own, started for that render from the saved settings; it still does, whether the mixer itself has been started or
+  not, and it leaves that mixer as it found it. If a plug-in of a mixer that has not started cannot be started for the render, the
+  render stops and names it, as it does for a mixer that is running.
+- **A plug-in that is missing or will not start** is told of when its mixer starts, in a box that lists them, and no longer at the
+  opening of the project for the edits' mixers. Its slot keeps it with all its settings ("not loaded"), as before.
+- A mix copied onto an edit's mixer that has not started changes what that mixer will be and still starts nothing.
+- What this does not shorten: the processing mixer's and the cue mixers' own plug-ins are started at the opening, as before.
+- **Click an overdub, with no marks 1 / 2 set, and press ReTouch (or Enter), ReHarmoniSer (or H) or Pitch**: the tool opens on that
+  overdub - its own audio, on every track it has, from its first sound to its last. What the tool shows is the overdub alone, without
+  what lies under it; Play in the tool plays the edit at that place, so the two are heard together, as they are in the edit.
+- **Write back puts the corrected audio into the overdub**: it is still one clip, in the same place, with the same fades and the same
+  level, and nothing else in the edit is touched. Undo fix takes it out again (Ctrl + Z too); the original files are never changed.
+  The Pitch window has both its tabs, Pitch curve and Pitch process ("Process extra" as for a marked part).
+- **An overdub is always worked on whole.** A part of it would have to become a clip of its own, and overdub clips move freely, so
+  the parts could be slid apart afterwards. The box drawn in ReTouch, or the note picked in the ReHarmoniSer, still decides what
+  changes inside it.
+- **With marks 1 and 2 set the marks win**, as before: the tools work on the main line between them, and an overdub lying over that
+  stretch is not part of it. A main piece clicked with no marks still opens whole, as before.
+- **Not in this build**: Noise mode (it shows the main line of the whole edit; overdubs are not in its picture), the ReTimEr and
+  Export for Processing are unchanged and do not open on an overdub.
+- **Shared:** `src/core/Mixer.h` - `MixerState::asleep`; `src/core/Project.h`, `.cpp` - `Project::lazyEditMixers` (off unless a
+  program switches it on: fermata does, fermata:Live does not), `waitingPlugins`, `wakeMixer`, a mix applied to a sleeping mixer
+  starts nothing (`applyMix`), and `pluginsMissingFrom` counts what a sleeping mixer keeps as saved; `src/ui/SpectralWindow.h` - one
+  more step for the off-screen check (`"fix-write"`: a fix, then Write back), never used by a program.
+
+### Checked here
+- The core tests, all of them (ALL TESTS PASSED), with one new part - **an edit's mixer read asleep**. A made-up project: a processing
+  mixer and three edits, with stand-ins for plug-ins - on a strip, bypassed, on a bus and on a send - one of which never starts. Read
+  the way fermata now reads a project: only the processing mixer's plug-in is started; the two edits' mixers that have plug-ins are
+  asleep, the one with none is not; written out again, the mixers are to the letter what was read; nothing counts as changed. The
+  first edit's mixer woken: its four plug-ins started once each, with the settings they were saved with, at the engine's rate (96 kHz
+  asked for, 96 kHz given), its bypass as saved, the other edit's mixer still asleep, still nothing changed, still written out as it
+  was read; woken a second time, nothing more starts. The second: the one that will not start stays in its slot as saved, the other
+  runs. A render through a mixer that is still asleep starts its own four and leaves the mixer asleep; a render through the mixer
+  with the plug-in that will not start is told its name and its strip (and is not, if that slot is bypassed). A mix put onto a
+  sleeping mixer starts nothing, counts as a change of that mixer, and starts when the mixer is woken; a plug-in put into a sleeping
+  mixer by hand makes way for a mix put there afterwards. With the switch off, every plug-in starts as the project is read.
+- The windows, built and opened off screen at 1920 x 1040 and 1280 x 720, checking themselves in the log - 33 checks "as it should
+  be" at each size, none wrong. **The mixer** (with a stand-in plug-in: that machine has none): the edit's mixer put to sleep, its
+  edit window opened - the plug-in started, with its settings, the mixer awake; put to sleep again, and what a click in the edit
+  window asks for - the same; again, and its own window opened - the same. **The overdub**: clicked with no marks, the tools are given it; with marks set they are not; a main piece clicked, they are
+  not. Then the edit window's own ReTouch button: the window opens on the overdub's three seconds; a fix on a box and Write back;
+  afterwards the overdub is one clip still, the same one, its place, length and fades as they were, both its tracks on corrected
+  files that are on the disk, the pieces under it untouched; Undo fix - it plays its own files again. The ReHarmoniSer and the Pitch
+  window opened on it through their buttons (the pictures were looked at: the overdub's own audio, 0 to 3 s, in each). The pitch job
+  the Pitch window makes for an overdub, run by the check itself with a second extra at each end: one clip still, where it was, on
+  new files, nothing under it touched; and a job for only the middle of an overdub is refused, the overdub left as it was.
+- The same tools on a marked part of the main line opened in the same run, as before (ReTouch, and with a fix made in it; the two
+  Pitch windows; the ReHarmoniSer), and an overdub dragged and trimmed in the edit window - its eight checks among the 33.
+- Every changed window file compiles here; the Windows-code check, the key map and help pages test, the compatibility check and
+  fermata:Live's recorder tests pass.
+- **Not checked here** (it cannot be on this machine: no plug-ins, no audio device, no Windows): real plug-ins starting when an edit
+  opens, and how much sooner the big project opens - the log's "Opened ... in N ms" line and its "Mixer plug-ins started on first
+  use" lines will say; an edit window opened during a take (nothing starts until a click or a play after it); a real mouse click
+  reaching the window's listener (what the click asks for was run, not the click); a play of an edit waking its
+  mixer (the same call as the edit window's, placed at the start of every play of an edit, but no play was run here); Write back in
+  the ReHarmoniSer and Accept in the Pitch window on an overdub (they put the audio back through the same function the ReTouch check
+  and the pitch job went through, but were not pressed here); how any of it sounds. The six checks every delivery can run were not
+  run: last run for 4.2.22.
+
 ## 4.2.25
 Built 18 December 2026 (the conversation for both programs), with Claude Fable. A volume change has points on each track's level line -
 drag one track's, Alt + drag all of them, click the line for more; the consonant in a box quieter or louder; Play band - only the

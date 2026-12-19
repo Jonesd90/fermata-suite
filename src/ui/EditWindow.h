@@ -53,6 +53,12 @@ private:
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void timerCallback() override;
     EditDef* edit() const { return app.project.findEdit (editId); }
+    /** 4.2.26 (asked for on 18 and 19 December 2026: "if the user clicks on an 'overdubbed' bit of audio with no 1/2 selection made, then they should be
+        able to bring up any of the offline processor tools to manipulate that audio section"): the overdub ReTouch, the ReHarmoniSer and the Pitch
+        window open on - the clip that was clicked, when marks 1 and 2 are not set. Null: there is none (the tools then work between the marks, or on
+        the main piece that was clicked, as they always did). With marks set the marks win: they are the stretch that was asked for. */
+    juce::Uuid overdubForTools() const;
+    void checkOverdubTool (const juce::String& tool);       // (for tools/fit-check)
     void togglePlay();
     void loopChanged();                  // the Loop button / key L: loop the area between marks 1 and 2
     bool loopRange (double& from, double& to) const;
@@ -125,6 +131,7 @@ private:
     // are refused in keyPressed, a file dropped on it in isInterestedInFileDrag. Looked at by the window's timer (AppContext::editHeldByTrim).
     std::unique_ptr<juce::Component> trimVeil;
     void setTrimLock (bool on);
+    std::unique_ptr<WakeOnClick> wakeOnClick;                 // 4.2.26: a click anywhere in the window asks for the edit's mixer's plug-ins (AppContext::wakeMixer)
 public:
     /** For tools/fit-check: whether the window is locked just now, as the mouse and the keys find it. */
     bool checkLocked() { return trimVeil != nullptr && trimVeil->isVisible() && trimVeil->getBounds() == getLocalBounds() && getComponentAt (getLocalBounds().getCentre()) == trimVeil.get(); }

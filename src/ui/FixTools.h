@@ -48,10 +48,16 @@ void pitchTabsTake (AppContext&, const juce::Uuid& takeWindowId, juce::Component
 void pitchEdit (AppContext&, const juce::Uuid& editId, juce::Component* parent);
 /** The same for marks 1 - 2 of an edit (each piece repaired in its own place). */
 void repairEdit (AppContext&, const juce::Uuid& editId, juce::Component* parent);
+/** 4.2.26: ReTouch, DeClick & Denoise on ONE overdub of an edit, whole - no marks needed (the edit window: an overdub clicked, no marks 1 / 2 set). */
+void repairOverdub (AppContext&, const juce::Uuid& editId, const juce::Uuid& overdubId, juce::Component* parent);
 void pitchCurveEdit (AppContext&, const juce::Uuid& editId, juce::Component* parent);
 void pitchTabsEdit (AppContext&, const juce::Uuid& editId, juce::Component* parent);
+/** 4.2.26: the Pitch window (Pitch curve and Pitch process) on ONE overdub of an edit, whole - no marks needed. */
+void pitchTabsOverdub (AppContext&, const juce::Uuid& editId, const juce::Uuid& overdubId, juce::Component* parent);
 /** Re-HarmoniSer: retunes individual out-of-tune notes in the marked part of all tracks, every track in the same way. */
 void reharmoniserEdit (AppContext&, const juce::Uuid& editId, juce::Component* parent);
+/** 4.2.26: the ReHarmoniSer on ONE overdub of an edit, whole - no marks needed. */
+void reharmoniserOverdub (AppContext&, const juce::Uuid& editId, const juce::Uuid& overdubId, juce::Component* parent);
 /** Noise mode: the whole edit in one spectral window (built once at several zoom levels) with Gain, ReTouch, De-click and the denoiser all to hand; each fix
     goes into the edit at once (new piece files), Undo takes it off, Write back to clip keeps them and the window stays open, Finished closes it. */
 void noiseModeEdit (AppContext&, const juce::Uuid& editId, juce::Component* parent);

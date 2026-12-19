@@ -414,3 +414,11 @@ copies it like everything else, which is fine.
     `changePlayBand`, `playBandOn` (`src/core/AudioEngine.h`, `.cpp`: applied to the outputs only for the play that asked, never while a
     take records); in `src/ui/SpectralWindow.h` `RepairContext::band` (null: no Play band button - fermata:Live's Fixer leaves it so),
     and the Consonants tab's "In the box" level, which every program that shows the window gets.
+  - Still contract 3 (fermata 4.2.26, fermata:Live 0.10.55): nothing new is saved or read. `MixerState::asleep` (`src/core/Mixer.h`) and
+    `Project::lazyEditMixers` (`src/core/Project.h`; false unless a program sets it - fermata does, fermata:Live does not): with it on,
+    `Project::fromVar` reads an Edit's mixer with its plug-ins kept as saved (`InsertSlot::savedDescription` / `savedState`, the way a
+    plug-in that could not be started has always been kept) and starts none; `Project::wakeMixer` starts them later, at the engine's
+    rate. A sleeping mixer is written by `toVar` exactly as it was read, so a project opened and saved by fermata 4.2.26 without its
+    edits being used is the same file an older fermata, or fermata:Live, wrote and reads. `Project::applyMix` into a sleeping mixer
+    starts nothing; `Project::pluginsMissingFrom` counts a sleeping mixer's saved plug-ins as expected of a render. A render copy
+    (`cloneForRender`) is never read asleep. `src/ui/SpectralWindow.h`: `RepairDialog::checkStep ("fix-write")`, for tools/fit-check only.

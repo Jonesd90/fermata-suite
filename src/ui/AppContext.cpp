@@ -60,6 +60,7 @@ AppContext::AppContext()
     props.setStorageParameters (o);
 
     project.insertFactory = plugins.makeFactory ([this] { return engine.getSampleRate(); }, [this] { return engine.getMaxBlock(); });
+    project.lazyEditMixers = true;                    // 4.2.26: an Edit's mixer starts its plug-ins the first time it is called on (wakeMixer), not as the project is read
     saver = std::make_unique<BackgroundSaver> ([this, alive = saverAlive]
     {
         juce::MessageManager::callAsync ([this, alive] { if (*alive && saver != nullptr) saver->drain(); });     // (what it wrote is taken in on this thread)
@@ -972,6 +973,69 @@ void AppContext::forEachInsertSlot (const std::function<bool (InsertSlot&, const
             if (auto* d = project.findBus (b->busId))
                 for (auto& slot : b->slots) if (fn (slot, d->name, *m, d->colour)) return;
     }
+}
+
+bool AppContext::wakeMixerOfEdit (const juce::Uuid& editId)
+{
+    if (auto* m = project.mixerOfEdit (editId)) return wakeMixer (m->id);
+    return true;
+}
+
+bool AppContext::wakeMixer (const juce::Uuid& mixerId)
+{
+    auto* m = findMixer (mixerId);
+    if (m == nullptr || ! m->asleep) return true;
+    if (engine.isRecording())
+    {
+        setNotice ("The plug-ins of " + m->name + "'s mixer have not been started yet: starting them now would hold the program up during the take. "
+                   "They start at your next click in its window, or when you play the edit, once the recording has stopped.");
+        return false;
+    }
+    const int total = project.waitingPlugins (*m);
+    const auto name = m->name;
+    const double t0 = juce::Time::getMillisecondCounterHiRes();
+    const BusyLabel busyLabelHere ("starting a mixer's plug-ins");            // (the stall watch: this is waited for, not a freeze)
+    const busy::Scope showing ("Starting the plug-ins of " + name, juce::String (total) + (total == 1 ? " plug-in" : " plug-ins"));
+    const auto realFactory = project.insertFactory;
+    struct Restore { Project& p; InsertFactory f; ~Restore() { p.insertFactory = f; } } restore { project, realFactory };
+    auto notStarted = std::make_shared<juce::StringArray>();
+    if (realFactory)
+    {
+        auto count = std::make_shared<int> (0);
+        project.insertFactory = [this, realFactory, count, notStarted, total] (const juce::String& desc, const juce::String& state) -> std::unique_ptr<InsertProcessor>
+        {
+            juce::String nm, pluginFile;
+            if (auto xml = juce::XmlDocument::parse (desc)) { nm = xml->getStringAttribute ("name"); pluginFile = xml->getStringAttribute ("file"); }
+            if (pluginFile.isNotEmpty() && plugins.isIgnored (pluginFile))          // on the list of ignored plug-ins: not started (the slot keeps it, with its settings)
+            {
+                juce::Logger::writeToLog ("Plug-in not loaded: " + (nm.isNotEmpty() ? nm : pluginFile) + " is on the list of ignored plug-ins (Audio settings > Plug-ins...)");
+                return nullptr;
+            }
+            const int k = ++*count;
+            busy::step ("Plug-in " + juce::String (k) + " of " + juce::String (total) + (nm.isNotEmpty() ? ":  " + nm : juce::String()), total > 0 ? (double) (k - 1) / (double) total : -1.0);
+            auto p = realFactory (desc, state);
+            if (p == nullptr) notStarted->add ((nm.isNotEmpty() ? nm : juce::String ("A plug-in")) + ":  " + plugins.lastFactoryError);
+            return p;
+        };
+    }
+    const auto w = project.wakeMixer (*m);
+    project.insertFactory = realFactory;
+    engine.rebuildPlan();                                                     // (their delays are part of the plan)
+    tellPluginsTheirChannels();
+    project.structure.sendChangeMessage();                                    // (a window that shows this mixer draws its slots again; nothing of the project has changed)
+    juce::Logger::writeToLog ("Mixer plug-ins started on first use: " + juce::String (w.started) + " of " + juce::String (total) + " in the mixer of an edit, in "
+                              + juce::String (juce::roundToInt (juce::Time::getMillisecondCounterHiRes() - t0)) + " ms"
+                              + (w.failed > 0 ? " (" + juce::String (w.failed) + " not started: kept as saved)" : juce::String()));
+    if (! notStarted->isEmpty())
+    {
+        juce::String text = juce::String (notStarted->size()) + (notStarted->size() == 1 ? " plug-in of " : " plug-ins of ") + name + "'s mixer could not be started, so its mix plays without "
+                            + (notStarted->size() == 1 ? "it" : "them") + " for now:\n\n";
+        for (auto& l : *notStarted) text << "   " << l << "\n";
+        text << "\nThe slots keep " << (notStarted->size() == 1 ? "it" : "them") << " with all the settings (shown as \"not loaded\"): they are saved with the project as before and come back "
+                "the next time the mixer is started with the plug-in working. Choosing another plug-in for such a slot replaces it. The log has the details.";
+        juce::MessageManager::callAsync ([text] { juce::AlertWindow::showAsync (juce::MessageBoxOptions().withIconType (juce::MessageBoxIconType::WarningIcon).withTitle ("Plug-ins").withMessage (text).withButton ("OK"), nullptr); });
+    }
+    return true;
 }
 
 void AppContext::tellPluginsTheirChannels()
@@ -2662,6 +2726,10 @@ static juce::String beginSession (AppContext& app, std::vector<PlaySegment> segs
 {
     if (segs.empty() && ! allowEmpty) return "There is nothing to play here";
     if (end <= start) return "Nothing to play (empty range)";
+    // 4.2.26: an edit plays through its own mixer - whose plug-ins may not have been started yet (MixerState::asleep). Never played dry: they
+    // are started first, or (a take is recording, and nothing is started during a take) this is not played
+    if (! editId.isNull() && ! app.wakeMixerOfEdit (editId))
+        return "This edit's plug-ins have not been started yet, and they are not started while a take is recording. Stop the recording, then play it.";
     app.noteTransport();
     std::vector<int> counts;
     for (auto& t : app.project.tracks) counts.push_back (t.channelCount());
@@ -3096,6 +3164,8 @@ static juce::String beginShuttle (AppContext& app, std::vector<PlaySegment> segs
 {
     if (app.engine.isRecording()) return "the dial does nothing while a take records";
     if (b <= a || segs.empty()) return "there is nothing to play here";
+    if (! editId.isNull() && ! app.wakeMixerOfEdit (editId))                  // (4.2.26: as beginSession - never through a mixer whose plug-ins have not been started)
+        return "this edit's plug-ins have not been started yet (they are not started while a take is recording)";
     app.noteTransport();
     std::vector<int> counts;
     for (auto& t : app.project.tracks) counts.push_back (t.channelCount());

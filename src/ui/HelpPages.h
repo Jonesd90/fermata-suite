@@ -39,10 +39,11 @@ inline const std::vector<Page>& pages()
         { "edit", "Edit window",
           "The edit window holds the pieces sent from the takes, joined one after another with crossfades. This is the piece as it will be heard.\n"
           "Double-click a piece, or a join's numbered flag, to open that join in the Trim window. Put marks 1 and 2 round a part to work on just that part with the tools: ReTouch, Pitch, ReHarmoniSer, "
-          "ReTimEr, and Find other versions (every other take of the same music, to audition in its place).\n"
+          "ReTimEr, and Find other versions (every other take of the same music, to audition in its place). To work on an overdub instead, click it with no marks set and press ReTouch, "
+          "Pitch or ReHarmoniSer: the tool opens on that overdub, from its first sound to its last.\n"
           "A volume change (right-click a piece) shows its points on each track's level line: drag one to move that track's level or timing, Alt + drag to move it on every track of the change, "
           "click the line for a new point, right-click a point to remove it.\n"
-          "Every edit has a mixer of its own.",
+          "Every edit has a mixer of its own. Its plug-ins are started the first time the edit is opened or played, not when the project opens.",
           { "Edit window", "Edit window: with the mouse", "Take and edit windows: markers and the clock" } },
         { "trim", "Trim window",
           "The Trim window shows one join of the edit: the take going out (A) on top, the take coming in (B) underneath, and the two fades between them.\n"
@@ -60,7 +61,10 @@ inline const std::vector<Page>& pages()
           "one selected strip changes on all of them: fader, pan, M, S, sends, inserts.\n"
           "Drag a strip by its coloured bar to the left or right edge to pin it there: pinned strips stay in sight while the rest scroll. A bus or a VCA can also be "
           "dragged to another place among the strips. The METERS strip stands right after the Main strip, wherever that is.\n"
-          "Keys pressed in a mixer go on to the take or edit window you used last, so Space still plays.",
+          "Keys pressed in a mixer go on to the take or edit window you used last, so Space still plays.\n"
+          "When a project opens, only the processing mixer and the cue mixers start their plug-ins. An edit's mixer starts its plug-ins the first time its edit or its own "
+          "window is opened, or the edit is played - never while a take is recording: then they start at your next click in that window, or when you play the edit, "
+          "once the take has stopped.",
           { "Mixer" } },
         { "repair", "Spectral Repair: ReTouch, DeClick and Denoise",
           "The repair window shows the marked part as a spectrogram: time left to right, pitch bottom to top, loudness as brightness. Select the sound you want gone - "

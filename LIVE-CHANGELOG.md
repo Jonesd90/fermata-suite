@@ -8,6 +8,15 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.55
+Built 19 December 2026 (the conversation for both programs), with fermata 4.2.26. Nothing of fermata:Live's own changed.
+
+- **Shared:** `src/core/Mixer.h` - `MixerState::asleep`: a mixer read with its plug-ins kept as saved and not started. `src/core/Project.h`,
+  `.cpp` - `Project::lazyEditMixers`, which a program switches on to have an Edit's mixer read that way (fermata does, to open big
+  projects sooner; fermata:Live does not, so every mixer it reads starts its plug-ins as before), `waitingPlugins`, `wakeMixer`; a mix
+  applied to a sleeping mixer starts nothing; `pluginsMissingFrom` counts what a sleeping mixer keeps as saved. Nothing new is saved.
+  `src/ui/SpectralWindow.h` - one more step for the off-screen window check (`"fix-write"`), never used by a program.
+
 ## 0.10.54
 Built 18 December 2026 (the conversation for both programs), with fermata 4.2.25.
 

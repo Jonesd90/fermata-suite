@@ -389,6 +389,84 @@ inline void setUndoForEdit (AppContext& app, const juce::Uuid& eid, std::vector<
     }, true, eid);
 }
 
+/** 4.2.26 (asked for on 18 December 2026: "if the user clicks on an 'overdubbed' bit of audio with no 1/2 selection made, then they should be able
+    to bring up any of the offline processor tools to manipulate that audio section" - and on the 19th: "I tried clicking on an overdubbed bit of
+    audio but it didn't allow me to open it in the retouch"): WHICH pieces of an edit an offline tool works on - its main line (the pieces between
+    marks 1 and 2, as always), or ONE overdub, whole. An overdub lies over the edit in a list of its own (EditDef::overdubs) and the tools read
+    and wrote only the main line; a tool that takes a PieceLayer reads its pieces through pieces() and writes them back through put() and
+    applyJobs(), and is otherwise the same for both.
+
+    An overdub is always worked on from its first sample to its last: the corrected clip then takes the place of the whole clip - one clip
+    still, with its id, its place, its fades and its level - where a part of it would have left three clips that move apart. */
+struct PieceLayer
+{
+    juce::Uuid overdub = juce::Uuid::null();                   // null: the main line
+    bool isOverdub() const noexcept { return ! overdub.isNull(); }
+    /** The stretch of the edit a tool works on, in samples: marks 1 and 2 for the main line, an overdub from its first sample to its last.
+        False: the marks are not set / the overdub is no longer in the edit. */
+    bool range (const EditDef& e, juce::int64& from, juce::int64& to) const
+    {
+        const double rate = e.sampleRate > 0 ? e.sampleRate : 48000.0;
+        if (! isOverdub())
+        {
+            if (e.fixIn < 0.0 || e.fixOut <= e.fixIn) return false;
+            from = (juce::int64) std::llround (e.fixIn * rate); to = (juce::int64) std::llround (e.fixOut * rate);
+            return true;
+        }
+        for (auto& o : e.overdubs) if (o.id == overdub) { from = o.startSample; to = o.endSample(); return to > from; }
+        return false;
+    }
+    /** The tracks a tool is kept to: the ones marked with Ctrl + Alt + drag belong to marks 1 and 2, so an overdub is always every track it has. */
+    std::vector<juce::Uuid> tracks (const EditDef& e) const { return isOverdub() ? std::vector<juce::Uuid>() : e.fixTracks; }
+    /** Why a tool cannot open on the overdub just now (empty: it can - and always for the main line, whose own checks are the tool's). */
+    juce::String whyNot (const EditDef& e) const
+    {
+        if (! isOverdub()) return {};
+        for (auto& o : e.overdubs)
+            if (o.id == overdub)
+                return o.waiting.active() ? juce::String ("This overdub is out in another program (or waiting for corrected audio): bring that back, or cancel it, first.") : juce::String();
+        return "That overdub is no longer in the edit.";
+    }
+    /** The layer's pieces as they are now: the main line's, or the one overdub (none: it is no longer in the edit). */
+    std::vector<EditRegion> pieces (const EditDef& e) const
+    {
+        if (! isOverdub()) return e.regions;
+        std::vector<EditRegion> v;
+        for (auto& o : e.overdubs) if (o.id == overdub) v.push_back (o);
+        return v;
+    }
+    /** Puts pieces back in the layer's place. False (nothing changed): the overdub is gone, or what is given is not one clip. */
+    bool put (EditDef& e, const std::vector<EditRegion>& v) const
+    {
+        if (! isOverdub()) { e.regions = v; return true; }
+        if (v.size() != 1) return false;
+        for (auto& o : e.overdubs) if (o.id == overdub) { o = v.front(); o.id = overdub; return true; }
+        return false;
+    }
+    /** applyRegionJobs for the layer: 'base' is what pieces() gave when the jobs were made. The main line: as ever, in the edit. An overdub: the
+        same work on a stand-in edit that holds nothing but the clip (so nothing of the edit's own pieces can be reached), and the corrected clip
+        put in its place. False: nothing of the edit changed (the reason is in gApplyWhy and the log, as applyRegionJobs leaves it). */
+    bool applyJobs (EditDef& e, const std::vector<EditRegion>& base, const std::vector<RegionJob>& jobs, const juce::String& suffix) const
+    {
+        if (! isOverdub()) return applyRegionJobs (e, base, jobs, suffix);
+        EditDef alone; alone.sampleRate = e.sampleRate;
+        if (! applyRegionJobs (alone, base, jobs, suffix)) return false;
+        if (alone.regions.size() != 1) { gApplyWhy = "the overdub would have been cut into " + juce::String ((int) alone.regions.size()) + " clips"; juce::Logger::writeToLog ("applyJobs (overdub) refused: " + gApplyWhy); return false; }
+        if (! put (e, alone.regions)) { gApplyWhy = "the overdub is no longer in the edit"; return false; }
+        return true;
+    }
+    /** The step "Undo fix" takes back: the layer's pieces as they were. */
+    void setUndo (AppContext& app, const juce::Uuid& eid, std::vector<EditRegion> old, const juce::String& label) const
+    {
+        if (! isOverdub()) { setUndoForEdit (app, eid, std::move (old), label); return; }
+        const auto layer = *this;
+        app.armFixUndo (label, [&app, eid, old, layer]
+        {
+            if (auto* e = app.project.findEdit (eid)) if (layer.put (*e, old)) app.project.changed();
+        }, true, eid);
+    }
+};
+
 inline juce::File editFixDest (const juce::File& folder, const EditRegion& r, const RegionFile& f, const FixSpec& spec)
 {
     return audioops::uniqueFile (folder.getChildFile (sanitiseForFile (r.takeName.upToFirstOccurrenceOf (" (", false, false) + " - " + f.trackName) + " (" + spec.shortName() + ").wav"));

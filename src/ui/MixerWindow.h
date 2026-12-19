@@ -220,5 +220,6 @@ public:
     void checkMeters();
 private:
     std::unique_ptr<juce::Component> leftSplit, rightSplit;            // the bars between a pinned area and the middle
+    std::unique_ptr<WakeOnClick> wakeOnClick;                          // 4.2.26: a click anywhere in the window asks for this mixer's plug-ins (AppContext::wakeMixer)
 };
 } // namespace td

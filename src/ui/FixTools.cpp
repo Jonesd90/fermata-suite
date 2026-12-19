@@ -1371,7 +1371,8 @@ public:
     std::function<void()> onClosing;
 };
 
-static void openReharmoniser (AppContext& app, const juce::Uuid& eid, juce::Component* parent, juce::int64 from, juce::int64 to, const StreamSel& ss, std::shared_ptr<StreamPair> pair, int slot);
+static void openReharmoniser (AppContext& app, const juce::Uuid& eid, juce::Component* parent, juce::int64 from, juce::int64 to, const StreamSel& ss, std::shared_ptr<StreamPair> pair, int slot,
+                              const PieceLayer& layer = {});
 
 void reharmoniserEdit (AppContext& app, const juce::Uuid& eid, juce::Component* parent)
 {
@@ -1397,24 +1398,42 @@ void reharmoniserEdit (AppContext& app, const juce::Uuid& eid, juce::Component* 
     pair->focus (0);
 }
 
-static void openReharmoniser (AppContext& app, const juce::Uuid& eid, juce::Component* parent, juce::int64 from, juce::int64 to, const StreamSel& ss, std::shared_ptr<StreamPair> pair, int slot)
+/** 4.2.26: the ReHarmoniSer on ONE overdub, from its first sample to its last (PieceLayer): the clip's own notes, corrected and written back as the
+    clip. Play plays the edit there - the overdub with what lies under it, as it is heard. */
+void reharmoniserOverdub (AppContext& app, const juce::Uuid& eid, const juce::Uuid& overdubId, juce::Component* parent)
+{
+    if (heldByRec (app, "The ReHarmoniSer", parent, [ap = &app, eid, overdubId] (juce::Component* p) { reharmoniserOverdub (*ap, eid, overdubId, p); })) return;
+    const juce::String nm = "ReHarmoniSer";
+    auto* e = editOf (app, eid); if (e == nullptr) return;
+    if (app.engine.isRecording()) { say (nm, "Stop recording first."); return; }
+    const PieceLayer layer { overdubId };
+    if (const auto why = layer.whyNot (*e); why.isNotEmpty()) { say (nm, why); return; }
+    const double rate = e->sampleRate > 0 ? e->sampleRate : 48000.0;
+    juce::int64 from = 0, to = 0;
+    if (! layer.range (*e, from, to) || to - from < (juce::int64) (0.5 * rate)) { say (nm, "The overdub is too short (at least about half a second, and at least 2 seconds is best)."); return; }
+    openReharmoniser (app, eid, parent, from, to, StreamSel(), nullptr, -1, layer);
+}
+
+static void openReharmoniser (AppContext& app, const juce::Uuid& eid, juce::Component* parent, juce::int64 from, juce::int64 to, const StreamSel& ss, std::shared_ptr<StreamPair> pair, int slot,
+                              const PieceLayer& layer)
 {
     const juce::String nm = "ReHarmoniSer";
     auto* e = editOf (app, eid); if (e == nullptr) return;
     const double rate = e->sampleRate > 0 ? e->sampleRate : 48000.0;
-    const auto only = e->fixTracks;
+    const auto layerPieces = layer.pieces (*e);                    // (4.2.26: the main line's pieces, or the one overdub)
+    const auto only = layer.tracks (*e);
     struct Part { juce::File file; juce::int64 fileStart = 0; size_t reg = 0; };       // a file of a region that is heard between the marks
     std::vector<juce::Uuid> trackIds; std::vector<std::vector<Part>> parts;
     auto regs = std::make_shared<std::vector<EditRegion>>();                              // the regions heard between the marks (their fades can reach a little past their ends)
     {
-        for (auto& r : e->regions) if (r.endSample() > from && r.startSample < to && (! ss.on || ss.has (r.id)))
+        for (auto& r : layerPieces) if (r.endSample() > from && r.startSample < to && (! ss.on || ss.has (r.id)))
             for (auto& f : r.files)
             {
                 if (! only.empty() && std::find (only.begin(), only.end(), f.trackId) == only.end()) continue;
                 if (std::find (trackIds.begin(), trackIds.end(), f.trackId) == trackIds.end()) { trackIds.push_back (f.trackId); parts.emplace_back(); }
             }
-        if (ss.on) { for (auto& r : e->regions) if (r.endSample() > from && r.startSample < to && ss.has (r.id)) regs->push_back (r); }          // a stream: only its own pieces
-        else for (auto& r : e->regions) if (r.fadeOutFinish() > from && r.fadeInBegin() < to) regs->push_back (r);
+        if (ss.on) { for (auto& r : layerPieces) if (r.endSample() > from && r.startSample < to && ss.has (r.id)) regs->push_back (r); }          // a stream: only its own pieces
+        else for (auto& r : layerPieces) if (r.fadeOutFinish() > from && r.fadeInBegin() < to) regs->push_back (r);
         for (size_t ri = 0; ri < regs->size(); ++ri)
             for (auto& f : (*regs)[ri].files)
             {
@@ -1423,7 +1442,7 @@ static void openReharmoniser (AppContext& app, const juce::Uuid& eid, juce::Comp
                 parts[(size_t) (ti - trackIds.begin())].push_back ({ f.file, f.fileStart, ri });
             }
     }
-    if (trackIds.empty()) { say (nm, "None of the tracks you marked with Ctrl + Alt + drag are in the marked area."); if (pair != nullptr) pair->closeAll(); return; }
+    if (trackIds.empty()) { say (nm, layer.isOverdub() ? juce::String ("This overdub has no audio to show.") : juce::String ("None of the tracks you marked with Ctrl + Alt + drag are in the marked area.")); if (pair != nullptr) pair->closeAll(); return; }
 
     // what the window and the glue share
     struct State
@@ -1434,7 +1453,7 @@ static void openReharmoniser (AppContext& app, const juce::Uuid& eid, juce::Comp
         std::vector<juce::Uuid> trackIds;
     };
     auto st = std::make_shared<State>(); st->applied.app = &app;
-    st->base = e->regions; st->trackIds = trackIds;
+    st->base = layerPieces; st->trackIds = trackIds;
     const auto fixFolder = app.project.audioFolder().getChildFile ("Fixes");
     const auto total = to - from;
     auto dlg = std::make_unique<ReHarmoniserDialog>();
@@ -1442,27 +1461,28 @@ static void openReharmoniser (AppContext& app, const juce::Uuid& eid, juce::Comp
     juce::Component::SafePointer<ReHarmoniserDialog> self (d);
     app.undoHold += 1;
     auto discardFiles = [st] { for (auto& rj : st->jobs) for (auto& r : rj.results) r.file.deleteFile(); st->jobs.clear(); };
-    auto unapply = [&app, eid, st, discardFiles, pair, slot]
+    auto unapply = [&app, eid, st, discardFiles, pair, slot, layer]
     {
-        if (st->applied) { if (pair != nullptr) pair->put (slot, false); else if (auto* e2 = app.project.findEdit (eid)) { e2->regions = st->base; app.project.changed(); } }
+        if (st->applied) { if (pair != nullptr) pair->put (slot, false); else if (auto* e2 = app.project.findEdit (eid)) { layer.put (*e2, st->base); app.project.changed(); } }
         st->applied = false; discardFiles();
     };
     // The corrected audio is only put into the edit while it is being played (so it goes through the edit's mixer); it is taken out again when playback stops,
     // and it stays in the edit for good only when Write back to clip is pressed.
-    auto putIn = [&app, eid, st, pair, slot]() -> bool
+    // (4.2.26: through the layer - the main line's pieces as ever, or the one overdub: PieceLayer)
+    auto putIn = [&app, eid, st, pair, slot, layer]() -> bool
     {
         if (st->jobs.empty() || st->applied) return true;
         if (pair != nullptr) { st->applied = true; if (pair->put (slot, true)) return true; st->applied = false; return false; }
         auto* e2 = app.project.findEdit (eid); if (e2 == nullptr) return false;
-        if (! applyRegionJobs (*e2, st->base, st->jobs, "reharmonised")) { e2->regions = st->base; app.project.changed(); return false; }
+        if (! layer.applyJobs (*e2, st->base, st->jobs, "reharmonised")) { layer.put (*e2, st->base); app.project.changed(); return false; }
         st->applied = true; app.project.changed();
         return true;
     };
-    auto takeOut = [&app, eid, st, pair, slot]
+    auto takeOut = [&app, eid, st, pair, slot, layer]
     {
         if (! st->applied) return;
         if (pair != nullptr) { st->applied = false; pair->put (slot, false); return; }
-        if (auto* e2 = app.project.findEdit (eid)) { e2->regions = st->base; app.project.changed(); }
+        if (auto* e2 = app.project.findEdit (eid)) { layer.put (*e2, st->base); app.project.changed(); }
         st->applied = false;
     };
     d->onClosing = [&app, st, unapply]
@@ -1536,7 +1556,7 @@ static void openReharmoniser (AppContext& app, const juce::Uuid& eid, juce::Comp
             for (auto& r : *regs) if (t >= r.fadeInBegin() && t < r.fadeOutFinish()) g += r.gainAt (t);
             return juce::jmin (1.0f, g);
         };
-    h.writeBack = [&app, eid, st, self, putIn, pair, slot]
+    h.writeBack = [&app, eid, st, self, putIn, pair, slot, layer]
     {
         if (self == nullptr) return;
         if (pair != nullptr)
@@ -1553,11 +1573,11 @@ static void openReharmoniser (AppContext& app, const juce::Uuid& eid, juce::Comp
         if (! putIn()) { self->editor.setStatus ("The corrected audio does not fit the edit any more (" + gApplyWhy + ").", true); return; }
         for (auto& rj : st->jobs) rj.results.clear();              // the new files are kept now
         st->jobs.clear(); st->applied = false; st->accepted = true;
-        setUndoForEdit (app, eid, st->base, "reharmoniser");
+        layer.setUndo (app, eid, st->base, "reharmoniser");
         app.project.changed();
         self->closeMe();
     };
-    h.setCorrected = [&app, eid, st, self, unapply, fixFolder, from, to, rate, ss, pair] (std::shared_ptr<const rehar::Correction> corr, std::function<void (const juce::String&)> done)
+    h.setCorrected = [&app, eid, st, self, unapply, fixFolder, from, to, rate, ss, pair, layer] (std::shared_ptr<const rehar::Correction> corr, std::function<void (const juce::String&)> done)
     {
         if (self == nullptr) return;
         app.stopPlayback();
@@ -1666,7 +1686,7 @@ static void openReharmoniser (AppContext& app, const juce::Uuid& eid, juce::Comp
             }
             return {};
         },
-        [&app, eid, st, self, pieces, done, pair] (const juce::String& err)
+        [&app, eid, st, self, pieces, done, pair, layer] (const juce::String& err)
         {
             if (self == nullptr) return;
             if (err.isNotEmpty())
@@ -1677,7 +1697,7 @@ static void openReharmoniser (AppContext& app, const juce::Uuid& eid, juce::Comp
             auto* e2 = app.project.findEdit (eid);
             if (e2 == nullptr) { done ("The edit is gone."); return; }
             st->jobs.clear(); for (auto& p : *pieces) st->jobs.push_back (p.rj);
-            if (pair == nullptr) e2->regions = st->base;                 // (the edit itself is not changed here: the corrected audio goes in when it is played, and for good at Write back to clip)
+            if (pair == nullptr) layer.put (*e2, st->base);              // (the edit itself is not changed here: the corrected audio goes in when it is played, and for good at Write back to clip)
             st->applied = false;
             done ({});
         });

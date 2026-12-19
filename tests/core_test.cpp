@@ -1853,6 +1853,158 @@ int main()
         rig.inGain = 0.5f;
     }
 
+    SECTION ("4.2.26 an Edit's mixer is read asleep and starts its plug-ins the first time it is called on: saved as read meanwhile, woken with its settings, never a change");
+    {
+        struct Kept : InsertProcessor                   // a plug-in with a name, the settings it is saved with, and one parameter
+        {
+            Kept (juce::String n, juce::String s) : nm (std::move (n)), st (std::move (s)) {}
+            void prepare (double sr, int, int) override { preparedAt = sr; }
+            void process (juce::AudioBuffer<float>& b) override { b.applyGain (0.5f); }
+            juce::String getName() const override { return nm; }
+            juce::String getDescription() const override { return "kept:" + nm; }
+            juce::String getStateBase64() const override { return st; }
+            int numParams() const override { return 1; }
+            bool paramAutomatable (int) const override { return true; }
+            float getParamNorm (int) const override { return 0.25f; }
+            juce::String nm, st; double preparedAt = 0.0;
+        };
+        auto started = std::make_shared<juce::StringArray>();           // every plug-in the factory was asked for, with the settings it was given
+        const InsertFactory factory = [started] (const juce::String& desc, const juce::String& state) -> std::unique_ptr<InsertProcessor>
+        {
+            if (! desc.startsWith ("kept:")) return nullptr;
+            const auto nm = desc.fromFirstOccurrenceOf ("kept:", false, false);
+            started->add (nm + "=" + state);
+            if (nm == "Broken") return nullptr;                         // (one that will not start)
+            return std::make_unique<Kept> (nm, state);
+        };
+        // a project as the program leaves it: a processing mixer and three Edits, each with a mixer of its own, plug-ins on the first two
+        Project q; q.insertFactory = factory;
+        q.setInputCount (1); q.setOutputCount (2); q.tracks.clear();
+        const auto tt = q.addTrack ("Violin", TrackFormat::Mono, 0).id;
+        q.retireAllMixers();
+        const auto bob = q.addBus ("Out", true).id;
+        auto& pm = q.addMixer ("Processing");
+        q.setSendLevel (pm, tt, bob, 0.0f);
+        pm.stripFor (tt)->slots[0].set (std::make_unique<Kept> ("Main", "m1"), 48000.0, 512, 2);
+        auto& twq = q.addTakeWindow ("W");
+        const auto e1 = q.addEdit ("One", twq.id).id, e2 = q.addEdit ("Two", twq.id).id, e3 = q.addEdit ("Three", twq.id).id;
+        auto* m1 = q.mixerOfEdit (e1); auto* m2 = q.mixerOfEdit (e2); auto* m3 = q.mixerOfEdit (e3);
+        CHECK (m1 != nullptr && m2 != nullptr && m3 != nullptr && ! m1->asleep);
+        if (m1 != nullptr && m2 != nullptr && m3 != nullptr)
+        {
+            m1->stripFor (tt)->slots[0].set (std::make_unique<Kept> ("Reverb", "r-settings"), 48000.0, 512, 2);
+            m1->stripFor (tt)->slots[1].set (std::make_unique<Kept> ("Comp", "c-settings"), 48000.0, 512, 2); m1->stripFor (tt)->slots[1].bypass.set (true);
+            m1->busFor (bob)->slots[0].set (std::make_unique<Kept> ("BusEq", "b-settings"), 48000.0, 512, 2);
+            m1->stripFor (tt)->sends.get (bob)->slots[0].set (std::make_unique<Kept> ("OnSend", "s-settings"), 48000.0, 512, 2);
+            m2->stripFor (tt)->slots[0].set (std::make_unique<Kept> ("Broken", "x"), 48000.0, 512, 2);
+            m2->stripFor (tt)->slots[1].set (std::make_unique<Kept> ("Delay", "d-settings"), 48000.0, 512, 2);
+            m3->stripFor (tt)->slots[0].clear (48000.0, 512, 2);                       // (the third Edit's mixer has no plug-in at all)
+            const juce::var saved = q.toVar();
+            const auto mixersAsSaved = juce::JSON::toString (saved["mixers"]);
+            auto changedHas = [] (const Project& p, const juce::Uuid& id) { for (auto& c : p.windowsChangedSinceKept()) if (c.id == id) return true; return false; };
+
+            // ---- read as the program reads it now: only the processing mixer's plug-in starts
+            started->clear();
+            Project r; r.insertFactory = factory; r.lazyEditMixers = true;
+            CHECK (r.fromVar (saved));
+            CHECK (started->size() == 1 && (*started)[0] == "Main=m1");
+            auto* rp = r.mixers.front().get(); auto* r1 = r.mixerOfEdit (e1); auto* r2 = r.mixerOfEdit (e2); auto* r3 = r.mixerOfEdit (e3);
+            CHECK (r1 != nullptr && r2 != nullptr && r3 != nullptr);
+            if (r1 != nullptr && r2 != nullptr && r3 != nullptr)
+            {
+                CHECK (! rp->asleep && r1->asleep && r2->asleep && ! r3->asleep);     // (the one with no plug-in has nothing to wait for)
+                CHECK (r.waitingPlugins (*r1) == 4 && r.waitingPlugins (*r2) == 2 && r.waitingPlugins (*rp) == 0);
+                CHECK (! r1->stripFor (tt)->slots[0].isLoaded() && r1->stripFor (tt)->slots[0].savedDescription == "kept:Reverb" && r1->stripFor (tt)->slots[0].savedState == "r-settings"
+                       && r1->stripFor (tt)->slots[1].bypass.get());
+                // asleep, it is written back exactly as it was read, and it is "as kept"
+                CHECK (juce::JSON::toString (r.toVar()["mixers"]) == mixersAsSaved);
+                r.keepAllWindows();
+                CHECK (r.windowsChangedSinceKept().empty());
+                // ---- the first Edit's mixer is called on: its four plug-ins start, each with the settings it was saved with, at the engine's rate
+                started->clear();
+                r.restoreSampleRate = 96000.0; r.restoreBlock = 256;
+                const auto w = r.wakeMixer (*r1);
+                CHECK (w.started == 4 && w.failed == 0 && ! r1->asleep && r.waitingPlugins (*r1) == 0 && started->size() == 4);
+                CHECK (started->contains ("Reverb=r-settings") && started->contains ("Comp=c-settings") && started->contains ("BusEq=b-settings") && started->contains ("OnSend=s-settings"));
+                auto* rv = dynamic_cast<Kept*> (r1->stripFor (tt)->slots[0].getProcessorUnsafe());
+                CHECK (rv != nullptr && rv->preparedAt == 96000.0 && rv->st == "r-settings" && r1->stripFor (tt)->slots[0].savedDescription.isEmpty() && r1->stripFor (tt)->slots[0].savedState.isEmpty());
+                CHECK (r1->stripFor (tt)->slots[1].isLoaded() && r1->stripFor (tt)->slots[1].bypass.get());           // (its bypass as saved)
+                CHECK (r1->busFor (bob)->slots[0].isLoaded() && r1->stripFor (tt)->sends.get (bob)->slots[0].isLoaded());
+                CHECK (r2->asleep && ! r2->stripFor (tt)->slots[1].isLoaded());                                        // the other Edit's mixer sleeps on
+                CHECK (r.windowsChangedSinceKept().empty());                                                          // starting its plug-ins is not a change of the mixer
+                CHECK (juce::JSON::toString (r.toVar()["mixers"]) == mixersAsSaved);                                  // and it is still saved as it was read
+                started->clear();
+                CHECK (r.wakeMixer (*r1).started == 0 && started->isEmpty());                                         // (awake: nothing more to start)
+                // ---- the second: one of its two will not start - it stays in its slot as saved ("not loaded"), as when a project is read
+                const auto w2 = r.wakeMixer (*r2);
+                CHECK (w2.started == 1 && w2.failed == 1 && ! r2->asleep && r.waitingPlugins (*r2) == 1 && started->contains ("Broken=x") && started->contains ("Delay=d-settings"));
+                CHECK (! r2->stripFor (tt)->slots[0].isLoaded() && r2->stripFor (tt)->slots[0].savedDescription == "kept:Broken" && r2->stripFor (tt)->slots[0].savedState == "x"
+                       && r2->stripFor (tt)->slots[1].isLoaded());
+                CHECK (r.windowsChangedSinceKept().empty() && juce::JSON::toString (r.toVar()["mixers"]) == mixersAsSaved);
+                // (awake, the mix plays without the one that would not start: a render through it is not held up for it, as before)
+                { auto copy = r.cloneForRender (48000.0, 512, { r2->id }); CHECK (r.pluginsMissingFrom (*copy, r2->id).isEmpty()); }
+            }
+
+            // ---- a render through a mixer that is still asleep: the copy starts its own from what the slots keep, the mixer itself sleeps on
+            {
+                Project t; t.insertFactory = factory; t.lazyEditMixers = true;
+                CHECK (t.fromVar (saved));
+                auto* t1 = t.mixerOfEdit (e1); auto* t2 = t.mixerOfEdit (e2);
+                started->clear();
+                {
+                    auto copy = t.cloneForRender (48000.0, 512, { t1->id });
+                    CHECK (started->size() == 4 && started->contains ("Reverb=r-settings") && started->contains ("OnSend=s-settings") && t1->asleep);
+                    const MixerState* c1 = nullptr; for (auto& m : copy->mixers) if (m->id == t1->id) c1 = m.get();
+                    CHECK (c1 != nullptr && ! c1->asleep && c1->stripPool.size() >= 1);
+                    CHECK (t.pluginsMissingFrom (*copy, t1->id).isEmpty());
+                }
+                {   // one of a sleeping mixer's plug-ins will not start in the copy: the render is told (it used to be told only of plug-ins that were running)
+                    auto copy = t.cloneForRender (48000.0, 512, { t2->id });
+                    const auto missing = t.pluginsMissingFrom (*copy, t2->id);
+                    CHECK (missing.size() == 1 && missing[0].endsWith (" on Violin") && t2->asleep);
+                    t2->stripFor (tt)->slots[0].bypass.set (true);                     // (bypassed: the mix would not hear it either)
+                    CHECK (t.pluginsMissingFrom (*copy, t2->id).isEmpty());
+                    t2->stripFor (tt)->slots[0].bypass.set (false);
+                }
+            }
+
+            // ---- a mix given to a mixer that is asleep starts nothing there: it goes into the slots as saved, and starts when the mixer is woken
+            {
+                Project s; s.insertFactory = factory; s.lazyEditMixers = true;
+                CHECK (s.fromVar (saved));
+                auto* s1 = s.mixerOfEdit (e1); auto* s2 = s.mixerOfEdit (e2);
+                s.keepAllWindows();
+                started->clear();
+                s.applyMix (*s2, s.mixSnapshot (*s.mixers.front(), true), 48000.0, 512);         // the processing mixer's mix copied to the second Edit's mixer
+                CHECK (started->isEmpty() && s2->asleep);
+                CHECK (! s2->stripFor (tt)->slots[0].isLoaded() && s2->stripFor (tt)->slots[0].savedDescription == "kept:Main" && s2->stripFor (tt)->slots[0].savedState == "m1");
+                CHECK (s2->stripFor (tt)->slots[1].savedDescription == "kept:Delay");            // (a slot the mix has empty is left, as for any mixer)
+                CHECK (changedHas (s, s2->id) && ! changedHas (s, s1->id));                      // that IS a change of that mixer ...
+                const auto w3 = s.wakeMixer (*s2);
+                CHECK (w3.started == 2 && w3.failed == 0 && started->contains ("Main=m1") && started->contains ("Delay=d-settings") && ! started->contains ("Broken=x"));
+                CHECK (changedHas (s, s2->id));                                                  // ... and stays one when the mixer is woken
+                // a plug-in put into a sleeping mixer's slot by hand runs; a mix given to the mixer afterwards takes its place, as saved
+                s1->stripFor (tt)->slots[2].set (std::make_unique<Kept> ("ByHand", "h"), 48000.0, 512, 2);
+                CHECK (s1->asleep && s1->stripFor (tt)->slots[2].isLoaded());
+                auto snap = s.mixSnapshot (*s1, true);
+                s1->stripFor (tt)->slots[0].set (std::make_unique<Kept> ("Other", "o"), 48000.0, 512, 2);
+                started->clear();
+                s.applyMix (*s1, snap, 48000.0, 512);
+                CHECK (started->isEmpty() && ! s1->stripFor (tt)->slots[0].isLoaded() && s1->stripFor (tt)->slots[0].savedDescription == "kept:Reverb"
+                       && ! s1->stripFor (tt)->slots[2].isLoaded() && s1->stripFor (tt)->slots[2].savedDescription == "kept:ByHand" && s1->stripFor (tt)->slots[2].savedState == "h");
+                const auto w4 = s.wakeMixer (*s1);
+                CHECK (w4.started == 5 && started->contains ("ByHand=h") && started->contains ("Reverb=r-settings"));
+            }
+
+            // ---- when the program does not ask for it (a render copy, fermata:Live, every test before this one): every mixer's plug-ins start as the project is read
+            started->clear();
+            Project u; u.insertFactory = factory;
+            CHECK (u.fromVar (saved));
+            bool anyAsleep = false; for (auto& m : u.mixers) anyAsleep = anyAsleep || m->asleep;
+            CHECK (! anyAsleep && started->contains ("Reverb=r-settings") && started->contains ("Delay=d-settings") && started->contains ("Broken=x") && started->contains ("Main=m1"));
+        }
+    }
+
     SECTION ("4.2.25 Play band: the next play heard through a band only (an octave outside it 48 dB down), the play after it whole; changed while it plays; never while a take records");
     {
         // ---- the filter itself

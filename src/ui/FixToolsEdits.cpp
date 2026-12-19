@@ -289,24 +289,36 @@ void pitchTabsTake (AppContext& app, const juce::Uuid& wid, juce::Component* par
 
 // ======================================================================================================== edit window: pitch / repair
 
-void pitchEdit (AppContext& app, const juce::Uuid& eid, juce::Component* parent)
+static void pitchOn (AppContext& app, const juce::Uuid& eid, juce::Component* parent, const PieceLayer& layer);
+void pitchEdit (AppContext& app, const juce::Uuid& eid, juce::Component* parent) { pitchOn (app, eid, parent, PieceLayer()); }
+
+/** Pitch process on a layer of the edit (4.2.26): the pieces between marks 1 and 2, or one overdub, whole (PieceLayer). */
+static void pitchOn (AppContext& app, const juce::Uuid& eid, juce::Component* parent, const PieceLayer& layer)
 {
-    if (! gMakeProcessPage && heldByRec (app, "Pitch correction", parent, [ap = &app, eid] (juce::Component* p) { pitchEdit (*ap, eid, p); })) return;
+    if (! gMakeProcessPage && heldByRec (app, "Pitch correction", parent, [ap = &app, eid, layer] (juce::Component* p) { pitchOn (*ap, eid, p, layer); })) return;
     auto* e = editOf (app, eid); if (e == nullptr) return;
-    if (e->fixIn < 0.0 || e->fixOut <= e->fixIn) { say ("Pitch correction", "First mark the part with keys 1 (IN) and 2 (OUT) in this window: put the white playhead where you want it and press the key."); return; }
+    if (const auto why = layer.whyNot (*e); why.isNotEmpty()) { say ("Pitch correction", why); return; }
+    juce::int64 tIn = 0, tOut = 0;
+    if (! layer.range (*e, tIn, tOut))
+    {
+        say ("Pitch correction", layer.isOverdub() ? juce::String ("That overdub is no longer in the edit.")
+                                                   : juce::String ("First mark the part with keys 1 (IN) and 2 (OUT) in this window: put the white playhead where you want it and press the key."));
+        return;
+    }
     const double rate = e->sampleRate > 0 ? e->sampleRate : 48000.0;
-    const auto tIn = (juce::int64) std::llround (e->fixIn * rate), tOut = (juce::int64) std::llround (e->fixOut * rate);
+    const auto layerPieces = layer.pieces (*e);
     juce::int64 pieces = 0;
-    for (auto& r : e->regions) if (r.endSample() > tIn && r.startSample < tOut) ++pieces;
+    for (auto& r : layerPieces) if (r.endSample() > tIn && r.startSample < tOut) ++pieces;
     if (pieces == 0) { say ("Pitch correction", "There is no audio between the marks."); return; }
     PitchContext c; c.allowPad = true;
-    c.what = "Shifts the pitch of the audio between marks 1 and 2 (" + juce::String (e->fixOut - e->fixIn, 2) + " s, " + juce::String (pieces) + " piece(s)) on " + (e->fixTracks.empty() ? juce::String ("every track") : juce::String ((int) e->fixTracks.size()) + " chosen track(s)") + ". "
-             "The audio is replaced in the same place by new files; the originals are not touched (Undo fix brings them back). "
-             "'Process extra' also corrects that much more audio each side, so you can move the edit points outward later.";
+    const auto only = layer.tracks (*e);
+    c.what = (layer.isOverdub() ? "Shifts the pitch of the overdub you clicked, from its first sound to its last (" + juce::String ((double) (tOut - tIn) / rate, 2) + " s), on every track it has. "
+                                : "Shifts the pitch of the audio between marks 1 and 2 (" + juce::String (e->fixOut - e->fixIn, 2) + " s, " + juce::String (pieces) + " piece(s)) on " + (only.empty() ? juce::String ("every track") : juce::String ((int) only.size()) + " chosen track(s)") + ". ")
+             + "The audio is replaced in the same place by new files; the originals are not touched (Undo fix brings them back). "
+               "'Process extra' also corrects that much more audio each side, so you can move the edit points outward later.";
     auto jobs = std::make_shared<std::vector<RegionJob>>(); auto spec = std::make_shared<FixSpec>();
     const auto fixFolder = app.project.audioFolder().getChildFile ("Fixes");
-    const auto regionsCopy = std::make_shared<std::vector<EditRegion>> (e->regions);
-    const auto only = e->fixTracks;
+    const auto regionsCopy = std::make_shared<std::vector<EditRegion>> (layerPieces);
     c.work = [fixFolder, regionsCopy, tIn, tOut, rate, jobs, spec, only] (double cents, double padSec, AudioJob& j) -> juce::String
     {
         spec->kind = FixSpec::Kind::Pitch; spec->cents = cents; jobs->clear();
@@ -326,20 +338,21 @@ void pitchEdit (AppContext& app, const juce::Uuid& eid, juce::Component* parent)
         }
         return {};
     };
-    c.finish = [&app, eid, jobs, spec]
+    c.finish = [&app, eid, jobs, spec, layer]
     {
         auto* e2 = app.project.findEdit (eid); if (e2 == nullptr || jobs->empty()) return;
-        const auto old = e2->regions;
-        const bool allOk = applyRegionJobs (*e2, old, *jobs, spec->shortName());
-        if (! allOk) { e2->regions = old; say ("Pitch correction", "The edit changed while the audio was being processed, so nothing was changed. Please try again."); return; }
-        setUndoForEdit (app, eid, old, "pitch correction");
+        const auto old = layer.pieces (*e2);
+        const bool allOk = ! old.empty() && layer.applyJobs (*e2, old, *jobs, spec->shortName());
+        if (! allOk) { if (! old.empty()) layer.put (*e2, old); say ("Pitch correction", "The edit changed while the audio was being processed, so nothing was changed. Please try again."); return; }
+        layer.setUndo (app, eid, old, "pitch correction");
         app.project.changed();
     };
     if (gMakeProcessPage) { gProcessPage = std::make_unique<PitchDialog> (std::move (c)); return; }
     launchDialog (std::make_unique<PitchDialog> (std::move (c)), "Pitch correction", parent);
 }
 
-static void openRepair (AppContext& app, const juce::Uuid& eid, juce::Component* parent, juce::int64 from, juce::int64 to, const StreamSel& ss, std::shared_ptr<StreamPair> pair, int slot);
+static void openRepair (AppContext& app, const juce::Uuid& eid, juce::Component* parent, juce::int64 from, juce::int64 to, const StreamSel& ss, std::shared_ptr<StreamPair> pair, int slot,
+                        const PieceLayer& layer = {});
 
 void repairEdit (AppContext& app, const juce::Uuid& eid, juce::Component* parent)
 {
@@ -364,20 +377,38 @@ void repairEdit (AppContext& app, const juce::Uuid& eid, juce::Component* parent
     pair->focus (0);                                           // the keyboard (Space ...) starts with the OUT stream
 }
 
-static void openRepair (AppContext& app, const juce::Uuid& eid, juce::Component* parent, juce::int64 from, juce::int64 to, const StreamSel& ss, std::shared_ptr<StreamPair> pair, int slot)
+/** 4.2.26: the same window on ONE overdub, from its first sample to its last (PieceLayer): the clip's own audio as the picture, every fix made on
+    the clip and written back as the clip. Play plays the edit there - the overdub with what lies under it, as it is heard. */
+void repairOverdub (AppContext& app, const juce::Uuid& eid, const juce::Uuid& overdubId, juce::Component* parent)
+{
+    if (heldByRec (app, "ReTouch, DeClick & Denoise", parent, [ap = &app, eid, overdubId] (juce::Component* p) { repairOverdub (*ap, eid, overdubId, p); })) return;
+    const juce::String nm = "Spectral Repair";
+    auto* e = editOf (app, eid); if (e == nullptr) return;
+    const PieceLayer layer { overdubId };
+    if (const auto why = layer.whyNot (*e); why.isNotEmpty()) { say (nm, why); return; }
+    const double rate = e->sampleRate > 0 ? e->sampleRate : 48000.0;
+    juce::int64 from = 0, to = 0;
+    if (! layer.range (*e, from, to) || to - from < (juce::int64) (0.05 * rate)) { say (nm, "The overdub is too short (at least about 0.05 s)."); return; }
+    openRepair (app, eid, parent, from, to, StreamSel(), nullptr, -1, layer);
+}
+
+static void openRepair (AppContext& app, const juce::Uuid& eid, juce::Component* parent, juce::int64 from, juce::int64 to, const StreamSel& ss, std::shared_ptr<StreamPair> pair, int slot,
+                        const PieceLayer& layer)
 {
     const juce::String nm = "Spectral Repair";
     auto* e = editOf (app, eid); if (e == nullptr) return;
     const double rate = e->sampleRate > 0 ? e->sampleRate : 48000.0;
+    // 4.2.26: the pieces this window works on - the main line's (as always), or the one overdub it was opened on (PieceLayer). A copy, as they are now.
+    const auto layerPieces = layer.pieces (*e);
     // the pieces that are heard in the marked area (in a stream window: only that stream's pieces)
     int pieces = 0;
-    for (auto& r : e->regions) if (r.endSample() > from && r.startSample < to && (! ss.on || ss.has (r.id))) ++pieces;
-    const auto only = e->fixTracks;
+    for (auto& r : layerPieces) if (r.endSample() > from && r.startSample < to && (! ss.on || ss.has (r.id))) ++pieces;
+    const auto only = layer.tracks (*e);                           // (an overdub: every track it has - the tracks marked with Ctrl + Alt + drag belong to marks 1 and 2)
     // the tracks (one picture row each) and, for each, the pieces heard along the marked area (3.33.0: as they play - with their fades, so a cross-fade has both
     // takes in it, as it is heard; it used to switch hard from one piece to the next, which the picture drew as a full-height line at every edit point)
     std::vector<juce::Uuid> trackIds; std::vector<std::vector<TrackPart>> parts;
     {
-        for (auto& r : e->regions) if (r.endSample() > from && r.startSample < to && (! ss.on || ss.has (r.id)))
+        for (auto& r : layerPieces) if (r.endSample() > from && r.startSample < to && (! ss.on || ss.has (r.id)))
             for (auto& f : r.files)
             {
                 if (! only.empty() && std::find (only.begin(), only.end(), f.trackId) == only.end()) continue;
@@ -389,7 +420,7 @@ static void openRepair (AppContext& app, const juce::Uuid& eid, juce::Component*
             juce::int64 prevHi = from;
             for (auto& id : ss.ids)
             {
-                const auto* rp = [&] () -> const EditRegion* { for (auto& r : e->regions) if (r.id == id) return &r; return nullptr; }();
+                const auto* rp = [&] () -> const EditRegion* { for (auto& r : layerPieces) if (r.id == id) return &r; return nullptr; }();
                 if (rp == nullptr) continue;
                 const auto& r = *rp; juce::int64 lo = 0, hi = 0; ss.span (r, from, to, lo, hi);
                 lo = juce::jmax (lo, prevHi);
@@ -405,7 +436,7 @@ static void openRepair (AppContext& app, const juce::Uuid& eid, juce::Component*
             }
         }
         else
-            for (auto& r : e->regions)
+            for (auto& r : layerPieces)
                 for (size_t fi = 0; fi < r.files.size(); ++fi)
                 {
                     const auto ti = std::find (trackIds.begin(), trackIds.end(), r.files[fi].trackId);
@@ -414,22 +445,28 @@ static void openRepair (AppContext& app, const juce::Uuid& eid, juce::Component*
                     if (heardPart (r, fi, from, to, p, e)) parts[(size_t) (ti - trackIds.begin())].push_back (std::move (p));
                 }
     }
-    if (trackIds.empty()) { say (nm, "None of the tracks you marked with Ctrl + Alt + drag are in the marked area."); if (pair != nullptr) pair->closeAll(); return; }
+    if (trackIds.empty()) { say (nm, layer.isOverdub() ? juce::String ("This overdub has no audio to show.") : juce::String ("None of the tracks you marked with Ctrl + Alt + drag are in the marked area.")); if (pair != nullptr) pair->closeAll(); return; }
     // the same parts as a TrackParts (for a denoise: the room tone learned from a box of this area on the real files), and the project's room tone for the picture tracks
     auto tpArea = std::make_shared<TrackParts>();
     tpArea->ids = trackIds;
     tpArea->parts = parts;
     for (size_t i = 0; i < parts.size(); ++i) tpArea->names.push_back (juce::String());
-    for (auto& r : e->regions) for (auto& f : r.files) for (size_t i = 0; i < trackIds.size(); ++i) if (f.trackId == trackIds[i] && tpArea->names[i].isEmpty()) tpArea->names[i] = f.trackName;
+    for (auto& r : layerPieces) for (auto& f : r.files) for (size_t i = 0; i < trackIds.size(); ++i) if (f.trackId == trackIds[i] && tpArea->names[i].isEmpty()) tpArea->names[i] = f.trackName;
     auto projectRT = std::make_shared<const Project::RoomTone> (app.project.roomTone);
     RepairContext c; c.rate = rate; c.length = to - from; c.refA = app.project.pitchPipe.refA;
     c.roomSource = projectRT->source;
     for (auto& id : trackIds) { const auto* t = projectRT->forTrack (id); c.roomMono.push_back (t != nullptr ? t->mono : denoise::Profile()); }
     const juce::String lead = ss.on ? ss.label + ": the sound of the " + (slot == 0 ? "take that plays up to the edit point, carried on past it (its crossfade uses that part)" : "take that plays from the edit point, started before it (its crossfade uses that part)")
                                       + ", on its own. Correct it here; correct the other stream in the other window; then press Write back in BOTH. The edit point and its fades stay exactly where they are. " : juce::String();
-    c.what = lead + (juce::String (only.empty() ? "All " : "The ") + juce::String ((int) trackIds.size()) + " tracks between marks 1 and 2 are shown as one picture, "
-                       + (pieces > 1 && ! ss.on ? "across the edit points (" + juce::String (pieces) + " pieces). " : juce::String ("")) + "Draw a box round the noise (time and pitch), then press ReTouch (or De-click if it is clicks, or Denoise for background noise with the room tone): "
-                       "the box is rebuilt from the clean sound next to it, on every track. Press Play to listen, Undo if it did not work, and Write back to file when you are happy. Each piece is repaired in its own place: the edit points and their fades stay exactly as they are, and the original files are not touched (Undo fix brings them back).");
+    // (4.2.26: an overdub - its own sound, whole; the rest of the text is the same for both)
+    c.what = lead + (layer.isOverdub() ? "The overdub you clicked, from its first sound to its last: its own sound on " + juce::String ((int) trackIds.size()) + (trackIds.size() == 1 ? " track" : " tracks")
+                                           + ", shown as one picture without what lies under it (Play plays the edit there, so both are heard). "
+                                       : juce::String (only.empty() ? "All " : "The ") + juce::String ((int) trackIds.size()) + " tracks between marks 1 and 2 are shown as one picture, "
+                                           + (pieces > 1 && ! ss.on ? "across the edit points (" + juce::String (pieces) + " pieces). " : juce::String ("")))
+                  + "Draw a box round the noise (time and pitch), then press ReTouch (or De-click if it is clicks, or Denoise for background noise with the room tone): "
+                    "the box is rebuilt from the clean sound next to it, on every track. Press Play to listen, Undo if it did not work, and Write back to file when you are happy. "
+                  + (layer.isOverdub() ? juce::String ("The overdub stays one clip in its place, with its fades as they are, and the original files are not touched (Undo fix brings them back).")
+                                       : juce::String ("Each piece is repaired in its own place: the edit points and their fades stay exactly as they are, and the original files are not touched (Undo fix brings them back)."));
     const auto total = to - from;
     c.trackIds = trackIds; c.trackNames = tpArea->names;
     c.pictureOff = pictureOffOf (app);                                           // 4.2.21: the channels in the picture
@@ -465,7 +502,7 @@ static void openRepair (AppContext& app, const juce::Uuid& eid, juce::Component*
     struct State { std::vector<RegionJob> jobs; std::vector<EditRegion> old; juce::String suffix; PreviewApplied applied; };
     auto st = std::make_shared<State>(); st->applied.app = &app;
     const auto fixFolder = app.project.audioFolder().getChildFile ("Fixes");
-    const auto regionsCopy = std::make_shared<std::vector<EditRegion>> (e->regions);
+    const auto regionsCopy = std::make_shared<std::vector<EditRegion>> (layerPieces);
     auto deleteFiles = [st] { for (auto& rj : st->jobs) for (auto& r : rj.results) r.file.deleteFile(); st->jobs.clear(); };
     auto* appForNotice = &app;                                         // (4.2.24: a denoise that leaves tracks out says so in the notice line)
     c.prepare = [fixFolder, regionsCopy, from, to, rate, st, only, deleteFiles, ss, tpArea, projectRT, appForNotice] (const std::vector<RepairOp>& ops, AudioJob& j) -> juce::String
@@ -548,22 +585,24 @@ static void openRepair (AppContext& app, const juce::Uuid& eid, juce::Component*
     }
     else
     {
-        c.apply = [&app, eid, st, deleteFiles]
+        // (4.2.26: through the layer - the main line's pieces as ever, or the one overdub: PieceLayer)
+        c.apply = [&app, eid, st, deleteFiles, layer]
         {
             auto* e2 = app.project.findEdit (eid); if (e2 == nullptr || st->jobs.empty()) return false;
-            st->old = e2->regions;
-            const bool ok = applyRegionJobs (*e2, st->old, st->jobs, st->suffix);
-            if (! ok) { e2->regions = st->old; deleteFiles(); return false; }
+            st->old = layer.pieces (*e2);
+            if (st->old.empty()) { deleteFiles(); return false; }               // (the overdub was taken out of the edit meanwhile)
+            const bool ok = layer.applyJobs (*e2, st->old, st->jobs, st->suffix);
+            if (! ok) { layer.put (*e2, st->old); deleteFiles(); return false; }
             st->applied = true; app.project.changed();
             return true;
         };
-        c.unapply = [&app, eid, st]
+        c.unapply = [&app, eid, st, layer]
         {
             if (! st->applied) return;
-            if (auto* e2 = app.project.findEdit (eid)) { e2->regions = st->old; app.project.changed(); }
+            if (auto* e2 = app.project.findEdit (eid)) { layer.put (*e2, st->old); app.project.changed(); }
             st->applied = false;
         };
-        c.accept = [&app, eid, st] { for (auto& rj : st->jobs) rj.results.clear(); st->applied = false; setUndoForEdit (app, eid, st->old, "spectral repair"); app.project.changed(); };
+        c.accept = [&app, eid, st, layer] { for (auto& rj : st->jobs) rj.results.clear(); st->applied = false; layer.setUndo (app, eid, st->old, "spectral repair"); app.project.changed(); };
     }
     c.discard = deleteFiles;
     const double areaStart = (double) from / rate;
@@ -2247,16 +2286,27 @@ void noiseModeEdit (AppContext& app, const juce::Uuid& eid, juce::Component* par
 // ---- the pitch curve (draw the pitch against time, audition it, accept or revert)
 struct EditCurveState { std::vector<RegionJob> jobs; std::vector<EditRegion> old; PreviewApplied applied; };
 
-static void openPitchCurve (AppContext& app, const juce::Uuid& eid, juce::Component* parent, juce::int64 tIn, juce::int64 tOut, const StreamSel& ss, std::shared_ptr<StreamPair> pair, int slot);
+static void openPitchCurve (AppContext& app, const juce::Uuid& eid, juce::Component* parent, juce::int64 tIn, juce::int64 tOut, const StreamSel& ss, std::shared_ptr<StreamPair> pair, int slot,
+                            const PieceLayer& layer = {});
+static void pitchCurveOn (AppContext& app, const juce::Uuid& eid, juce::Component* parent, const PieceLayer& layer);
 
-void pitchCurveEdit (AppContext& app, const juce::Uuid& eid, juce::Component* parent)
+void pitchCurveEdit (AppContext& app, const juce::Uuid& eid, juce::Component* parent) { pitchCurveOn (app, eid, parent, PieceLayer()); }
+
+/** The pitch curve on a layer of the edit (4.2.26): the pieces between marks 1 and 2, or one overdub, whole (PieceLayer). */
+static void pitchCurveOn (AppContext& app, const juce::Uuid& eid, juce::Component* parent, const PieceLayer& layer)
 {
-    if (heldByRec (app, "The pitch curve", parent, [ap = &app, eid] (juce::Component* p) { pitchCurveEdit (*ap, eid, p); })) return;
+    if (heldByRec (app, "The pitch curve", parent, [ap = &app, eid, layer] (juce::Component* p) { pitchCurveOn (*ap, eid, p, layer); })) return;
     auto* e = editOf (app, eid); if (e == nullptr) return;
     if (app.engine.isRecording()) { say ("Pitch curve", "Stop recording first."); return; }
-    if (e->fixIn < 0.0 || e->fixOut <= e->fixIn) { say ("Pitch curve", "First mark the part with keys 1 (IN) and 2 (OUT) in this window: put the white playhead where you want it and press the key. The pitch line is drawn between the two marks."); return; }
-    const double rate = e->sampleRate > 0 ? e->sampleRate : 48000.0;
-    const auto tIn = (juce::int64) std::llround (e->fixIn * rate), tOut = (juce::int64) std::llround (e->fixOut * rate);
+    if (const auto why = layer.whyNot (*e); why.isNotEmpty()) { say ("Pitch curve", why); return; }
+    juce::int64 tIn = 0, tOut = 0;
+    if (! layer.range (*e, tIn, tOut))
+    {
+        say ("Pitch curve", layer.isOverdub() ? juce::String ("That overdub is no longer in the edit.")
+                                              : juce::String ("First mark the part with keys 1 (IN) and 2 (OUT) in this window: put the white playhead where you want it and press the key. The pitch line is drawn between the two marks."));
+        return;
+    }
+    if (layer.isOverdub()) { openPitchCurve (app, eid, parent, tIn, tOut, StreamSel(), nullptr, -1, layer); return; }      // (one clip: no edit point in it, so no streams)
     juce::int64 pieces = 0;
     for (auto& r : e->regions) if (r.endSample() > tIn && r.startSample < tOut) ++pieces;
     if (pieces == 0) { say ("Pitch curve", "There is no audio between the marks."); return; }
@@ -2270,23 +2320,27 @@ void pitchCurveEdit (AppContext& app, const juce::Uuid& eid, juce::Component* pa
     pair->focus (0);
 }
 
-static void openPitchCurve (AppContext& app, const juce::Uuid& eid, juce::Component* parent, juce::int64 tIn, juce::int64 tOut, const StreamSel& ss, std::shared_ptr<StreamPair> pair, int slot)
+static void openPitchCurve (AppContext& app, const juce::Uuid& eid, juce::Component* parent, juce::int64 tIn, juce::int64 tOut, const StreamSel& ss, std::shared_ptr<StreamPair> pair, int slot,
+                            const PieceLayer& layer)
 {
     auto* e = editOf (app, eid); if (e == nullptr) return;
     const double rate = e->sampleRate > 0 ? e->sampleRate : 48000.0;
+    const auto layerPieces = layer.pieces (*e);                    // (4.2.26: the main line's pieces, or the one overdub)
     juce::int64 pieces = 0;
-    for (auto& r : e->regions) if (r.endSample() > tIn && r.startSample < tOut && (! ss.on || ss.has (r.id))) ++pieces;
-    const double fixIn = e->fixIn, fixOut = e->fixOut;
+    for (auto& r : layerPieces) if (r.endSample() > tIn && r.startSample < tOut && (! ss.on || ss.has (r.id))) ++pieces;
+    // the stretch the line is drawn along, in seconds of the edit: marks 1 and 2, or the overdub from its first sample to its last
+    const double fixIn = layer.isOverdub() ? (double) tIn / rate : e->fixIn, fixOut = layer.isOverdub() ? (double) tOut / rate : e->fixOut;
+    const auto only = layer.tracks (*e);
     CurveContext c; c.allowPad = true; c.rate = rate; c.length = tOut - tIn;
     const juce::String lead = ss.on ? ss.label + ": the sound of the " + (slot == 0 ? "take that plays up to the edit point, carried on past it" : "take that plays from the edit point, started before it")
                                       + ", on its own. Draw its line here, the other stream's line in the other window, then Accept in BOTH; the edit point and its fades stay exactly where they are. " : juce::String();
-    c.what = lead + "Draw how the pitch should change along the audio between marks 1 and 2 (" + juce::String (fixOut - fixIn, 2) + " s, " + juce::String (pieces) + " piece(s)), on " + (e->fixTracks.empty() ? juce::String ("every track") : juce::String ((int) e->fixTracks.size()) + " chosen track(s)") + ". "
+    c.what = lead + (layer.isOverdub() ? "Draw how the pitch should change along the overdub you clicked, from its first sound to its last (" + juce::String (fixOut - fixIn, 2) + " s), on every track it has"
+                                       : "Draw how the pitch should change along the audio between marks 1 and 2 (" + juce::String (fixOut - fixIn, 2) + " s, " + juce::String (pieces) + " piece(s)), on " + (only.empty() ? juce::String ("every track") : juce::String ((int) only.size()) + " chosen track(s)")) + ". "
              "The middle line is no change; up raises the pitch (+100 cents at the top), down lowers it. Press Preview (key R) to hear it, then Accept or Revert. "
              "The original files are never touched.";
     auto st = std::make_shared<EditCurveState>(); st->applied.app = &app;
     const auto fixFolder = app.project.audioFolder().getChildFile ("Fixes");
-    const auto regionsCopy = std::make_shared<std::vector<EditRegion>> (e->regions);
-    const auto only = e->fixTracks;
+    const auto regionsCopy = std::make_shared<std::vector<EditRegion>> (layerPieces);
     c.load = [regionsCopy, tIn, tOut, only, ss] (AudioJob& j)
     {
         std::vector<float> mix ((size_t) (tOut - tIn), 0.0f);
@@ -2354,27 +2408,29 @@ static void openPitchCurve (AppContext& app, const juce::Uuid& eid, juce::Compon
     }
     else
     {
-        c.apply = [&app, eid, st, deleteFiles]
+        // (4.2.26: through the layer - the main line's pieces as ever, or the one overdub: PieceLayer)
+        c.apply = [&app, eid, st, deleteFiles, layer]
         {
             auto* e2 = app.project.findEdit (eid); if (e2 == nullptr || st->jobs.empty()) { deleteFiles(); return false; }
-            st->old = e2->regions;
-            const bool allOk = applyRegionJobs (*e2, st->old, st->jobs, "pitch curve");
-            if (! allOk) { e2->regions = st->old; deleteFiles(); return false; }
+            st->old = layer.pieces (*e2);
+            if (st->old.empty()) { deleteFiles(); return false; }               // (the overdub was taken out of the edit meanwhile)
+            const bool allOk = layer.applyJobs (*e2, st->old, st->jobs, "pitch curve");
+            if (! allOk) { layer.put (*e2, st->old); deleteFiles(); return false; }
             st->applied = true; app.project.changed();
             return true;
         };
-        c.revert = [&app, eid, st, deleteFiles]
+        c.revert = [&app, eid, st, deleteFiles, layer]
         {
-            if (st->applied) { if (auto* e2 = app.project.findEdit (eid)) { e2->regions = st->old; app.project.changed(); } st->applied = false; }
+            if (st->applied) { if (auto* e2 = app.project.findEdit (eid)) { layer.put (*e2, st->old); app.project.changed(); } st->applied = false; }
             deleteFiles();
         };
-        c.unapply = [&app, eid, st]
+        c.unapply = [&app, eid, st, layer]
         {
             if (! st->applied) return;
-            if (auto* e2 = app.project.findEdit (eid)) { e2->regions = st->old; app.project.changed(); }
+            if (auto* e2 = app.project.findEdit (eid)) { layer.put (*e2, st->old); app.project.changed(); }
             st->applied = false;                                  // (the corrected files are kept, ready to be put back)
         };
-        c.accept = [&app, eid, st] { st->jobs.clear(); st->applied = false; setUndoForEdit (app, eid, st->old, "pitch curve"); app.project.changed(); };
+        c.accept = [&app, eid, st, layer] { st->jobs.clear(); st->applied = false; layer.setUndo (app, eid, st->old, "pitch curve"); app.project.changed(); };
     }
     c.play = [&app, eid, fixIn, fixOut] (double fromSec, double toSec, bool loop)
     {
@@ -2394,15 +2450,18 @@ static void openPitchCurve (AppContext& app, const juce::Uuid& eid, juce::Compon
     else launchDialog (std::move (dlg), "Pitch", parent, true);
 }
 
-/** The Pitch button of the edit window: Pitch curve first, Pitch process on the second tab. */
-void pitchTabsEdit (AppContext& app, const juce::Uuid& eid, juce::Component* parent)
+/** The Pitch button of the edit window: Pitch curve first, Pitch process on the second tab - on the pieces between marks 1 and 2, or (4.2.26) on one
+    overdub, whole. */
+static void pitchTabsOn (AppContext& app, const juce::Uuid& eid, juce::Component* parent, const PieceLayer& layer)
 {
-    if (heldByRec (app, "Pitch correction", parent, [ap = &app, eid] (juce::Component* p) { pitchTabsEdit (*ap, eid, p); })) return;
-    gProcessPage.reset(); gMakeProcessPage = true; pitchEdit (app, eid, parent); gMakeProcessPage = false;
+    if (heldByRec (app, "Pitch correction", parent, [ap = &app, eid, layer] (juce::Component* p) { pitchTabsOn (*ap, eid, p, layer); })) return;
+    gProcessPage.reset(); gMakeProcessPage = true; pitchOn (app, eid, parent, layer); gMakeProcessPage = false;
     if (gProcessPage == nullptr) return;                                   // (a message was shown: nothing is marked)
-    pitchCurveEdit (app, eid, parent);
+    pitchCurveOn (app, eid, parent, layer);
     gProcessPage.reset();
 }
+void pitchTabsEdit (AppContext& app, const juce::Uuid& eid, juce::Component* parent) { pitchTabsOn (app, eid, parent, PieceLayer()); }
+void pitchTabsOverdub (AppContext& app, const juce::Uuid& eid, const juce::Uuid& overdubId, juce::Component* parent) { pitchTabsOn (app, eid, parent, PieceLayer { overdubId }); }
 
 void undoLastFix (AppContext& app)
 {
