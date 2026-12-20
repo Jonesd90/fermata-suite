@@ -83,6 +83,35 @@ struct PlaySegment
     }
 };
 
+/** fermata 4.2.29 (asked for on 20 December 2026: "if I press play on the pop up box where you type in the gain amount and it is playing back,
+    changing the gain changes the gain in real time as it's playing ... I'd like it to track any changes live"): ONE volume change of an edit
+    (VolumeArea) being altered while the edit plays. A session reads seconds ahead, and what it reads already has the change in it as it was when
+    the play began (PlaySegment::areaGains). For each track the change is on, then or now, this holds what it gave then ('was') and what it gives
+    now ('now'); the audio thread multiplies what it hands over by now / was, at each sample's own place on the timeline - so the change is heard
+    within one audio block. A track the change had silenced (Off) when the play began cannot be brought back this way (nothing of it was read):
+    areaFixFor says so, and the play is started again from where it is instead. Made on the message thread, then never changed. */
+struct AreaFix
+{
+    struct Track { bool hadWas = false, hasNow = false; AreaGain was, now; };
+    std::vector<int> slot;                       // by track index (Project::tracks): its entry in 'tracks', -1 = left alone
+    std::vector<Track> tracks;
+    juce::uint64 gen = 0;                        // (PlaybackSession::setAreaFix numbers them)
+    static constexpr float kMost = 1.0e4f;       // (+80 dB: never more)
+    bool touches (int ti) const noexcept { return juce::isPositiveAndBelow (ti, (int) slot.size()) && slot[(size_t) ti] >= 0; }
+    /** The factor for track 'ti' at timeline sample t: 1 where this fix leaves it alone. Allocation-free. */
+    float factor (int ti, juce::int64 t) const noexcept
+    {
+        if (! touches (ti)) return 1.0f;
+        const auto& k = tracks[(size_t) slot[(size_t) ti]];
+        const float w = k.hadWas ? k.was.at (t) : 1.0f, n = k.hasNow ? k.now.at (t) : 1.0f;
+        if (w <= 1.0e-9f) return 1.0f;           // (silent when it was read: nothing to bring back)
+        return juce::jmin (kMost, n / w);
+    }
+};
+/** The fix for a volume change that was 'was' when the play began (null: it was not there) and is 'now' (null: taken away), on the
+    project's tracks. Null when it changes nothing. 'playAgain': set when the fix cannot do it - a track it silenced then sounds now. */
+std::shared_ptr<AreaFix> areaFixFor (const Project&, const VolumeArea* was, const VolumeArea* now, double rate, bool& playAgain);
+
 /** fermata 4.2.24: a stretch of the timeline held in memory - every track that has sound in it - which a session plays forwards and backwards
     at any speed (PlaybackSession::setShuttle; the dial is ui/ShuttleDial.h, its arithmetic Shuttle.h).
 
@@ -171,6 +200,9 @@ public:
     bool followsAutomation = false;
     /** The Edit being played (null = a take, a clip or something else): it plays through that Edit's own mixer, and only that one. */
     juce::Uuid editId = juce::Uuid::null();
+    /** 4.2.29: from the next audio block the sound is put right by 'fix' (AreaFix: a volume change altered while it plays), gliding over
+        15 ms from the one before. Null: none (as it was read). Message thread; the session keeps what the audio thread may still use. */
+    void setAreaFix (std::shared_ptr<AreaFix> fix);
     /** >= 0: this session is a finished stereo mix (track 0, two channels). It goes straight to the driver outputs directOut and directOut + 1, at unity,
         without passing any mixer (the Mastering window's play of the renders). */
     int directOut = -1;
@@ -278,6 +310,15 @@ private:
         if (played < 0 || loopLen <= 0) return startPos + played;
         return startPos + ((looping.load() || played > loopLen) ? played % loopLen : played);
     }
+    /** 4.2.29, audio thread: the AreaFix on the n samples just handed over, the first of which was 'played0' into the session. */
+    void applyAreaFix (juce::int64 played0, int n) noexcept;
+    std::atomic<const AreaFix*> fixNow { nullptr };    // what the audio thread applies (setAreaFix)
+    const AreaFix* fixHeard = nullptr;                // audio thread: what the last block applied,
+    const AreaFix* fixFrom = nullptr;                 //  the one before it (a new one glides from it for glideLen samples)
+    int glideLen = 1, glideLeft = 0;
+    std::atomic<juce::uint64> fixHeardGen { 0 };      // the number of the oldest of those still in use: anything older is no longer read
+    std::vector<std::shared_ptr<const AreaFix>> fixKeep;   // message thread: the fixes the audio thread may still read
+    juce::uint64 fixGen = 0;
     /** Audio thread: copies up to n ready samples into the track buffers at 'offset'; returns how many. */
     int readRing (int offset, int n) noexcept;
 

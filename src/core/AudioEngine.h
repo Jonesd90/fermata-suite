@@ -284,6 +284,14 @@ public:
     {
         return playSession != nullptr && playSession->followsAutomation && playSession->editId == editId && playback.load() == playSession.get();
     }
+    /** 4.2.29: while edit 'editId' plays (as itself, not a frozen version of it, and not on the dial) its sound is put right by 'fix' from the
+        next block on (PlaybackSession::setAreaFix: a volume change altered while it plays). False: it does not play. Message thread. */
+    bool setAreaFix (const juce::Uuid& editId, std::shared_ptr<AreaFix> fix)
+    {
+        if (! followsAutomationOf (editId) || playSession->isShuttle()) return false;
+        playSession->setAreaFix (std::move (fix));
+        return true;
+    }
     /** Stopped sessions still waiting to be freed by that thread (the tests). */
     int sessionsWaitingToBeFreed() const;
     /** Turns looping of the running playback on or off (off: it plays on to its end). */

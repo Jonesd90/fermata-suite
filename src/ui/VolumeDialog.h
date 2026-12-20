@@ -199,8 +199,8 @@ inline void showVolumeChange (AppContext& app, const juce::Uuid& editId, const j
     track it is on, from a start to an end, with a fade in and a fade out. It says what the change does, and everything about it can be changed
     here: the amounts (a fader for each track: 0 = that track is left alone), where it starts and ends, and both fades (4.2.17: From and To
     are the part at the full level - the fade in lies before From and the fade out after To, VolumeArea::setAround). It is heard as it is
-    changed (Play plays it, from 2 s before to 2 s after). While the box is open the undo history waits: Done is one undo step, Cancel leaves no
-    trace.
+    changed (Play plays it, from 2 s before to 2 s after; 4.2.29: while that plays, a change made in the box is heard at once - followPlay).
+    While the box is open the undo history waits: Done is one undo step, Cancel leaves no trace.
 
     It is opened three ways (Start): for a new area ("from here to next edit", "between the 1/2 marks"); for an area that is there (one click on
     its teal triangle); and for a volume change made before 3.50.0, which was written into the pieces - that one is read as the area it amounts
@@ -405,17 +405,40 @@ private:
 
     void timerCallback() override
     {
+        if (playing && ! app.isPlaying()) { playing = false; play.setButtonText ("Play"); startTimerHz (10); }      // (it got to the end, or was stopped elsewhere)
         if (pending) applyNow();
-        if (playing && ! app.isPlaying()) { playing = false; play.setButtonText ("Play"); }      // (it got to the end, or was stopped elsewhere)
     }
 
     void togglePlay()
     {
-        if (app.isPlaying()) { app.stopPlayback(); playing = false; play.setButtonText ("Play"); return; }
+        if (app.isPlaying()) { app.stopPlayback(); playing = false; play.setButtonText ("Play"); startTimerHz (10); return; }
         applyNow();
-        const auto err = app.playEdit (editId, juce::jmax (0.0, (double) area.from / rate - 2.0), (double) area.to / rate + 2.0);
-        if (err.isNotEmpty()) { showError ("Play", err); return; }
+        playFrom (juce::jmax (0.0, (double) area.from / rate - 2.0));
+    }
+    /** Plays the edit from 'sec' to 2 s after the change, and remembers the change as it is now: that is what the play reads (followPlay). */
+    void playFrom (double sec)
+    {
+        auto* e = app.project.findEdit (editId);
+        const auto* live = e != nullptr ? e->findArea (area.id) : nullptr;
+        heardHad = live != nullptr; if (live != nullptr) heardArea = *live;
+        const auto err = app.playEdit (editId, sec, juce::jmax (sec + 0.5, (double) area.to / rate + 2.0));
+        if (err.isNotEmpty()) { playing = false; play.setButtonText ("Play"); showError ("Play", err); return; }
         playing = true; play.setButtonText ("Stop");
+        startTimerHz (20);                                       // (while it plays a moved fader is heard twenty times a second)
+    }
+    /** 4.2.29 (asked for on 20 December 2026: "if I press play on the pop up box ... changing the gain changes the gain in real time as it's
+        playing. I think at the moment it continues playing at the volume set when it begins playing - I'd like it to track any changes live"):
+        the play reads seconds ahead, with the change as it was when it began. What the change gives now, against that, is handed to the play
+        (AreaFix, AudioEngine::setAreaFix) and heard within a block - amounts, From, To and the fades alike. A track the change had at Off when
+        the play began has nothing to bring back: then the play starts again from where it is. */
+    void followPlay()
+    {
+        auto* e = app.project.findEdit (editId);
+        if (e == nullptr || ! app.isPlaying()) return;
+        bool again = false;
+        auto fix = areaFixFor (app.project, heardHad ? &heardArea : nullptr, e->findArea (area.id), rate, again);
+        if (again) { playFrom (app.playheadSeconds()); return; }
+        if (! app.engine.setAreaFix (editId, std::move (fix))) { playing = false; play.setButtonText ("Play"); startTimerHz (10); }      // (it plays something else now)
     }
 
     /** A field that cannot be read is written again as it stood (and says so in the summary line until the next change). */
@@ -465,6 +488,7 @@ private:
         else e->areas.push_back (area);
         app.project.changed();
         describe();
+        if (playing) followPlay();
     }
 
     /** What the change does, in words: the line under the title. */
@@ -546,6 +570,7 @@ private:
 
     AppContext& app; juce::Uuid editId; double rate = 48000.0; std::function<void()> closeFn;
     VolumeArea area;                                           // the area as the box has it
+    VolumeArea heardArea; bool heardHad = false;               // 4.2.29: the area as it was when Play began (what the play reads ahead with)
     juce::int64 flatFrom = 0, flatTo = 0, editEnd = 0;         // 4.2.17: its part at the full level (the From and To boxes), and the end of the edit (a fade out does not go past it)
     std::vector<EditRegion> beforeRegions; std::vector<VolumeArea> beforeAreas;
     bool begun = false, done = false, pending = false, playing = false, existing = false;

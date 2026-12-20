@@ -137,6 +137,7 @@ public:
             add ("editwindow", [this, edit] { if (app.showEdit) app.showEdit (edit); });
             // 4.2.28: the box that says what Ctrl / Alt / Shift do - every mix of them checked (in the log), Shift's left showing for the picture
             add ("plugins-elsewhere", [this] { pluginsElsewhere(); });          // (4.2.28: in the log only - it opens nothing)
+            add ("editwindow-levels", [this, edit] { if (app.showEdit) app.showEdit (edit); juce::Timer::callAfterDelay (600, [] { if (auto* w = findEditWindow()) w->checkStep ("level-labels"); }); });     // (4.2.29)
             add ("editwindow-sendlanes", [this, edit] { if (app.showEdit) app.showEdit (edit); juce::Timer::callAfterDelay (600, [] { if (auto* w = findEditWindow()) w->checkStep ("send-lanes"); }); });     // (4.2.28)
             add ("editwindow-keys", [this, edit] { if (app.showEdit) app.showEdit (edit); juce::Timer::callAfterDelay (600, [] { if (auto* w = findEditWindow()) w->checkStep ("keys"); }); });
             add ("editwindow-folded", [this, edit] { foldAll (edit); if (app.showEdit) app.showEdit (edit); foldAll (edit, false); });              // 3.72.0: its lanes folded

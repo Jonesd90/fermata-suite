@@ -2620,6 +2620,40 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.2.29 - level figures that hold; point amounts; a volume change heard live from its box (20 December 2026)
+
+- **The +6.8 dB figure.** `paintLevelLines` writes a figure at a piece's start (its level at sample 0) and where its level settles, and
+  never writes one over another. A piece starting 0.15 s into a 0.3 s fade-in got the level part-way up; the settle figure a pixel later
+  was dropped as overlapping. Now the start figure is written only if the level holds there (`played` at the next sampled place within
+  0.05 dB), and the settle figure at a piece's last sample only if the edit's areas hold just after it (`areaHoldsAfter`, 50 ms on).
+  Self-check `checkStep ("level-labels")` (scene `editwindow-levels`): a +8 dB area starting 0.15 s before the second piece, on every
+  track, painted into a snapshot with `labelLog` collecting every figure written: one says +8.0, none says +0.05..+7.95; the picture is
+  `level-figures.png` in the check's folder.
+- **Point amounts** (`paintAreaPoints`): every point of a plain or drawn change gets `pointAmountText (p.db)` - the point's OWN amount,
+  the figure the held point and the box show, not the level under it. Placement: first point left, last right, a point after a level
+  part left, others right; above, else below in the row. Laid out over the window's whole width (not the clip) so a partial repaint
+  looks the same; placed in order held > non-zero > "0 dB", a box overlapping one already placed in the row (2 px apart) is dropped.
+  A level-line figure within 30 px of a point of that row with the same amount is left out (`pointSays`) - only the same figure, so a
+  level that includes the piece's own gain or another change still shows.
+- **"Change clip gain amount..."** (piece menu item 15): `volumeChangeAt (ed, y, sample)` - an area (not a long fade) over that time on the
+  row's track, else any area over that time; opens `showVolumeArea`. Checked in the same self-check (inside found, one sample before
+  and at `to`: none).
+- **Live volume while the box plays.** The session renders seconds ahead into its ring with `PlaySegment::areaGains` as they were at Play,
+  so the area can't simply be re-read. `AreaFix` holds, per project track the area is on (then or now), the `AreaGain` it was and is;
+  `PlaybackSession::pull` (ring path, not the shuttle) calls `applyAreaFix`, multiplying each track buffer by now/was at each sample's
+  timeline place (`timelineAt`, so loops map right), gliding 15 ms from the previous fix. Since the area is a per-track factor over every
+  segment of that track (`segmentsForEdit`: regions and overdubs, never the LTC), the ratio applied to the summed track buffer is exact.
+  Was = 0 (Off) can't be undone: `areaFixFor` sets `playAgain`, and the box restarts the play at the playhead (the new baked state).
+  Lifetime: the message thread keeps every published fix in `fixKeep`; the audio thread publishes `fixHeardGen`, the number of the
+  oldest it may still read (the one it glides from, else the one it is on); `setAreaFix` drops older ones. Never null once set (null
+  becomes an empty fix, so the way back glides too). `AudioEngine::setAreaFix` only when `followsAutomationOf (editId)` (the live edit,
+  not a frozen version) and not the shuttle. `VolumeAreaPanel` keeps `heardArea` (the area at Play / at a restart), calls `followPlay`
+  after each `applyNow` while playing, and runs its timer at 20 Hz while playing.
+- Core test "4.2.29: a volume change altered while it plays is heard at once (AreaFix)": a session pulled block by block; +6 dB heard,
+  then -6 dB published: at the new level within 15 ms + a block, no step bigger than 1/40 of the way; then its end moved from 5 s to
+  4 s: back to the plain level after 4 s, still -6 before the new fade-out; `areaFixFor` - unchanged: null; taken away: 1/was;
+  Off then turned up: playAgain; a track newly added: from 1.
+
 ## 4.2.28 - a send at Off automated; the keys box; a plug-in in another folder (20 December 2026)
 
 - **A send at Off, automated.** Two things lost it: `sendsToVar` drops a send that is off (and has no plug-ins), and `automationPlanFor`

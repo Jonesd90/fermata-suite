@@ -3929,6 +3929,52 @@ public:
     }
     /** For the small-screen check (EditWindowComponent::checkStep, 4.2.19): the mouse worked on the last overdub with the events a hand would
         send - through mouseDown / mouseDrag / mouseUp themselves - and what came of each written to the log. */
+    juce::StringArray* labelLog = nullptr;                                     // (for tools/fit-check: the level figures written by the last paint)
+    /** For tools/fit-check (4.2.29): a change of +8 dB on every track whose 0.3 s fade-in a piece's start falls in the middle of - the figures
+        written are "+8.0 dB" (where it holds) and never a value partway up the fade; then the change is taken away again. */
+    void checkLevelLabels()
+    {
+        auto note = [] (const juce::String& what, bool ok, const juce::String& detail)
+        { juce::Logger::writeToLog ("check: level figures - " + what + ": " + detail + (ok ? " - as it should be" : " - WRONG")); };
+        auto* ed = edit();
+        if (ed == nullptr || ed->regions.size() < 2 || app.project.tracks.empty()) { note ("an edit with two pieces", false, "there is none"); return; }
+        const double rate = ed->sampleRate > 0 ? ed->sampleRate : 48000.0;
+        const auto s1 = ed->regions[1].startSample;
+        VolumeArea a; a.id = juce::Uuid(); a.from = s1 - (juce::int64) (0.15 * rate); a.to = juce::jmin (ed->lengthSamples(), s1 + (juce::int64) (2.5 * rate));
+        a.fadeIn = 0.30; a.fadeOut = 0.30;
+        for (auto& t : app.project.tracks) a.db.push_back ({ t.id, 8.0f });
+        ed->areas.push_back (a);
+        juce::StringArray written;
+        labelLog = &written;
+        {
+            auto img = createComponentSnapshot (getLocalBounds(), true, 1.0f);
+            if (const auto out = juce::SystemStats::getEnvironmentVariable ("FIT_CHECK_OUT", {}); out.isNotEmpty())      // (a picture of it, to look at)
+            {
+                juce::FileOutputStream os (juce::File (out).getChildFile ("level-figures.png"));
+                if (os.openedOk()) { os.setPosition (0); os.truncate(); juce::PNGImageFormat().writeImageToStream (img, os); }
+            }
+        }
+        labelLog = nullptr;
+        bool held = false, passing = false; int points = 0;
+        for (auto t : written)
+        {
+            if (t.startsWith ("point ")) { ++points; t = t.fromFirstOccurrenceOf ("point ", false, false); }
+            const float v = t.upToFirstOccurrenceOf (" dB", false, false).getFloatValue();
+            if (t.startsWith ("+8.0 dB")) held = true;
+            else if (t.startsWith ("+") && v > 0.05f && v < 7.95f) passing = true;
+        }
+        note ("a piece starting partway up a +8 dB change's fade-in", held && ! passing, "[" + written.joinIntoString (" | ") + "]");
+        // every point of the change says its amount (4 a track; one may be left out where it would lie over another's)
+        const int want = 4 * (int) juce::jmin ((int) app.project.tracks.size(), (int) rowTracks().size());
+        note ("the points' amounts", points >= want / 2 && points <= want, juce::String (points) + " of " + juce::String (want) + " points labelled");
+        // a right-click inside it is offered "Change clip gain amount..." (that change), and one outside it is not
+        const int y = bandH() + rowH / 2;
+        const bool inside = volumeChangeAt (*ed, y, a.from + (a.to - a.from) / 2) == a.id, before = volumeChangeAt (*ed, y, a.from - 1).isNull(), after = volumeChangeAt (*ed, y, a.to).isNull();
+        note ("a right-click inside the change finds it, one just outside it does not", inside && before && after,
+              juce::String ("inside ") + (inside ? "found" : "not found") + ", before " + (before ? "none" : "one") + ", after " + (after ? "none" : "one"));
+        for (size_t i = 0; i < ed->areas.size(); ++i) if (ed->areas[i].id == a.id) { ed->areas.erase (ed->areas.begin() + (long) i); break; }
+        repaint();
+    }
     /** For tools/fit-check (4.2.28): a bus the first track has never sent to is offered in the lane menu's bus sends, marked "(off)"; picked, the
         send is made at Off and the row shows it; with points drawn the player drives it and the mixer is saved with it, still at Off. Then the
         points are taken off and the row shows the fader again (the send stays, at Off, as the mixer's dial would leave it). */
@@ -3997,6 +4043,7 @@ public:
         auto* ed = edit();
         if (what == "keys") { checkKeys(); return; }                                         // (4.2.28: the box that says what Ctrl / Alt / Shift do)
         if (what == "send-lanes") { checkSendLanes(); return; }                              // (4.2.28: a bus send at Off, offered for automation)
+        if (what == "level-labels") { checkLevelLabels(); return; }                          // (4.2.29: figures only where the level holds)
         if (what.startsWith ("heads")) { checkHeads (what == "heads-lanes"); return; }       // (4.2.22: the name line and the meter either side of the middle)
         if (what == "title") { checkTitle(); return; }                                       // (4.2.24: a title in the name strip stays in view)
         if (what == "points") { checkPoints(); return; }                                     // (4.2.25: the points of a volume change)
@@ -4145,7 +4192,24 @@ private:
         the row's edge (more than that stays at the edge: the figure says how much). Where the level settles on a new value the figure is written
         ("+4.0 dB", "0 dB"): at the start of a piece only when it is not the level the piece before ended at - so a level carried over a join is
         one unbroken line with no new figure, and one that is not carried says so. A level every track of the piece has alike (the Trim window's)
-        is written once, on the top row, "all tracks". The boxes and triangles of the changes themselves are drawn over this, as before. */
+        is written once, on the top row, "all tracks". The boxes and triangles of the changes themselves are drawn over this, as before.
+        4.2.29 (asked for on 20 December 2026, "+6.8 dB" written over a change of +8 dB on three tracks - "WHy when I try to add 8dB of gain to these
+        three clips does fermata only at 6.8dB?" ... "Yes, please fix the labelling"): a figure is written only where the level HOLDS. A piece that
+        starts partway up a fade (an edit point inside a change's fade-in) used to have the level of its first sample written - a passing value -
+        and the held one, a few pixels on, was left out (no figure is written over another). The sloping line shows a fade; the figures say what
+        it arrives at. */
+    /** 4.2.29: a point of a volume change on 'track' within reach of 'x' whose own amount is 'db' - its label says it, so the level line need not. */
+    bool pointSays (const EditDef& ed, const juce::Uuid& track, int x, float db, double rate) const
+    {
+        if (rowH < 18) return false;
+        for (auto& a : ed.areas)
+        {
+            if (a.fade != 0 || x < xOf ((double) a.from / rate) - 40 || x > xOf ((double) a.to / rate) + 40) continue;
+            for (auto& p : a.pointsOf (track, rate))
+                if (std::abs (xOf ((double) p.at / rate) - x) <= 30 && std::abs ((p.db <= VolumeArea::kOff ? -100.0f : p.db) - db) < 0.05f) return true;
+        }
+        return false;
+    }
     void paintLevelLines (juce::Graphics& g, const EditDef& ed, const std::vector<TrackDef>& tracks, double rate, juce::Rectangle<int> clip) const
     {
         if (rowH < 18 || tracks.empty()) return;
@@ -4162,6 +4226,10 @@ private:
             const float lin = r.levelAt (f, rel) * (ed.areas.empty() ? 1.0f : ed.areaGainAt (r.files[f].trackId, r.startSample + rel));
             return juce::jmax (-100.0f, juce::Decibels::gainToDecibels (lin, -100.0f));
         };
+        // (4.2.29) the volume changes' own level a moment after 't' is what it is at 't': at the last sample of a piece the piece cannot tell whether
+        // a level it arrives at holds or is passing (a change's fade going on into the next piece)
+        auto areaDbAt = [&] (const juce::Uuid& tr, juce::int64 t) { return juce::Decibels::gainToDecibels (ed.areas.empty() ? 1.0f : ed.areaGainAt (tr, t), -100.0f); };
+        auto areaHoldsAfter = [&] (const juce::Uuid& tr, juce::int64 t) { return std::abs (areaDbAt (tr, t) - areaDbAt (tr, t + juce::jmax ((juce::int64) 2, (juce::int64) (0.05 * rate)))) < 0.05f; };
         auto pieces = [&] (const std::vector<EditRegion>& list, bool inARow)
         {
             std::vector<float> endOfLast (tracks.size(), 0.0f);                              // the level each row had at the end of the piece before (pieces in a row only)
@@ -4209,7 +4277,10 @@ private:
                     const float startDb = played (r, f, 0), endDb = played (r, f, len);
                     if (seen)
                     {
-                        if (std::abs (startDb - (inARow ? endOfLast[(size_t) row] : 0.0f)) >= 0.05f) labels.push_back ({ row, x0, yOf (row, startDb), startDb });
+                        // (4.2.29: only if the level holds at the start - the same at the next place it can turn, a step's other half aside)
+                        bool holds = true;
+                        for (size_t k = 1; k < at.size(); ++k) if (at[k] > 2) { holds = std::abs (played (r, f, at[k]) - startDb) < 0.05f; break; }
+                        if (holds && std::abs (startDb - (inARow ? endOfLast[(size_t) row] : 0.0f)) >= 0.05f) labels.push_back ({ row, x0, yOf (row, startDb), startDb });
                         std::vector<float> db (at.size()); bool any = false;
                         for (size_t i = 0; i < at.size(); ++i) { db[i] = played (r, f, at[i]); any = any || std::abs (db[i]) >= 0.05f; }
                         if (any)
@@ -4227,7 +4298,9 @@ private:
                                 if (std::abs (db[i] - db[i - 1]) < 0.05f) continue;
                                 size_t j = i + 1;                                           // (the next turn that is not the other half of a step: a pair of points a sample apart)
                                 while (j < at.size() && at[j] - at[i] <= 2) ++j;
-                                if (j == at.size() || std::abs (db[j] - db[i]) < 0.05f)
+                                // (4.2.29: it holds - to the next turn, or, at the piece's very end, past it: a fade going on into the next piece is passing)
+                                const bool holds = j == at.size() ? (at[i] < len || areaHoldsAfter (r.files[f].trackId, r.startSample + len)) : std::abs (db[j] - db[i]) < 0.05f;
+                                if (holds)
                                     labels.push_back ({ row, xOf ((double) (r.startSample + at[i]) / rate), yOf (row, db[i]), db[i] });
                             }
                         }
@@ -4244,6 +4317,7 @@ private:
                     for (size_t k = i; k < (once ? i + 1 : j); ++k)
                     {
                         const auto& L = labels[k];
+                        if (pointSays (ed, tracks[(size_t) L.row].id, L.x, L.db, rate)) continue;   // (4.2.29: a point of a volume change there says the same itself)
                         const juce::String text = (L.db <= -99.0f ? juce::String ("off") : std::abs (L.db) < 0.05f ? juce::String ("0 dB") : (L.db > 0.0f ? "+" : "") + juce::String (L.db, 1) + " dB")
                                                   + (once ? ", all tracks" : "");
                         const int w = juce::GlyphArrangement::getStringWidthInt (font, text) + 8, rowTop = top + L.row * rowH;
@@ -4253,6 +4327,7 @@ private:
                         labelRight[(size_t) L.row] = box.getRight();
                         g.setColour (juce::Colours::black.withAlpha (0.62f)); g.fillRoundedRectangle (box.toFloat(), 3.0f);
                         g.setColour (bright); g.setFont (font); g.drawText (text, box, juce::Justification::centred, false);
+                        if (labelLog != nullptr) labelLog->add (text);                     // (for tools/fit-check)
                     }
                     i = j;
                 }
@@ -4343,30 +4418,48 @@ private:
         }
         return best;
     }
-    /** A small square at every point of every volume change, on the level line of the track it belongs to (a plain change: its four corners).
-        The one in the hand is larger and white, and says what it is at. */
+    /** A point's own amount as its label says it (4.2.29): "+8.0 dB", "0 dB", "-6.0 dB", "off". */
+    static juce::String pointAmountText (float db)
+    {
+        if (db <= VolumeArea::kOff) return "off";
+        if (std::abs (db) < 0.05f) return "0 dB";
+        return (db > 0.0f ? "+" : "") + juce::String (db, 1) + " dB";
+    }
+    /** A small square at every point of every volume change, on the level line of the track it belongs to (a plain change: its four corners),
+        with its amount beside it (4.2.29). The one in the hand is larger and white, and says what it is at and when. */
     void paintAreaPoints (juce::Graphics& g, const EditDef& ed, const std::vector<TrackDef>& tracks, double rate, juce::Rectangle<int> clip) const
     {
         if (rowH < 18 || tracks.empty() || ed.areas.empty()) return;
         const auto bright = juce::Colour (0xff5fe8dc);
+        // 4.2.29 (asked for on 20 December 2026: "I'd like all the automation dots to always display the amount at that point"): every point
+        // says its own amount beside it, small - the first point of a track's change on its left, the last on its right, one at the end of a
+        // level part on its left (over that part) and the rest on their right; above the point when the row has room, else below. Two never lie
+        // over each other: an amount other than 0 dB is placed first, so a corner's "0 dB" gives way to it. Laid out over the whole width, not
+        // just the part being painted, so a part painted again looks the same as the whole.
+        struct Amount { int row; juce::Rectangle<int> box; juce::String text; bool zero; };
+        std::vector<Amount> amounts;
+        const juce::Font tiny (juce::FontOptions (9.5f, juce::Font::bold));
         for (auto& a : ed.areas)
         {
-            if (a.fade != 0 || xOf ((double) a.to / rate) + 8 < clip.getX() || xOf ((double) a.from / rate) - 8 > clip.getRight()) continue;
+            if (a.fade != 0 || xOf ((double) a.to / rate) + 60 < kNameW || xOf ((double) a.from / rate) - 60 > getWidth()) continue;
             for (int row = 0; row < (int) tracks.size(); ++row)
             {
                 const auto& id = tracks[(size_t) row].id;
                 const auto pts = a.pointsOf (id, rate);
-                for (auto& p : pts)
+                for (size_t i = 0; i < pts.size(); ++i)
                 {
+                    const auto& p = pts[i];
                     const float x = (float) xOf ((double) p.at / rate), y = levelY (row, pointShownDb (ed, a, id, p));
                     const bool held = pointDrag.on && pointDrag.areaId == a.id && p.key == pointDrag.key && (pointDrag.all || pointDrag.track == id);
-                    const float h = held ? 4.5f : 3.0f;
-                    g.setColour (juce::Colours::black.withAlpha (0.8f)); g.fillRect (x - h - 1.0f, y - h - 1.0f, 2.0f * h + 2.0f, 2.0f * h + 2.0f);
-                    g.setColour (held ? juce::Colours::white : bright); g.fillRect (x - h, y - h, 2.0f * h, 2.0f * h);
+                    if (x + 8 >= (float) clip.getX() && x - 8 <= (float) clip.getRight())
+                    {
+                        const float h = held ? 4.5f : 3.0f;
+                        g.setColour (juce::Colours::black.withAlpha (0.8f)); g.fillRect (x - h - 1.0f, y - h - 1.0f, 2.0f * h + 2.0f, 2.0f * h + 2.0f);
+                        g.setColour (held ? juce::Colours::white : bright); g.fillRect (x - h, y - h, 2.0f * h, 2.0f * h);
+                    }
                     if (held && pointDrag.track == id)                                    // what the one in the hand is at: its level and its time
                     {
-                        const juce::String text = (p.db <= VolumeArea::kOff ? juce::String ("off") : (p.db > 0.0f ? "+" : "") + juce::String (p.db, 1) + " dB")
-                                                  + "   " + formatTimeShort ((double) p.at / rate, 2) + (pointDrag.all ? "   all tracks" : "");
+                        const juce::String text = pointAmountText (p.db) + "   " + formatTimeShort ((double) p.at / rate, 2) + (pointDrag.all ? "   all tracks" : "");
                         const juce::Font font (juce::FontOptions (11.0f, juce::Font::bold));
                         const int w = juce::GlyphArrangement::getStringWidthInt (font, text) + 10;
                         auto box = juce::Rectangle<int> ((int) x + 9, (int) y - 20, w, 15);
@@ -4374,9 +4467,33 @@ private:
                         if (box.getRight() > clip.getRight() - 2) box.setX ((int) x - 9 - w);
                         g.setColour (juce::Colours::black.withAlpha (0.8f)); g.fillRoundedRectangle (box.toFloat(), 3.0f);
                         g.setColour (juce::Colours::white); g.setFont (font); g.drawText (text, box, juce::Justification::centred, false);
+                        amounts.push_back ({ row, box, {}, false });                      // (the small ones keep clear of it)
+                        continue;
                     }
+                    if (held) continue;
+                    const juce::String text = pointAmountText (p.db);
+                    const int tw = juce::GlyphArrangement::getStringWidthInt (tiny, text) + 6, rowTop = bandH() + row * rowH;
+                    const bool left = i == 0 || (i + 1 < pts.size() && std::abs (pts[i - 1].db - p.db) < 0.05f);
+                    juce::Rectangle<int> box (left ? juce::roundToInt (x) - 5 - tw : juce::roundToInt (x) + 5, juce::roundToInt (y) - 14, tw, 11);
+                    if (box.getY() < rowTop + 1) box.setY (juce::roundToInt (y) + 4);
+                    amounts.push_back ({ row, box, text, std::abs (p.db) < 0.05f });
                 }
             }
+        }
+        // place them: the one in the hand first, then the amounts, then the 0 dB corners; one that would lie over one already placed is left out
+        std::stable_sort (amounts.begin(), amounts.end(), [] (const Amount& u, const Amount& v)
+                          { const int pu = u.text.isEmpty() ? 0 : u.zero ? 2 : 1, pv = v.text.isEmpty() ? 0 : v.zero ? 2 : 1; return pu < pv; });
+        std::vector<const Amount*> placed;
+        for (auto& m : amounts)
+        {
+            bool free = m.box.getX() >= kNameW;
+            for (auto* q : placed) if (q->row == m.row && q->box.expanded (2, 0).intersects (m.box)) { free = false; break; }
+            if (! free) continue;
+            placed.push_back (&m);
+            if (m.text.isEmpty() || ! m.box.intersects (clip)) continue;
+            g.setColour (juce::Colours::black.withAlpha (0.62f)); g.fillRoundedRectangle (m.box.toFloat(), 2.5f);
+            g.setColour (bright); g.setFont (tiny); g.drawText (m.text, m.box, juce::Justification::centred, false);
+            if (labelLog != nullptr) labelLog->add ("point " + m.text);
         }
     }
     /** The mouse went down on a point, or on the line (then the point is made there: on this track, or with Alt on every track of the change
@@ -4826,6 +4943,18 @@ private:
                 if (pt.triangle && std::abs (p.x - pt.x) <= 8 && std::abs (p.x - pt.x) < bestDist) { bestDist = std::abs (p.x - pt.x); best = u.hit; }
         return best;
     }
+    /** 4.2.29: the volume change a right-click at height y, at timeline sample 'at', is inside: one on the track of that row, else any over that
+        time (null: none - a long fade does not count, it has its own item). */
+    juce::Uuid volumeChangeAt (const EditDef& ed, int y, juce::int64 at) const
+    {
+        const int row = y >= bandH() ? (y - bandH()) / juce::jmax (1, rowH) : -1;
+        const auto& rt = rowTracks();
+        const juce::Uuid tid = juce::isPositiveAndBelow (row, (int) rt.size()) ? rt[(size_t) row].id : juce::Uuid::null();
+        for (int pass = 0; pass < 2; ++pass)
+            for (auto& a : ed.areas)
+                if (a.fade == 0 && at >= a.from && at < a.to && (pass == 1 || (! tid.isNull() && a.touches (tid)))) return a.id;
+        return juce::Uuid::null();
+    }
     void openGainChange (const GainHit& h)
     {
         if (! h.areaId.isNull()) { showVolumeArea (app, editId, h.areaId); return; }  // 3.50.0: a volume area: the one box - amounts, start, end, both fades
@@ -4849,7 +4978,13 @@ private:
         const juce::Uuid snipB = snipK > 0 ? ed.regions[(size_t) snipK].id : juce::Uuid::null();
         if (snipK > 0) { m.addItem (50, "Remove snip (glue it back together)"); m.addSeparator(); }
         const auto hit = gainMarkAt (ed, e.getPosition(), rate);                     // 3.18.5: on a volume change's line: change it again
-        if (hit) { m.addItem (10, "Change this volume adjustment..."); m.addSeparator(); }
+        // 4.2.29 (asked for on 20 December 2026: "if I right click on the area where the volume change is, I'd like for there to be an option 'change
+        // clip gain amount'"): anywhere inside a volume change (its box, over the row of a track it changes - else any change over that time), its
+        // Volume adjustment box - the amounts, and the rest of the change - as a double-click on its line or a corner opens it.
+        const juce::Uuid areaHere = volumeChangeAt (ed, e.y, sample);
+        if (! areaHere.isNull()) m.addItem (15, "Change clip gain amount...");
+        if (hit && ! (! areaHere.isNull() && hit->areaId == areaHere)) m.addItem (10, "Change this volume adjustment...");
+        if (hit || ! areaHere.isNull()) m.addSeparator();
         // the area between marks 1 and 2 for all tracks or the ones chosen with Ctrl + Alt + drag
         juce::int64 rangeFrom = 0, rangeTo = 0;
         if (ed.fixIn >= 0 && ed.fixOut > ed.fixIn) { rangeFrom = (juce::int64) std::llround (ed.fixIn * rate); rangeTo = (juce::int64) std::llround (ed.fixOut * rate); }
@@ -4922,7 +5057,7 @@ private:
         auto* appPtr = &app;
         juce::Component::SafePointer<juce::Component> self (this);
         juce::Component::SafePointer<EditTimeline> me (this);
-        m.showMenuAsync (juce::PopupMenu::Options(), [appPtr, eid, rid, rel, self, rangeFrom, rangeTo, redrawFiles, hit, me, snipB, isOver, longFadeId] (int r)
+        m.showMenuAsync (juce::PopupMenu::Options(), [appPtr, eid, rid, rel, self, rangeFrom, rangeTo, redrawFiles, hit, me, snipB, isOver, longFadeId, areaHere] (int r)
         {
             if (r == 50)
             {
@@ -4932,6 +5067,7 @@ private:
                 return;
             }
             if (r == 10) { if (hit && me != nullptr) me->openGainChange (*hit); return; }
+            if (r == 15) { showVolumeArea (*appPtr, eid, areaHere); return; }       // (4.2.29: the change's own box)
             if (r == 8) { appPtr->redrawWaveforms (redrawFiles); return; }
             if (r == 9) { if (appPtr->showVersions) appPtr->showVersions (eid, self.getComponent()); return; }
             if (r == 11) { rxlink::openAgain (*appPtr, eid, rid); return; }

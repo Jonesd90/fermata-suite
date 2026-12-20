@@ -432,3 +432,8 @@ copies it like everything else, which is fine.
     such a send in the mixer, at Off, when it is missing. A plug-in's saved description keeps its file's path; fermata 4.2.28 may write a
     different path (where it found the plug-in on this computer) - a path, as before.
     `src/ui/SpectralWindow.h`: `HumPanel::rowsWanted` (layout only).
+  - Still contract 3 (fermata 4.2.29, fermata:Live 0.10.58): nothing new is saved or read. `src/core/Playback.h`, `.cpp`: `AreaFix`,
+    `areaFixFor` and `PlaybackSession::setAreaFix` - a volume change of an Edit altered while it plays, put right in what the session
+    hands over (`pull`, after the ring is read; not the shuttle); `src/core/AudioEngine.h`: `AudioEngine::setAreaFix`. A session no
+    program gives a fix plays exactly as before (one pointer looked at per block). fermata's Volume adjustment box calls it; fermata:Live
+    does not.

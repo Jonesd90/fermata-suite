@@ -817,6 +817,77 @@ int main()
         CHECK (out[0].getSample (0, 0) > 0.49 && out[0].getSample (0, 2400) > 0.3 && out[0].getSample (0, 2400) < 0.4 && std::abs (out[0].getSample (0, 4799)) < 1e-3);
     }
 
+    SECTION ("4.2.29: a volume change altered while it plays is heard at once (AreaFix)");
+    {
+        auto dir = tmp.getChildFile ("livearea"); dir.createDirectory();
+        auto fa = makeConstWav (dir.getChildFile ("A.wav"), 0.5, 6);
+        Project xp;
+        xp.tracks.clear();
+        auto tid = xp.addTrack ("t", TrackFormat::Mono, 0).id;
+        auto t2 = xp.addTrack ("u", TrackFormat::Mono, 1).id;
+        auto& ed = xp.addEdit ("Edit", juce::Uuid::null());
+        const juce::int64 S = 48000;
+        EditRegion r; r.srcIn = 0; r.srcOut = 6 * S; r.sampleRate = 48000.0; r.sourceLength = 6 * S;
+        RegionFile rf; rf.trackId = tid; rf.trackName = "t"; rf.file = fa; r.files.push_back (rf);
+        ed.insertRegion (r);
+        VolumeArea a; a.id = juce::Uuid(); a.from = S; a.to = 5 * S; a.fadeIn = 0.25; a.fadeOut = 0.25; a.setDb (tid, 6.0f);
+        ed.areas.push_back (a);
+        const VolumeArea was = a;
+        bool again = true;
+        CHECK (areaFixFor (xp, &was, &was, 48000.0, again) == nullptr && ! again);          // nothing changed: nothing to put right
+        PlaybackSession ps ({ 1, 1 }, segmentsForEdit (xp, ed), 0, 6 * S, 48000.0, 512);
+        CHECK (ps.open().isEmpty());
+        ps.start();
+        std::vector<float> heard;                                                            // what track "t" hands over, sample by sample
+        auto playTo = [&] (juce::int64 upTo)
+        {
+            while ((juce::int64) heard.size() < upTo && ! ps.isFinished())
+            {
+               #if defined (__SANITIZE_ADDRESS__) || defined (__SANITIZE_THREAD__)
+                juce::Thread::sleep (12);
+               #else
+                juce::Thread::sleep (1);
+               #endif
+                ps.pull (512);
+                for (int i = 0; i < 512; ++i) heard.push_back (ps.trackBuffer (0).getSample (0, i));
+            }
+        };
+        auto level = [&] (juce::int64 at) { return at < (juce::int64) heard.size() ? heard[(size_t) at] : -1.0f; };
+        playTo (2 * S);                                                                      // into the change, at +6 dB
+        CHECK (std::abs (level (2 * S - 100) - 0.5f * juce::Decibels::decibelsToGain (6.0f)) < 1e-3f);
+        // the amount typed again while it plays: -6 dB
+        a.setDb (tid, -6.0f); ed.areas[0] = a;
+        auto fix = areaFixFor (xp, &was, ed.findArea (a.id), 48000.0, again);
+        CHECK (fix != nullptr && ! again && fix->touches (0) && ! fix->touches (1));
+        const juce::int64 changedAt = (juce::int64) heard.size();
+        ps.setAreaFix (fix);
+        playTo (3 * S);
+        CHECK (std::abs (level (changedAt + 720 + 512) - 0.5f * juce::Decibels::decibelsToGain (-6.0f)) < 1e-3f);     // heard within 15 ms and a block
+        CHECK (std::abs (level (3 * S - 100) - 0.5f * juce::Decibels::decibelsToGain (-6.0f)) < 1e-3f);
+        bool smooth = true;                                                                  // and it glides there: no step bigger than 1/40 of the way
+        for (juce::int64 i = changedAt; i < changedAt + 720 + 512; ++i) if (std::abs (level (i + 1) - level (i)) > 0.75f / 40.0f) smooth = false;
+        CHECK (smooth);
+        // its end moved earlier, to 4 s, while it plays: the fade out comes sooner (the play read the old fade out at 5 s)
+        a.to = 4 * S; ed.areas[0] = a;
+        ps.setAreaFix (areaFixFor (xp, &was, ed.findArea (a.id), 48000.0, again));
+        playTo (5 * S + S / 2);
+        CHECK (std::abs (level (4 * S + 100) - 0.5f) < 1e-3f && std::abs (level (5 * S - 100) - 0.5f) < 1e-3f);    // after 4 s: the level as it was
+        CHECK (std::abs (level (4 * S - 12000 - 100) - 0.5f * juce::Decibels::decibelsToGain (-6.0f)) < 1e-3f);    // before its fade out: still -6
+        // taken away altogether: no fix of its own (now = none), the level as it was
+        auto gone = areaFixFor (xp, &was, nullptr, 48000.0, again);
+        CHECK (gone != nullptr && ! again && std::abs (gone->factor (0, 2 * S) - 1.0f / juce::Decibels::decibelsToGain (6.0f)) < 1e-4f);
+        // a track the change had at Off when the play began cannot be brought back by a fix: the play is started again
+        VolumeArea off = was; off.setDb (tid, VolumeArea::kOff);
+        VolumeArea up = was; up.setDb (tid, 3.0f);
+        areaFixFor (xp, &off, &up, 48000.0, again);
+        CHECK (again);
+        // a change on a track that it was not on when the play began: multiplies from 1
+        VolumeArea wide = was; wide.setDb (t2, -3.0f);
+        auto w = areaFixFor (xp, &was, &wide, 48000.0, again);
+        CHECK (w != nullptr && ! again && ! w->touches (0) && w->touches (1) && std::abs (w->factor (1, 2 * S) - juce::Decibels::decibelsToGain (-3.0f)) < 1e-4f);
+        CHECK (ps.getUnderruns() == 0);
+    }
+
     SECTION ("strip outputs: main Ext Bus, a chosen bus, off");
     {
         Project q;

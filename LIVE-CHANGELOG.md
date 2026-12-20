@@ -8,6 +8,13 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.58
+Built 20 December 2026 (the conversation for both programs), with fermata 4.2.29. Nothing of fermata:Live's own changed.
+
+- **Shared:** `src/core/Playback.h`, `.cpp` - `AreaFix`, `areaFixFor`, `PlaybackSession::setAreaFix`: a volume change of an edit altered
+  while it plays is heard at once (fermata's Volume adjustment box). `src/core/AudioEngine.h` - `AudioEngine::setAreaFix`. fermata:Live
+  never calls them, so what it plays is as before. Nothing new is saved.
+
 ## 0.10.57
 Built 20 December 2026 (the conversation for both programs), with fermata 4.2.28. Nothing of fermata:Live's own changed.
 

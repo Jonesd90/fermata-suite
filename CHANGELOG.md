@@ -6,6 +6,65 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.2.29
+Built 20 December 2026 (the conversation for both programs). The figures along a level line say only levels that hold; every point of a
+volume change says its amount; a right-click inside a change opens its box; and a change made in that box while it plays is heard at once.
+
+Asked for on 20 December 2026, with a video: "WHy when I try to add 8dB of gain to these three clips does fermata only at 6.8dB?" - "but,
+if I then click on the automation point there (the green one) it DOES say 8dB? Weird" - "Yes, please fix the labelling"; then "also, if I
+right click on the area where the volume change is, I'd like for there to be an option 'change clip gain amount'. As well, I'd like all
+the automation dots to always display the amount at that point."; and "if I press play on the pop up box where you type in the gain
+amount and it is playing back, changing the gain changes the gain in real time as it's playing. I think at the moment it continues
+playing at the volume set when it begins playing - I'd like it to track any changes live."
+
+**How it was.**
+- The sound was right: +8 dB. The figure was not. A level line writes a figure where each piece starts, and where its level settles. A
+  piece that starts partway up the change's fade-in (0.3 s long) got the level at its first sample - +6.8 dB - and the +8.0 dB where
+  the fade-in ends, a pixel or two further on, was left out, because two figures are never written over each other. The green point
+  says its own amount, +8 dB, so the two disagreed.
+- A point of a volume change said its amount only while it was held.
+- A change was opened by a double-click on its line or a corner, or one click on its triangle; a right-click in the middle of it offered
+  only new changes.
+- Play in the Volume adjustment box read the music a few seconds ahead with the change as it was when Play was pressed: what was
+  changed in the box after that was heard only after Stop and Play again.
+
+- **A level line's figures are levels that hold.** A piece that starts in the middle of a fade (of a volume change, or anything else
+  that glides) gets no figure at its start; the figure comes where the level settles. The same at a piece's end: a level still on its way
+  somewhere gets no figure there.
+- **Every point of a volume change says its amount** beside it, small, in the points' colour: "+8.0 dB", "0 dB", "-6.0 dB", "off". The
+  first point of a track's change has it on its left, the last on its right, a point at the end of a level part on its left (over that
+  part) and the others on their right; above the point when the track's row has room, below it when not. Two never lie over each other:
+  an amount other than 0 dB is placed first, so a corner's "0 dB" gives way. The point being dragged shows its amount and time, as
+  before. Where a point says the same figure the level line would, the level line leaves its own out.
+- **Right-click inside a volume change: "Change clip gain amount..."** opens that change's Volume adjustment box - the amounts, From,
+  To and the fades - as a double-click on its line does. Inside it on a track it changes, that change; on another track, any change
+  over that time. ("Change this volume adjustment..." is still offered on the line of an older kind of change.)
+- **While the box's Play plays, every change in the box is heard at once**: a fader moved (followed twenty times a second while it
+  plays), an amount typed, From, To or a fade changed, a track added or taken out. The play goes on without a break; the new level
+  glides in over 15 ms, so a fader moved while it plays does not click. A track the change had at Off when Play was pressed has
+  nothing to bring back: turned up, the play starts again from where it is.
+- **The help page** of the edit window says so.
+- **Shared:** `src/core/Playback.h`, `.cpp` - `AreaFix`, `areaFixFor` and `PlaybackSession::setAreaFix`: a volume change altered while
+  an edit plays, put right in the sound as it is handed over; `src/core/AudioEngine.h` - `AudioEngine::setAreaFix`. Nothing changes
+  unless a program calls them (fermata's Volume adjustment box does; fermata:Live does not).
+
+### Checked here
+- The core tests, all of them (ALL TESTS PASSED), with one new part - **a volume change altered while it plays**: a made-up edit with a
+  +6 dB change, played block by block as the audio device would. Heard at +6 dB; the amount changed to -6 dB while it plays: at -6 dB
+  within 15 ms and one block, gliding there with no jump; the change's end then moved a second earlier: the level back to the piece's own
+  after the new end and still -6 dB before its fade-out. Also: a change that is unchanged needs nothing; one taken away goes back to the
+  plain level; one that had a track at Off and turns it up starts the play again; a track newly added is changed from its plain level.
+- The windows, built and opened off screen at 1920 x 1040 and 1280 x 720, checking themselves in the log, none wrong: **the level
+  figures** - a piece starting partway up a +8 dB change's fade-in, on both tracks: +8.0 dB is said, no figure part way up; **the points'
+  amounts** - each point labelled, none over another (the 0 dB corners give way where the change is only a few pixels wide); **the
+  right-click** - inside the change finds it, a sample before it or at its end finds none. The pictures were looked at: the amounts
+  small and readable beside the green points, the first on the left, the rest on the right. The volume-points check of 4.2.25 passes as
+  before. At 1280 x 720, the 4 problems are the edit window's "... Takes ..." line, cut as before.
+- Every window file compiling (the edit window and the box), the Windows code check, the key map check, compatibility and fermata:Live's
+  recorder tests: all passed.
+- **Not checked here:** the sound itself through an audio device - there is none here. The core test plays the edit the way the device's
+  callback does, but listen to a fader moved while the box plays, and to typing an amount, for clicks.
+
 ## 4.2.28
 Built 20 December 2026 (the conversation for both programs). A bus send at Off can be automated; the box that says what Ctrl / Alt /
 Shift do moved to where there is room, opaque, with its words checked; a plug-in installed in another folder on another computer is

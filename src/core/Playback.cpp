@@ -438,6 +438,7 @@ void PlaybackSession::pull (int n) noexcept
             return;
         }
     }
+    const juce::int64 played0 = position.load();                          // (4.2.29: where this block's sound is, for applyAreaFix)
     int got = 0;
     while (got < n)
     {
@@ -468,6 +469,7 @@ void PlaybackSession::pull (int n) noexcept
         if (k < want) break;
     }
     if (got < n) for (auto& dst : trackBuf) for (int c = 0; c < dst.getNumChannels(); ++c) dst.clear (c, got, n - got);
+    applyAreaFix (played0, got);
     const auto now = position.load();
     clockSeq.fetch_add (1, std::memory_order_acq_rel);                    // (odd: being written)
     clockPos.store (now, std::memory_order_relaxed);
@@ -481,6 +483,86 @@ void PlaybackSession::pull (int n) noexcept
     }
     else if (renderDone.load() && fifo.getNumReady() == 0)
         finished = true;
+}
+
+void PlaybackSession::applyAreaFix (juce::int64 played0, int n) noexcept
+{
+    if (n <= 0) return;
+    if (const AreaFix* fix = fixNow.load (std::memory_order_acquire); fix != fixHeard)      // a new one: glide to it from the last (15 ms, over blocks)
+    {
+        fixFrom = fixHeard; fixHeard = fix;
+        glideLen = juce::jmax (1, (int) std::lround (0.015 * sampleRate)); glideLeft = glideLen;
+    }
+    const AreaFix* from = glideLeft > 0 ? fixFrom : nullptr;
+    if (fixHeard != nullptr || from != nullptr)
+    {
+        const juce::int64 t0 = timelineAt (played0);
+        const bool straight = timelineAt (played0 + n - 1) == t0 + n - 1;      // (the block runs straight on: no loop going round in it)
+        for (size_t t = 0; t < trackBuf.size(); ++t)
+        {
+            const int ti = (int) t;
+            const bool a = from != nullptr && from->touches (ti), b = fixHeard != nullptr && fixHeard->touches (ti);
+            if (! a && ! b) continue;
+            auto& buf = trackBuf[t];
+            for (int k = 0; k < n; ++k)
+            {
+                const juce::int64 tl = straight ? t0 + k : timelineAt (played0 + k);
+                float g = b ? fixHeard->factor (ti, tl) : 1.0f;
+                if (const int done = glideLen - glideLeft + k + 1; glideLeft > 0 && done < glideLen)
+                {
+                    const float g0 = a ? from->factor (ti, tl) : 1.0f;
+                    g = g0 + (g - g0) * (float) done / (float) glideLen;
+                }
+                if (g == 1.0f) continue;
+                for (int c = 0; c < buf.getNumChannels(); ++c) buf.getWritePointer (c)[k] *= g;
+            }
+        }
+    }
+    glideLeft = juce::jmax (0, glideLeft - n);
+    // the oldest one still in use (the one it glides from, then the one it is on): the message thread may let go of anything before it
+    const AreaFix* oldest = glideLeft > 0 && fixFrom != nullptr ? fixFrom : fixHeard;
+    fixHeardGen.store (oldest != nullptr ? oldest->gen : 0, std::memory_order_release);
+}
+
+void PlaybackSession::setAreaFix (std::shared_ptr<AreaFix> fix)
+{
+    if (fix == nullptr) fix = std::make_shared<AreaFix>();                // (none: an empty one, so the step back to the sound as read glides too)
+    fix->gen = ++fixGen;
+    // the audio thread may still glide from the one it finished its last block with, and may have taken the newest: everything older has gone
+    const auto heard = fixHeardGen.load (std::memory_order_acquire);
+    fixKeep.erase (std::remove_if (fixKeep.begin(), fixKeep.end(), [heard] (const std::shared_ptr<const AreaFix>& f) { return f->gen < heard; }), fixKeep.end());
+    fixKeep.push_back (fix);
+    fixNow.store (fix.get(), std::memory_order_release);
+}
+
+std::shared_ptr<AreaFix> areaFixFor (const Project& p, const VolumeArea* was, const VolumeArea* now, double rate, bool& playAgain)
+{
+    playAgain = false;
+    auto same = [] (const AreaGain& x, const AreaGain& y)
+    {
+        return x.from == y.from && x.to == y.to && x.in == y.in && x.out == y.out && x.gain == y.gain && x.fade == y.fade && x.pts == y.pts;
+    };
+    auto silences = [] (const AreaGain& g)
+    {
+        if (! g.pts.empty()) { for (auto& q : g.pts) if (q.second <= 1.0e-9f) return true; return false; }
+        return g.gain <= 1.0e-9f;
+    };
+    auto fix = std::make_shared<AreaFix>();
+    fix->slot.assign (p.tracks.size(), -1);
+    for (size_t i = 0; i < p.tracks.size(); ++i)
+    {
+        if (p.tracks[i].isLtc) continue;                                  // (the change is never on the LTC: segmentsForEdit)
+        AreaFix::Track k;
+        k.hadWas = was != nullptr && was->gainFor (p.tracks[i].id, rate, k.was);
+        k.hasNow = now != nullptr && now->gainFor (p.tracks[i].id, rate, k.now);
+        if (! k.hadWas && ! k.hasNow) continue;
+        if (k.hadWas && k.hasNow && same (k.was, k.now)) continue;
+        if (k.hadWas && silences (k.was)) playAgain = true;
+        fix->slot[i] = (int) fix->tracks.size();
+        fix->tracks.push_back (std::move (k));
+    }
+    if (fix->tracks.empty()) return nullptr;
+    return fix;
 }
 
 double PlaybackSession::getSmoothPositionSeconds() const noexcept
