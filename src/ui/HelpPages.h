@@ -34,7 +34,8 @@ inline const std::vector<Page>& pages()
           "To use part of a take: put mark 1 where it starts and mark 2 where it ends, then send it to the edit: To edit puts it at the edit's INSERT flag, To head at the "
           "edit's playhead, over what is there (with Shift it is inserted).\n"
           "The lanes above the takes hold the markers, the bar numbers and the tuning. With Used switched on, a light green overlay shows the music that is already in the edit, "
-          "in every take that has it.",
+          "in every take that has it.\n"
+          "Hold Ctrl, Alt or Shift: a box at the top right of the takes says what the mouse does with those keys.",
           { "Take window", "Take window: with the mouse", "Take window: a take's bars and notes box", "Take chart", "Take and edit windows: markers and the clock" } },
         { "edit", "Edit window",
           "The edit window holds the pieces sent from the takes, joined one after another with crossfades. This is the piece as it will be heard.\n"
@@ -43,7 +44,10 @@ inline const std::vector<Page>& pages()
           "Pitch or ReHarmoniSer: the tool opens on that overdub, from its first sound to its last.\n"
           "A volume change (right-click a piece) shows its points on each track's level line: drag one to move that track's level or timing, Alt + drag to move it on every track of the change, "
           "click the line for a new point, right-click a point to remove it.\n"
-          "Every edit has a mixer of its own. Its plug-ins are started the first time the edit is opened or played, not when the project opens.",
+          "Every edit has a mixer of its own. Its plug-ins are started the first time the edit is opened or played, not when the project opens.\n"
+          "Hold Ctrl, Alt or Shift: a box at the top right of the tracks says what the mouse does with those keys.\n"
+          "Automation: a track's row can show its gain, fader, pan, any of its plug-ins' controls, or a send to any bus - one at Off too: drawing on it "
+          "turns that send up and down.",
           { "Edit window", "Edit window: with the mouse", "Take and edit windows: markers and the clock" } },
         { "trim", "Trim window",
           "The Trim window shows one join of the edit: the take going out (A) on top, the take coming in (B) underneath, and the two fades between them.\n"

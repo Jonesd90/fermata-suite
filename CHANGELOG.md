@@ -6,6 +6,93 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.2.28
+Built 20 December 2026 (the conversation for both programs). A bus send at Off can be automated; the box that says what Ctrl / Alt /
+Shift do moved to where there is room, opaque, with its words checked; a plug-in installed in another folder on another computer is
+found.
+
+Asked for on 20 December 2026: "In the mixer, the bus sends. I think in the automation lanes, even if a bus send is technically 'off' I
+still need it to show up in the list. For example, the default position in the mixer migbt be to send nothing to the bus, so it sits at
+'Off' in the mixer. BUt then I want to draw in some automation send. Because it's 'off' it's not listed in the avaliable automation
+list. Can we make it so that all busses are able to be automated to, even if they are technically 'off'?" - "Yes, go for it!"; with a
+video, "can we put that translucent yellow box that appears in the top left corner when ALT, CTRL or SHIFT are pressed, into a place
+where there is actually space for it. Perhaps in the top right area somewhere. At the moment it isn't readable. OR it could go there
+still but it would need to be a opaque box so it's readable. Can we also check the text written there is accurate." and "Please assume a
+standard 1080p screen with standard ratio sizing". And on 19 December, a project opened on a laptop: "why am I getting this warning on
+this laptop? ... even though I have the correct plugin installed" - "No compatible plug-in format exists for this plug-in".
+
+**How it was.**
+- The automation list of a row offered only the sends the strip already had. A bus never sent to has none, so it was not offered; and a
+  send turned down to Off was not saved, so after the project was opened again it was gone from the list - and any automation drawn on
+  it with it: a lane only drives a send that exists. So automation drawn on a send whose dial sat at Off played until the project was
+  closed, and then did nothing.
+- The box that says what Ctrl, Alt and Shift do was drawn see-through into the corner above the first track's name, 240 pixels wide,
+  over the LANES key and the "fx joins" box, its words squeezed to fit. Its words in the edit window did not mention the points of a
+  volume change (Alt + drag one moves it on every track, Alt + click its line makes a point on every track, Shift makes the steps
+  fine), and Ctrl + Shift said only "redo".
+- A project keeps each plug-in by the full path of its file on the computer it was saved on, and fermata looked there and nowhere
+  else. Installed in another folder - or not installed at all, or a plug-in of another kind than VST3 - the plug-in library said "No
+  compatible plug-in format exists for this plug-in" for all of them.
+
+- **Every bus is in a row's automation list**, as the mixer offers it on that strip (the same buses, in the same order), marked
+  "(off)" when its send is at Off and "(automated)" when points are drawn on it. Picking one that the strip has no send to yet makes
+  the send, at Off - nothing is heard until you draw. A bus the strip could not send to without feeding back into itself is listed as
+  "(would loop)" and cannot be picked.
+- **A send at Off that has automation drawn on it is kept** when the project is saved, with its own settings (pre or post fader and the
+  rest), and the player makes such a send if a project from an older fermata lost it. A send at Off with nothing drawn on it is still
+  left out of the file, as before.
+- **The box is now at the top right of the tracks** (and of the takes in a take window), just below the strip at the top that stays in
+  sight, so it covers no control - only audio, and only while the keys are held. It is opaque, as tall as its words need, in larger
+  writing (13 point, the keys in 14 point bold), up to 440 pixels wide. Clicks go through it.
+- **Its words were checked against what the mouse does** with each mix of the keys, in both windows. Added in the edit window: Alt -
+  "Drag a point of a volume change: move that point on every track of the change", "Click a volume change's line: a new point there on
+  every track" (and the lasso's line now says a fade's corner is still dragged as a fade); Alt + Shift - the same point on every
+  track, in fine steps; Shift - "Drag a point of a volume change: fine steps"; Ctrl + Shift - dragging a track's clip to another track
+  and adding a run of tracks to the selection by their names (both already did that), as well as redo; Ctrl + Alt + Shift - the run of
+  tracks too. With automation shown: Alt + Shift fine steps as Alt, Ctrl + Shift deletes a point as Ctrl and Shift do; Alt's line
+  reworded ("fine steps, and snap does not catch it"). In the take window: Ctrl + Shift - adding a run of tracks by their names. The
+  rest was right as it was.
+- **A plug-in that is not where the project says** is looked for on this computer: first in its list of plug-ins (filled by a scan -
+  the same plug-in, by its id, wherever it is), then in the VST3 folders (a file of the same name, in any sub-folder). Found, it starts
+  with all its settings; the log says where it was found, and the project keeps the new place when it is saved. Not found, the
+  message says plainly: "it is not installed on this computer", and where it was on the computer the project was saved on. A plug-in of
+  another kind (AU, AAX, VST2) is named as such: "fermata uses VST3 plug-ins only". A plug-in on the ignored list, or one that crashed
+  a scan, is never taken.
+- **The De-hum tab in ReTouch is as tall as the others** until it has hums to list. It always took two more rows than the other tabs, for
+  its list, so before Find hums (or when nothing is found) there were two empty rows between Find hums and the Add / Soft <-> Hard row,
+  and under the tab buttons. Now Find hums sits on the first row and Add / Soft <-> Hard on the third, level with Consonants and De-hum,
+  as the Gain tab's rows are; the two rows for the list are added once hums are found (and go again if a new search finds none).
+- **The help pages** of the take and edit windows say where the box is, and the edit window's that a send at Off can be automated.
+- **The six checks for 4.2.27**, run after that zip went out: all passed (compatibility, fermata:Live's recorder tests, the Windows
+  code check, the thread and real-time checkers - no reports - the sandbox and its recording stress test - no overruns - and every
+  window file compiling).
+- **Shared:** `src/ui/SpectralWindow.h` - the De-hum tab's rows (`HumPanel::rowsWanted`); `src/core/Project.cpp` - `Project::mixerToVar` keeps a send at Off that an Edit's automation lane with points drives;
+  `src/core/Playback.cpp` - `automationPlanFor` makes, at Off, a send a lane with points drives that is not there (only to a bus or a
+  track that exists, never to itself).
+
+### Checked here
+- The core tests, all of them (ALL TESTS PASSED), with one new part - **a bus send at Off, automated**: a made-up project with a track,
+  two buses and a lane with points on a send to the first, which the track never had. The player makes the send, at Off, and drives
+  it (-6 dB where the lane says -6); a lane to something that is not a bus or a track, or to the track itself, makes nothing. Saved:
+  the send is in the file, at Off, pre-fader as it was set; a send at Off with nothing drawn on it is not. With the lane's points
+  taken off, the automated send is left out again.
+- The windows, built and opened off screen at 1920 x 1040 and 1280 x 720, checking themselves in the log, none wrong. **The keys box**,
+  in the edit window and in a take window, for each of the seven mixes of Ctrl, Alt and Shift: shown, saying exactly what the window's
+  list says for those keys, inside the view, to the right of the names and below the band at the top - 440 pixels wide, 47 to 107
+  tall (the pictures were looked at: top right of the tracks, opaque, every line readable). **The send lanes**: a bus the first track
+  has never sent to is in the list as "(off)"; picked, the send is made at Off and the row shows it; with points drawn the player
+  drives it and the mixer is saved with it, still at Off. **A plug-in elsewhere**: a made-up "Check Reverb.vst3" in a vendor's
+  sub-folder is found from a Windows path saved on another computer (the bundle, not the file of the same name inside it); one on the
+  ignored list is left alone; a plug-in that is nowhere gets "it is not installed on this computer"; an AU one is named as such.
+  **De-hum**: the tab, before Find hums, as tall as the Gain tab at full width, Find hums on the first row and Add / Soft <-> Hard on
+  the third (pictures looked at side by side).
+- Every changed window file compiles here (the edit and take windows, ReTouch, the plug-in host, the mixer window, fermata:Live's
+  Fixer); the Windows-code check, the key map and help pages test, the compatibility check and fermata:Live's recorder tests pass.
+- **Not checked here** (no plug-ins, no Windows, no real mouse or keyboard on this machine): a real plug-in found in another folder
+  and its settings going in; the keys box with keys really held; the lane menu itself (its list is the same function the check
+  used, but the menu was not opened); a send at Off automated and heard. The six checks every delivery can run were not run on this
+  build: last run on 4.2.27, one build ago.
+
 ## 4.2.27
 Built 19 December 2026 (the conversation for both programs). ReTouch's "The audio changed while the repair was being made" warning: it
 now says what really stopped the write-back, and a track whose recording is shorter than the piece no longer stops it at all.

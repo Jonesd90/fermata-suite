@@ -607,8 +607,46 @@ public:
         }
         return out;
     }
-    // ---- the corner above the first track's name: what Ctrl / Alt / Shift do here, while they are held
+    // ---- what Ctrl / Alt / Shift do here, while they are held: an opaque box over the top right of the takes, below the band that stays in sight
+    // at the top (4.2.28: it was drawn see-through into the corner above the first track's name, too small to read - modhint::Box)
     int shownMods = 0;
+    modhint::Box hintBox;
+    void placeHintBox()
+    {
+        if (hintBox.getParentComponent() != &viewport) viewport.addChildComponent (hintBox);
+        const int visW = viewport.getMaximumVisibleWidth(), visH = viewport.getMaximumVisibleHeight();
+        hintBox.place (shownMods, shownMods != 0 ? modifierHints (shownMods) : juce::StringArray(),
+                       { visW - 12, juce::jmin (rulerH + laneH, juce::jmax (0, visH - 60)) + 8 }, visW - kNameW - 24, visH - 4);
+    }
+public:
+    /** For tools/fit-check: the box as the keys 'bits' would show it (0: hidden), and what it says. */
+    void showHintsFor (int bits) { shownMods = bits; fitHold = bits != 0; placeHintBox(); }
+    /** For tools/fit-check (4.2.28): the box for every mix of the keys, one after another - shown, saying what modifierHints says, inside the view,
+        clear of the names and below the band at the top (where there is room) - then left showing Shift's, the longest, for the picture. */
+    void checkKeys()
+    {
+        using namespace modhint;
+        auto note = [] (const juce::String& what, bool ok, const juce::String& detail)
+        { juce::Logger::writeToLog ("check: keys box - " + what + ": " + detail + (ok ? " - as it should be" : " - WRONG")); };
+        const int band = rulerH + laneH;
+        const int mixes[] = { ctrl, alt, shift, ctrl | alt, alt | shift, ctrl | shift, ctrl | alt | shift, shift };
+        for (int bits : mixes)
+        {
+            showHintsFor (bits);
+            const auto b = hintBounds();
+            const int visW = viewport.getMaximumVisibleWidth(), visH = viewport.getMaximumVisibleHeight();
+            const bool says = ! b.isEmpty() && hintBox.keysShown() == bits && hintBox.linesShown() == modifierHints (bits);
+            const bool inView = juce::Rectangle<int> (0, 0, visW, visH).contains (b);
+            const bool clear = b.getX() >= kNameW && (b.getY() >= band || b.getBottom() >= visH - 6);
+            note (keysText (bits), says && inView && clear, (says ? juce::String ((int) modifierHints (bits).size()) + " lines" : juce::String ("not what the keys do"))
+                                                              + ", " + juce::String (b.getWidth()) + " x " + juce::String (b.getHeight()) + " at " + juce::String (b.getX()) + ", " + juce::String (b.getY())
+                                                              + (inView ? "" : " (outside the view)") + (clear ? "" : " (over the names or the band)"));
+        }
+    }
+
+    juce::String hintsText() const { return hintBox.isVisible() ? modhint::keysText (hintBox.keysShown()) + ": " + hintBox.linesShown().joinIntoString (" | ") : juce::String(); }
+    juce::Rectangle<int> hintBounds() const { return hintBox.isVisible() ? hintBox.getBounds() : juce::Rectangle<int>(); }
+    bool fitHold = false;                                // (for tools/fit-check: the box stays as asked for, though no key is held)
     static juce::StringArray modifierHints (int bits)
     {
         using namespace modhint;
@@ -620,7 +658,8 @@ public:
                                return { "Drag over a take: mark 1 - 2 on only the tracks you drag over", "Click a track inside marks 1 - 2: mark only that track, or add one / take one out" };
             case alt | shift:  return { "Drag: lasso - selects every take it touches" };
             case shift:        return { "Click a track's name: select every track from the last one clicked", "Left / Right arrow: nudge the playhead by 10 ms", "4: send the marked part to the edit's playhead as an INSERT (the rest moves later; 4 alone replaces)" };
-            case ctrl | shift: return { "Drag a clip up or down: the selected takes' clips on that track go onto another track (they stay where they are in time)", "Ctrl + Shift + Z: redo" };
+            case ctrl | shift: return { "Drag a clip up or down: the selected takes' clips on that track go onto another track (they stay where they are in time)",
+                                        "Click a track's name: add every track from the last one clicked to the selection", "Ctrl + Shift + Z: redo" };     // (4.2.28: checked; the name click added)
             default:           return {};
         }
     }
@@ -1090,7 +1129,7 @@ public:
             }
             lanefold::paintKey (g, lanesKeyBox (sx), lanesFolded ? lanesFolded() : 0);
         }
-        if (shownMods != 0 && (headerPass || viewport.getViewPositionY() == 0)) modhint::paint (g, { sx, 0, kNameW, top }, shownMods, modifierHints (shownMods));
+        // (the keys being held and what they do here: modhint::Box, over the top right of the takes since 4.2.28 - placeHintBox)
     }
 
     void mouseDownImpl (const juce::MouseEvent& e)
@@ -2604,10 +2643,10 @@ private:
             if (held.stale) { held.stale = false; repaint(); }
             else if (held.wanted (viewport.getViewArea(), app.isPlaying())) repaint();      // (the picture to hold, made while nothing plays)
         }
-        if (const int keysHeld = modhint::heldFor (*this); keysHeld != shownMods)      // the corner box: what the keys being held do here
-        {
-            shownMods = keysHeld;
-            repaint (viewport.getViewPositionX(), viewport.getViewPositionY(), kNameW, rulerH + laneH);
+        if (const int keysHeld = modhint::heldFor (*this); keysHeld != shownMods || hintBox.isVisible())     // the box: what the keys being held do here (kept in its place
+        {                                                                                                     //  while it shows: the window may be resized)
+            if (! (fitHold && keysHeld == 0)) shownMods = keysHeld;
+            placeHintBox();
         }
         updateMeters();
         refreshThumbsAndPrune();
@@ -3701,6 +3740,7 @@ void TakeWindowComponent::toggleTakeChart()
 void TakeWindowComponent::checkStep (const juce::String& what)
 {
     if (what == "heads") { if (timeline != nullptr) timeline->checkHeads(); return; }       // (4.2.22: the name line and the meter either side of the middle)
+    if (what == "keys") { if (timeline != nullptr) timeline->checkKeys(); return; }         // (4.2.28: the box that says what Ctrl / Alt / Shift do)
     if (! what.startsWith ("chart")) return;
     if (chart == nullptr) toggleTakeChart();
     if (chart != nullptr && what == "chart-zoomed") chart->checkStep();

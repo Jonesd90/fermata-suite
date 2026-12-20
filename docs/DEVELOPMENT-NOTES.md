@@ -2620,6 +2620,33 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.2.28 - a send at Off automated; the keys box; a plug-in in another folder (20 December 2026)
+
+- **A send at Off, automated.** Two things lost it: `sendsToVar` drops a send that is off (and has no plug-ins), and `automationPlanFor`
+  drives only a send that exists. Both now know about lanes: `mixerToVar` collects (owner, destination) of every send lane with points
+  that finds this mixer (as `mixKeepHash` and `automationPlanFor` find a lane's mixer) into `g_automatedSends` for the length of the
+  mixer, and `sendsToVar` keeps those; `automationPlanFor`'s `sendFor` makes a missing one, at Off (message thread, or a render's own
+  copy - the same `SendList::get` the mixer's dial uses). The engine already held an off send open while its automation plays, and only
+  where that closes no loop (`SendState::autoHeld`), so nothing there changed. `mixSnapshot` (copying a mix) is unchanged: a copied mix
+  carries the sends that are on.
+- **The list** (`showLaneMenu`) is built from `Project::sendDialBuses` - what the mixer window shows as dials, so the two never
+  disagree - plus any other send in the pool (sends to tracks). `ensureSendLane` makes the send at Off in the lane's mixer when a row
+  is set to show it (also when "Drives mixer" changes), only where `sendAllowed`.
+- **The keys box** is `modhint::Box` (Uikit.h): a child of the timeline's VIEWPORT, not drawn by the timeline, so it is placed in view
+  coordinates (top right of the visible area, below the sticky band: `bandH()` / `rulerH + laneH`), sized to its `TextLayout`, and the
+  held-picture logic (HeldPicture.h) never has to know of it. `placeHintBox` runs from the timer while it shows, so a resize or a lane
+  shown or hidden moves it. `modhint::paint` is gone. The words: `modifierHints` in EditWindow.cpp and TakeWindow.cpp - checked against
+  `mouseDownImpl` mix by mix; keep them in step when a modifier's meaning changes there.
+- **De-hum's rows**: `layoutBottom` takes `HumPanel::rowsWanted()` (0 with an empty list, `kRows` with one) for the De-hum tab, and the
+  panel's `onChange` lays the window out again when that changes (`humRowsLaid`). The picture above is shorter by the two rows while
+  the list is empty, as when another tab is chosen.
+- **A plug-in elsewhere**: JUCE's `findFormatForDescription` needs `fileMightContainThisPluginType`, which for VST3 is "the path ends
+  in .vst3 and exists" - so a saved path from another computer fails before the plug-in is even looked at. `PluginHost::findInstalled`
+  tries the known list (same format, same name, same `uniqueId` - the VST3 class id's hash, not the path's), then
+  `findPluginFile` over `VST3PluginFormat::getDefaultLocationsToSearch()` (by file name; a `.vst3` folder is a bundle and is never
+  entered). Found paths are remembered for the session, misses for a minute (a project with thirty copies of one plug-in searches
+  once). The running insert's description carries the new path, so the next save writes it.
+
 ## 4.2.27 - a repaired file that stops where its track's recording does; the refusals in words (19 December 2026)
 
 - **Why a short source is safe to take.** `fixPiece` clamps what it writes to the source file (`outFrom`/`outTo`), and only to it, so a

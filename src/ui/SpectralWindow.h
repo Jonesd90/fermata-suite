@@ -1958,7 +1958,12 @@ private:
 class HumPanel : public juce::Component
 {
 public:
-    static constexpr int kRows = 5;                                   // the panel rows it needs (one more than the others: the list needs room)
+    static constexpr int kRows = 5;                                   // the panel rows it needs once hums are listed (the list needs room)
+    /** 4.2.28 (asked for on 20 December 2026: "in the dehum module - it makes loads of extra space betweeen the line with Add (Hz) [Add} soft <-> Hard
+        etc.. and the 'Find hums [H]' ... two extra lines of space ... can be gotten rid of so it looks more like the spaceing in the ... gain
+        module"): the rows it needs now - all of them only while there is a list to show; with none (before Find hums, or nothing found) Find and
+        Add sit on the first and last of the usual rows, as tall as the other tabs. 0: no more than the others. */
+    int rowsWanted() const noexcept { return list.empty() ? 0 : kRows; }
     std::function<void()> onFind;                                     // Find hums [H]
     std::function<void (double)> onAdd;                               // Add: a pitch typed (the window measures it and calls add())
     std::function<void (int, double)> onRetune;                       // a listed hum's pitch typed (the window measures it and calls set())
@@ -2162,7 +2167,7 @@ public:
         humPanel.onFind = [this] { findHums(); };
         humPanel.onAdd = [this] (double hz) { measureHum (-1, hz); };
         humPanel.onRetune = [this] (int k, double hz) { measureHum (k, hz); };
-        humPanel.onChange = [this] { refreshControls(); };
+        humPanel.onChange = [this] { refreshControls(); if (tab == kTabHum && humPanel.rowsWanted() != humRowsLaid) resized(); };     // (4.2.28: a list found - or gone - wants its rows)
         dehumBtn.onClick = [this] { preview (3); };
         dehumBtn.setColour (juce::TextButton::buttonColourId, theme::accent);
         dehumBtn.setTooltip ("Takes the ticked hums out of the box's stretch of time on every track - each tone through its own narrow notch that follows the hum's level, fading in and out at the box's edges - "
@@ -2414,6 +2419,7 @@ public:
     juce::Label gainHint;
     juce::Rectangle<int> panelR, contentR;                                       // the tool panel and the part of it that holds the controls (set by layoutBottom)
     /** ReTouch has three rows (the choices; the sliders and the button; the harmonics) and, where the window is narrow, one more for each that does not fit in a row. */
+    int humRowsLaid = -1;                                                         // (4.2.28: the hum rows the last layout gave the De-hum tab)
     static int reTouchRows (int w) { return (w >= kChoicesW ? 1 : 2) + (w >= kAmountsW ? 1 : 2) + (w - kActionW - 16 >= HarmonicsBar::kOneRowW ? 1 : 2); }
     static int transportRows (int w) { return w >= kListenW + 8 + kBarMinW + 16 + kFixesW ? 1 : 2; }
     static juce::Rectangle<int> rowOf (juce::Rectangle<int> inner, int row) { return { inner.getX(), inner.getY() + row * (kRowH + kRowGap), inner.getWidth(), kRowH }; }
@@ -2562,7 +2568,8 @@ public:
     {
         const int tabsW = 2 * kTabW + kRowGap;
         const int contentW = juce::jmax (100, area.getWidth() - 2 * kPanelPad - tabsW - kTabGap);
-        const int rows = juce::jmax ((int) kTabRows, reTouchRows (contentW), tab == kTabHum ? HumPanel::kRows : 0);     // (the same height whichever tab shows, so the picture does not jump; the tabs need their rows. 3.44.0: De-hum's list needs two more)
+        const int rows = juce::jmax ((int) kTabRows, reTouchRows (contentW), tab == kTabHum ? humPanel.rowsWanted() : 0);     // (the same height whichever tab shows, so the picture does not jump; the tabs need their rows. 3.44.0: De-hum's list needs two more - 4.2.28: only while it lists something)
+        humRowsLaid = tab == kTabHum ? humPanel.rowsWanted() : -1;
         const int panelH = 2 * kPanelPad + rows * kRowH + (rows - 1) * kRowGap;
         const int trRows = transportRows (area.getWidth());
         const int total = panelH + trRows * (kRowGap + kTransportH);

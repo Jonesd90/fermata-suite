@@ -426,3 +426,9 @@ copies it like everything else, which is fine.
     (`sourceStartsLater`, `sourceEndsSooner`, false unless `fixPiece` sets them), which `applyRegionJob` (`src/core/EditFix.h`) reads: a
     repaired file that stops where its source file does is taken (silence beyond it, as before the fix). `RepairContext` (`src/ui/SpectralWindow.h`)
     has `whyNotApplied`, optional; a program that leaves it empty gets the window's old message.
+  - Still contract 3 (fermata 4.2.28, fermata:Live 0.10.57): nothing new is saved or read. `Project::mixerToVar` now also writes a send
+    whose level is Off when an Edit's automation lane with points drives it (the same entry, `"gainDb": -100`, that has always been written
+    for a send at Off holding plug-ins, and that every version reads as a send at Off). `automationPlanFor` (`src/core/Playback.cpp`) makes
+    such a send in the mixer, at Off, when it is missing. A plug-in's saved description keeps its file's path; fermata 4.2.28 may write a
+    different path (where it found the plug-in on this computer) - a path, as before.
+    `src/ui/SpectralWindow.h`: `HumPanel::rowsWanted` (layout only).

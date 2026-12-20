@@ -581,8 +581,7 @@ inline juce::String formatTimeShort (double seconds, int decimals = 0)
     return seconds >= 3600.0 ? full.substring (0, tail) : full.substring (3, tail);
 }
 
-/** The little box in the top left corner of the take and edit windows (above the first track's name): while Ctrl, Alt, Shift or a mix of them is held,
-    it says what they do there. */
+/** The box that says, while Ctrl, Alt, Shift or a mix of them is held in a take or edit window, what they do there. */
 namespace modhint
 {
     enum { shift = 1, ctrl = 2, alt = 4 };
@@ -606,23 +605,60 @@ namespace modhint
         if (bits & shift) s.add ("Shift");
         return s.joinIntoString (" + ");
     }
-    /** The box: the keys held along its top, then what they do here, one line each (or "nothing here" when the mix does nothing). */
-    inline void paint (juce::Graphics& g, juce::Rectangle<int> box, int bits, const juce::StringArray& lines)
+    /** 4.2.28 (asked for on 20 December 2026: "can we put that translucent yellow box that appears in the top left corner when ALT, CTRL or SHIFT
+        are pressed, into a place where there is actually space for it. Perhaps in the top right area somewhere. At the moment it isn't readable. OR
+        it could go there still but it would need to be a opaque box so it's readable"): the box, a component of its own and opaque, laid over the
+        top right of the tracks - just below the strip at the top of the window that stays in sight (markers, lanes, ruler), so it covers no
+        control, only audio, and only while the keys are held. It used to be drawn see-through into the corner above the first track's name, 240
+        pixels wide, over the LANES key and the fx joins box, its words squeezed to fit. Now it is as tall as its words need, at a size that reads.
+        Clicks go through it. Its owner (a timeline) puts it in its viewport and calls place() whenever the keys held or the view change. */
+    class Box : public juce::Component
     {
-        if (bits == 0 || box.getWidth() < 40 || box.getHeight() < 24) return;
-        auto r = box.reduced (4, 3);
-        g.setColour (theme::accent.withAlpha (0.16f)); g.fillRoundedRectangle (r.toFloat(), 4.0f);
-        g.setColour (theme::accent.withAlpha (0.7f));  g.drawRoundedRectangle (r.toFloat().reduced (0.5f), 4.0f, 1.0f);
-        r = r.reduced (6, 3);
-        g.setColour (theme::text); g.setFont (juce::FontOptions (11.5f, juce::Font::bold));
-        g.drawText (keysText (bits), r.removeFromTop (15), juce::Justification::centredLeft, true);
-        g.setFont (juce::FontOptions (10.5f));
-        g.setColour (lines.isEmpty() ? theme::dimText : theme::text);
-        juce::StringArray shown;                                   // (a dot before each, so two hints that wrap are told apart)
-        for (auto& l : lines) shown.add (juce::String::fromUTF8 ("\xE2\x80\xA2 ") + l);
-        const auto body = lines.isEmpty() ? juce::String ("nothing different here") : shown.joinIntoString ("\n");
-        g.drawFittedText (body, r, juce::Justification::topLeft, juce::jmax (1, r.getHeight() / 12), 0.85f);
-    }
+    public:
+        Box() { setInterceptsMouseClicks (false, false); setVisible (false); }
+        /** The keys 'bits' (0: hidden) and what they do here; its top right corner at 'topRight' in the parent, never wider than 'maxW' nor lower
+            than 'maxBottom' (it moves up if it must). Only repaints when something changed. */
+        void place (int bits, const juce::StringArray& hintLines, juce::Point<int> topRight, int maxW, int maxBottom)
+        {
+            if (bits == 0 || maxW < 160) { if (isVisible()) setVisible (false); keys = 0; return; }
+            const bool changed = bits != keys || hintLines != lines;
+            keys = bits; lines = hintLines;
+            const int w = juce::jmin (kWidth, maxW);
+            if (changed || w != getWidth()) layout = makeLayout (w - 2 * kPad);
+            const int h = (int) std::ceil (layout.getHeight()) + 2 * kPad;
+            const int y = juce::jmax (0, juce::jmin (topRight.y, maxBottom - h));
+            const juce::Rectangle<int> want (topRight.x - w, y, w, h);
+            if (want != getBounds()) setBounds (want);
+            if (! isVisible()) setVisible (true);
+            toFront (false);
+            if (changed) repaint();
+        }
+        int keysShown() const noexcept { return keys; }
+        juce::StringArray linesShown() const { return lines; }
+        void paint (juce::Graphics& g) override
+        {
+            const auto r = getLocalBounds().toFloat().reduced (0.5f);
+            g.setColour (theme::row); g.fillRoundedRectangle (r, 5.0f);                 // opaque: nothing of what lies under it shows through
+            g.setColour (theme::accent); g.drawRoundedRectangle (r, 5.0f, 1.5f);
+            layout.draw (g, getLocalBounds().reduced (kPad).toFloat());
+        }
+        static constexpr int kWidth = 440, kPad = 9;
+    private:
+        juce::TextLayout makeLayout (int w) const
+        {
+            juce::AttributedString as;
+            as.append (keysText (keys) + "\n", juce::FontOptions (14.0f, juce::Font::bold), theme::text);
+            if (lines.isEmpty()) as.append ("nothing different here", juce::FontOptions (13.0f), theme::dimText);
+            for (int i = 0; i < lines.size(); ++i)                // (a dot before each, so two hints that wrap are told apart)
+                as.append (juce::String::fromUTF8 ("\xE2\x80\xA2 ") + lines[i] + (i + 1 < lines.size() ? "\n" : ""), juce::FontOptions (13.0f), theme::text);
+            as.setLineSpacing (2.0f);
+            juce::TextLayout tl; tl.createLayout (as, (float) juce::jmax (40, w));
+            return tl;
+        }
+        int keys = 0;
+        juce::StringArray lines;
+        juce::TextLayout layout;
+    };
 }
 
 /** Shift + 4 (key 4 with Shift held: the key carries a different character then, so the key code is looked at too). */

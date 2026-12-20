@@ -244,6 +244,10 @@ inline double rateFromVar (const var& v) { const double d = (double) v; return s
 inline double secondsFromVar (const var& v) { const double d = (double) v; return std::isfinite (d) ? juce::jlimit (-3600.0, 3600.0, d) : 0.0; }
 
 static thread_local bool g_clearEmptySlots = false;        // 3.27.1: set by applyMix (MixParts::clearEmptySlots): a slot the snapshot has empty is emptied too
+/** 4.2.28: set by mixerToVar for the length of one mixer - the (owner, destination) of every send an Edit's automation lane with points drives in
+    that mixer. Such a send is saved even while it is at Off: automation drawn on a send that sits at Off used to be lost with it (a send that is
+    off was not saved, and a lane drives only a send that exists). */
+static thread_local const std::set<std::pair<juce::String, juce::String>>* g_automatedSends = nullptr;
 static thread_local bool g_keepAsSaved = false;            // 4.2.26: set by applyMix for a mixer that is asleep: what is read is kept as saved, in place of whatever the slot held
 static thread_local const std::vector<juce::Uuid>* g_renderOnlyMixers = nullptr;   // 3.45.1: set by cloneForRender while it reads the copy (null: every mixer's plug-ins start)
 
@@ -292,14 +296,15 @@ static void postSlotFromVar (InsertSlot* slots, const var& o, const InsertFactor
 }
 
 // ---- mixer pieces as data (used both for saving and for copying a mix)
-var sendsToVar (const SendList& l, bool inserts)
+var sendsToVar (const SendList& l, bool inserts, const juce::Uuid& owner = juce::Uuid::null())
 {
     juce::Array<var> arr;
     for (auto& s : l.pool)
     {
         bool hasInserts = false;
         for (auto& sl : s->slots) hasInserts = hasInserts || sl.mightBeLoaded() || sl.savedDescription.isNotEmpty();
-        if (! s->active() && ! hasInserts) continue;
+        const bool automated = g_automatedSends != nullptr && g_automatedSends->count ({ owner.toString(), s->dest.toString() }) != 0;     // (4.2.28)
+        if (! s->active() && ! hasInserts && ! automated) continue;
         var o = obj();
         // a muted send is written with its level off and the level it keeps beside it, so an older Fermata (which knows no send mute) keeps it silent
         put (o, "dest", s->dest.toString()); put (o, "gainDb", s->mute.get() ? -100.0f : s->gainDb.get()); put (o, "pre", s->pre.get());
@@ -367,7 +372,7 @@ var stripToVar (const StripState& s, const juce::Uuid& trackId, bool inserts)
     put (so, "outOn", s.outOn.get()); put (so, "outDest", s.outDest.toString());
     surroundPanToVar (so, "outSurroundPan", s.outSend);
     if (const auto vm = s.vcaMask.load(); vm != 0) put (so, "vcaMask", (juce::int64) vm);
-    put (so, "sendList", sendsToVar (s.sends, inserts));
+    put (so, "sendList", sendsToVar (s.sends, inserts, trackId));
     if (inserts) { put (so, "slots", slotsToVar (s.slots)); postSlotToVar (so, s.slots); }
     lowCutToVar (so, s.lowCut);
     if (s.polarity.get()) put (so, "polarity", true);               // 3.31.0 (only when on: a project without it reads as off)
@@ -406,7 +411,7 @@ var busToVar (const BusState& s, const juce::Uuid& busId, bool inserts, bool wit
     put (o, "outOn", s.outOn.get()); put (o, "outDest", s.outDest.toString());
     surroundPanToVar (o, "outSurroundPan", s.outSend);
     if (const auto vm = s.vcaMask.load(); vm != 0) put (o, "vcaMask", (juce::int64) vm);
-    put (o, "sendList", sendsToVar (s.sends, inserts));
+    put (o, "sendList", sendsToVar (s.sends, inserts, busId));
     if (inserts) { put (o, "slots", slotsToVar (s.slots)); postSlotToVar (o, s.slots); }
     lowCutToVar (o, s.lowCut);
     if (s.polarity.get()) put (o, "polarity", true);                // 3.31.0 (Int Buses)
@@ -1972,6 +1977,17 @@ juce::File Project::takeFolder (const TakeWindowDef& w) const
 var Project::mixerToVar (const MixerState& mref) const
 {
     const MixerState* m = &mref;
+    // 4.2.28: the sends an Edit's automation drives in this mixer are saved even at Off (g_automatedSends); a lane finds its mixer as automationPlanFor does
+    std::set<std::pair<juce::String, juce::String>> automated;
+    for (auto& e : edits)
+        for (auto& lane : e->lanes)
+        {
+            if (lane.pts.empty() || ! autoparam::isSend (lane.param)) continue;
+            const MixerState* to = lane.mixerId.isNull() ? mixerOfEdit (e->id) : mixerById (lane.mixerId);
+            if (to == nullptr && lane.mixerId.isNull() && ! mixers.empty()) to = mixers.front().get();
+            if (to == m) automated.insert ({ lane.trackId.toString(), autoparam::sendDest (lane.param).toString() });
+        }
+    struct Automated { Automated (const std::set<std::pair<juce::String, juce::String>>* s) { g_automatedSends = s; } ~Automated() { g_automatedSends = nullptr; } } automatedNow (&automated);
     var o = obj();
     put (o, "id", m->id.toString()); put (o, "name", m->name);
     if (! m->editId.isNull()) put (o, "editId", m->editId.toString());

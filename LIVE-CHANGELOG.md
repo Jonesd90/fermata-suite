@@ -8,6 +8,15 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.57
+Built 20 December 2026 (the conversation for both programs), with fermata 4.2.28. Nothing of fermata:Live's own changed.
+
+- **Shared:** `src/ui/SpectralWindow.h` - the De-hum tab of the repair window (the Fixer's too) is only as tall as the other tabs until it
+  has hums to list. `src/core/Project.cpp` - `Project::mixerToVar` saves a send at Off that an Edit's automation lane with points drives (with
+  its own settings); a send at Off that nothing drives is still left out. `src/core/Playback.cpp` - `automationPlanFor` makes such a
+  send, at Off, if it is missing (only to a bus or a track that exists, never to itself). Nothing new is saved: a send at Off was
+  already written for one that holds plug-ins.
+
 ## 0.10.56
 Built 19 December 2026 (the conversation for both programs), with fermata 4.2.27. Nothing of fermata:Live's own changed.
 

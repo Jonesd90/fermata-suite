@@ -694,6 +694,63 @@ std::unique_ptr<InsertProcessor> PluginHost::create (const juce::PluginDescripti
     return std::make_unique<Vst3Insert> (std::move (instance), d);
 }
 
+// ---- 4.2.28: a plug-in installed in another place on this computer than on the one the project was saved on ------------------------------------
+juce::String PluginHost::findPluginFile (const juce::Array<juce::File>& folders, const juce::String& savedPath, const juce::StringArray& leaveOut)
+{
+    const auto name = savedFileName (savedPath);
+    if (name.isEmpty()) return {};
+    std::function<juce::String (const juce::File&, int)> look = [&] (const juce::File& dir, int depth) -> juce::String
+    {
+        if (depth > 6 || ! dir.isDirectory()) return {};
+        juce::Array<juce::File> subs;
+        for (const auto& entry : juce::RangedDirectoryIterator (dir, false, "*", juce::File::findFilesAndDirectories | juce::File::ignoreHiddenFiles))
+        {
+            const auto f = entry.getFile();
+            if (f.getFileName().equalsIgnoreCase (name) && ! leaveOut.contains (f.getFullPathName(), true)) return f.getFullPathName();
+            if (entry.isDirectory() && ! f.hasFileExtension (".vst3")) subs.add (f);         // (a .vst3 bundle is a folder: never looked inside - the file in it is not the plug-in)
+        }
+        for (auto& sub : subs) if (auto r = look (sub, depth + 1); r.isNotEmpty()) return r;
+        return {};
+    };
+    for (auto& dir : folders) if (auto r = look (dir, 0); r.isNotEmpty()) return r;
+    return {};
+}
+
+bool PluginHost::findInstalled (juce::PluginDescription& d, juce::String& where, juce::String& why)
+{
+    const auto saved = d.fileOrIdentifier;
+    const double now = juce::Time::getMillisecondCounterHiRes();
+    if (auto it = foundAt.find (saved); it != foundAt.end() && juce::File::createFileWithoutCheckingPath (it->second).exists())
+    { d.fileOrIdentifier = it->second; where = "where it was found before"; return true; }
+    auto notThere = [&]
+    {
+        why = "it is not installed on this computer: it is not in this computer's list of plug-ins (Audio settings > Plug-ins, after a scan) nor in its VST3 "
+              "folders. (On the computer the project was saved on it was " + saved + ".)";
+        return false;
+    };
+    if (auto it = notFoundAt.find (saved); it != notFoundAt.end() && now - it->second < 60000.0) return notThere();
+    const auto blacklisted = known.getBlacklistedFiles();
+    auto usable = [&] (const juce::String& f) { return juce::File::createFileWithoutCheckingPath (f).exists() && ! isIgnored (f) && ! blacklisted.contains (f, true); };
+    juce::String found;
+    for (auto& t : known.getTypes())                                     // 1. this computer's list (a scan): the same plug-in - its format and its id
+        if (t.pluginFormatName == d.pluginFormatName && t.name == d.name && (t.uniqueId == d.uniqueId || d.uniqueId == 0) && usable (t.fileOrIdentifier))
+        { found = t.fileOrIdentifier; where = "in this computer's list of plug-ins"; break; }
+    if (found.isEmpty() && d.pluginFormatName == "VST3")                 // 2. the VST3 folders: a file of the same name (the plug-in itself then says if it is the one)
+    {
+        juce::Array<juce::File> folders;
+        const auto path = juce::VST3PluginFormat().getDefaultLocationsToSearch();
+        for (int i = 0; i < path.getNumPaths(); ++i) folders.add (path[i]);
+        juce::StringArray leaveOut (blacklisted);
+        leaveOut.addArray (ignored);
+        found = findPluginFile (folders, saved, leaveOut);
+        if (found.isNotEmpty()) where = "in the VST3 folders";
+    }
+    if (found.isEmpty()) { notFoundAt[saved] = now; return notThere(); }
+    foundAt[saved] = found; notFoundAt.erase (saved);
+    d.fileOrIdentifier = found;
+    return true;
+}
+
 InsertFactory PluginHost::makeFactory (std::function<double()> sampleRate, std::function<int()> blockSize)
 {
     return [this, sampleRate, blockSize] (const juce::String& desc, const juce::String& state) -> std::unique_ptr<InsertProcessor>
@@ -707,6 +764,30 @@ InsertFactory PluginHost::makeFactory (std::function<double()> sampleRate, std::
             lastFactoryError = "its description in the project could not be read";
             juce::Logger::writeToLog ("Plug-in not loaded: " + lastFactoryError);
             return nullptr;
+        }
+        // 4.2.28: a format fermata does not host (a project from a program that used AU / AAX / VST2), or a VST3 that is not where the project says
+        // (another computer: installed in another folder - findInstalled - or not at all). The plug-in library said "No compatible plug-in format
+        // exists for this plug-in" to both.
+        bool hosted = false;
+        for (auto* f : formats.getFormats()) hosted = hosted || f->getName() == d.pluginFormatName;
+        if (! hosted)
+        {
+            lastFactoryError = "it is a plug-in of the " + (d.pluginFormatName.isNotEmpty() ? d.pluginFormatName : juce::String ("(unnamed)")) + " kind, and fermata uses VST3 plug-ins only";
+            juce::Logger::writeToLog ("Plug-in not loaded: " + d.name + " (" + d.fileOrIdentifier + "): " + lastFactoryError);
+            return nullptr;
+        }
+        if (d.pluginFormatName == "VST3" && ! juce::File::createFileWithoutCheckingPath (d.fileOrIdentifier).exists())
+        {
+            const auto was = d.fileOrIdentifier;
+            juce::String where, why;
+            if (! findInstalled (d, where, why))
+            {
+                lastFactoryError = why;
+                juce::Logger::writeToLog ("Plug-in not loaded: " + d.name + " (" + was + "): " + why);
+                return nullptr;
+            }
+            juce::Logger::writeToLog ("Plug-in " + d.name + ": not at " + was + " on this computer - found " + where + ", at " + d.fileOrIdentifier
+                                      + " (the project keeps the new place when it is saved)");
         }
         juce::String err;
         auto p = create (d, sampleRate(), blockSize(), err);

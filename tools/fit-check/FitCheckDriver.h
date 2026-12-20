@@ -93,6 +93,7 @@ public:
         if (! take.isNull())
         {
             add ("takewindow", [this, take] { if (app.showTakeWindow) app.showTakeWindow (take); });
+            add ("takewindow-keys", [this, take] { if (app.showTakeWindow) app.showTakeWindow (take); juce::Timer::callAfterDelay (600, [] { if (auto* c = findTakeWindow()) c->checkStep ("keys"); }); });     // (4.2.28)
             add ("takewindow-folded", [this, take] { foldAll (take); if (app.showTakeWindow) app.showTakeWindow (take); foldAll (take, false); });     // 3.72.0: its lanes folded
             // 3.89.0: the take chart down (every take a readable line: they scroll when there are many), and zoomed in and scrolled
             add ("takewindow-chart", [this, take] { if (app.showTakeWindow) app.showTakeWindow (take); juce::Timer::callAfterDelay (800, [] { if (auto* c = findTakeWindow()) c->checkStep ("chart"); }); }, { "Fit all" });
@@ -134,6 +135,10 @@ public:
         if (! edit.isNull())
         {
             add ("editwindow", [this, edit] { if (app.showEdit) app.showEdit (edit); });
+            // 4.2.28: the box that says what Ctrl / Alt / Shift do - every mix of them checked (in the log), Shift's left showing for the picture
+            add ("plugins-elsewhere", [this] { pluginsElsewhere(); });          // (4.2.28: in the log only - it opens nothing)
+            add ("editwindow-sendlanes", [this, edit] { if (app.showEdit) app.showEdit (edit); juce::Timer::callAfterDelay (600, [] { if (auto* w = findEditWindow()) w->checkStep ("send-lanes"); }); });     // (4.2.28)
+            add ("editwindow-keys", [this, edit] { if (app.showEdit) app.showEdit (edit); juce::Timer::callAfterDelay (600, [] { if (auto* w = findEditWindow()) w->checkStep ("keys"); }); });
             add ("editwindow-folded", [this, edit] { foldAll (edit); if (app.showEdit) app.showEdit (edit); foldAll (edit, false); });              // 3.72.0: its lanes folded
             add ("editwindow-tall", [this, edit] { tallLanes (edit); if (app.showEdit) app.showEdit (edit); tallLanes (edit, false); });              // 3.79.0: its lanes dragged taller
             add ("versions", [this, edit, M] { app.tuningSet.scale = 25; mark (edit); if (app.showVersions) app.showVersions (edit, M); });
@@ -144,6 +149,7 @@ public:
                 mark (edit); if (app.showVersions) app.showVersions (edit, M);
             });
             add ("retouch", [this, edit, M] { mark (edit); fixtools::repairEdit (app, edit, M); });
+            add ("retouch-dehum", [this, edit, M] { mark (edit); fixtools::repairEdit (app, edit, M); }, { "De-hum [H]", "Gain [G]" });      // (4.2.28: De-hum as tall as Gain)
             // 4.2.18: ... and with a fix made in it (RepairDialog::checkStep): the mend on every track, the changed part of the overview picture made
             // again, the "Fix timing" line in the log. (The Loop button is pressed only to have the window looked at again once the fix is in.)
             add ("retouch-fix", [this, edit, M]
@@ -780,6 +786,35 @@ private:
             }
         }
         e->showFxJoins = show;
+    }
+    /** 4.2.28: a plug-in saved on another computer - the search for its file in folders laid out as VST3 folders are (a vendor's folder, a
+        bundle with a file of the same name inside it), and what a project is told of one that is not installed, and of one of another kind. */
+    void pluginsElsewhere()
+    {
+        auto note = [] (const juce::String& what, bool ok, const juce::String& detail)
+        { juce::Logger::writeToLog ("check: plug-ins elsewhere - " + what + ": " + detail + (ok ? " - as it should be" : " - WRONG")); };
+        auto root = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("fit-vst3"); root.deleteRecursively();
+        const auto bundle = root.getChildFile ("Vendor").getChildFile ("Check Reverb.vst3");
+        bundle.getChildFile ("Contents").getChildFile ("x86_64-win").createDirectory();
+        bundle.getChildFile ("Contents").getChildFile ("x86_64-win").getChildFile ("Check Reverb.vst3").create();
+        root.getChildFile ("Other.vst3").createDirectory();
+        const juce::String saved = "C:\\Program Files\\Common Files\\VST3\\Check Reverb.vst3";
+        const auto got = PluginHost::findPluginFile ({ root }, saved);
+        note ("found in a vendor's folder", got == bundle.getFullPathName(), got.isEmpty() ? juce::String ("not found") : got.fromFirstOccurrenceOf (root.getFullPathName(), false, false));
+        const auto left = PluginHost::findPluginFile ({ root }, saved, juce::StringArray (bundle.getFullPathName()));
+        note ("one on the ignored list", left.isEmpty(), left.isEmpty() ? juce::String ("left alone") : "found " + left);
+        note ("the file name from a Windows path", PluginHost::savedFileName (saved) == "Check Reverb.vst3", PluginHost::savedFileName (saved));
+        auto factory = app.plugins.makeFactory ([] { return 48000.0; }, [] { return 512; });
+        auto describe = [] (const juce::String& format, const juce::String& file)
+        {
+            juce::PluginDescription d; d.name = "Check Missing"; d.pluginFormatName = format; d.fileOrIdentifier = file; d.uniqueId = 12345;
+            auto x = d.createXml(); return x != nullptr ? x->toString() : juce::String();
+        };
+        auto p1 = factory (describe ("VST3", root.getChildFile ("gone").getChildFile ("Check Missing.vst3").getFullPathName()), {});
+        note ("one that is not installed", p1 == nullptr && app.plugins.lastFactoryError.startsWith ("it is not installed on this computer"), app.plugins.lastFactoryError.upToFirstOccurrenceOf (":", false, false));
+        auto p2 = factory (describe ("AudioUnit", "AudioUnit:Effects/aufx,chck,demo"), {});
+        note ("one of another kind", p2 == nullptr && app.plugins.lastFactoryError.contains ("AudioUnit kind"), app.plugins.lastFactoryError);
+        root.deleteRecursively();
     }
     /** 4.2.26: an Edit's mixer that is "asleep" (MixerState::asleep: read with its plug-ins kept as saved, not started) is woken by the window of
         its edit opening, and - put to sleep again each time - by what a click in that window asks for, and by its own window opening. What is looked at: the plug-in is started once each time, with the

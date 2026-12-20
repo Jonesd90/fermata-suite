@@ -24,6 +24,7 @@
 #include "Video.h"
 #include "KeyMap.h"
 #include "TrackHead.h"
+#include "../core/Playback.h"
 
 namespace td
 {
@@ -1157,31 +1158,51 @@ public:
         selectedRegion = selectedRegions.size() == 1 ? selectedRegions.front() : juce::Uuid::null();      // (one piece: as if it had been clicked)
         moveRegion = juce::Uuid::null(); selectedJoin = -1;
     }
-    // ---- the corner above the first track's name: what Ctrl / Alt / Shift do here, while they are held
+    // ---- what Ctrl / Alt / Shift do here, while they are held: an opaque box over the top right of the tracks, below the band that stays in
+    // sight at the top (4.2.28: it was drawn see-through into the corner above the first track's name, too small to read - modhint::Box)
     int shownMods = 0;
+    modhint::Box hintBox;
+    void placeHintBox()
+    {
+        if (hintBox.getParentComponent() != &viewport) viewport.addChildComponent (hintBox);
+        const int visW = viewport.getMaximumVisibleWidth(), visH = viewport.getMaximumVisibleHeight();
+        hintBox.place (shownMods, shownMods != 0 ? modifierHints (shownMods) : juce::StringArray(),
+                       { visW - 12, juce::jmin (bandH(), juce::jmax (0, visH - 60)) + 8 }, visW - kNameW - 24, visH - 4);
+    }
+public:
+    /** For tools/fit-check: the box as the keys 'bits' would show it (0: hidden), and what it says. */
+    void showHintsFor (int bits) { shownMods = bits; fitHold = bits != 0; placeHintBox(); }
+    juce::String hintsText() const { return hintBox.isVisible() ? modhint::keysText (hintBox.keysShown()) + ": " + hintBox.linesShown().joinIntoString (" | ") : juce::String(); }
+    juce::Rectangle<int> hintBounds() const { return hintBox.isVisible() ? hintBox.getBounds() : juce::Rectangle<int>(); }
+    bool fitHold = false;                                // (for tools/fit-check: the box stays as asked for, though no key is held)
     juce::StringArray modifierHints (int bits) const
     {
         using namespace modhint;
         auto* e = edit();
+        // (4.2.28: each line checked against what the mouse code does with those keys - the volume change's points (4.2.25) were missing, and
+        //  Ctrl + Shift said only "redo")
         if (e != nullptr && lanesOn (*e))                      // automation showing: a click in a row works on the automation
             switch (bits)
             {
                 case ctrl:         return { "Click an automation point: delete it", "Ctrl + Z / Ctrl + Y: undo / redo" };
                 case shift:        return { "Click an automation point: delete it" };
-                case alt:          return { "While dragging an automation point: fine steps (snap catches nothing)" };
-                case ctrl | shift: return { "Ctrl + Shift + Z: redo" };
+                case alt:  case alt | shift:
+                                   return { "Drag an automation point: fine steps (and snap does not catch it)" };
+                case ctrl | shift: return { "Click an automation point: delete it", "Ctrl + Shift + Z: redo" };
                 default:           return {};
             }
         switch (bits)
         {
             case ctrl:         return { "Click a piece: select it whole (then drag it to move it); Ctrl + click more pieces to add them", "Click a track's name: add it to the selection or take it out", "Ctrl + Z / Ctrl + Y: undo / redo" };
-            case alt:  case alt | shift:
-                               return { "Drag: lasso - selects every piece it touches" };
+            case alt:          return { "Drag: lasso - selects every piece it touches (a fade's corner is still dragged as a fade)",
+                                        "Drag a point of a volume change: move that point on every track of the change", "Click a volume change's line: a new point there on every track" };
+            case alt | shift:  return { "Drag: lasso - selects every piece it touches", "Drag a point of a volume change: on every track of the change, in fine steps" };
             case ctrl | alt:   return { "Drag over audio: mark 1 - 2 on only the tracks you drag over", "Click a track inside marks 1 - 2: mark only that track, or add one / take one out" };
-            case shift:        return { "Drag a track's clip: move it to another track (same time)", "Click a track's name: select every track from the last one clicked", "4: insert the part marked in a take window at the playhead (the rest moves later; 4 alone replaces)" };
+            case shift:        return { "Drag a track's clip: move it to another track (same time)", "Drag a point of a volume change: fine steps",
+                                        "Click a track's name: select every track from the last one clicked", "4: insert the part marked in a take window at the playhead (the rest moves later; 4 alone replaces)" };
             case ctrl | alt | shift:
-                               return { "Drag a track's clip: move it to another track (same time)" };
-            case ctrl | shift: return { "Ctrl + Shift + Z: redo" };
+                               return { "Drag a track's clip: move it to another track (same time)", "Click a track's name: add every track from the last one clicked to the selection" };
+            case ctrl | shift: return { "Drag a track's clip: move it to another track (same time)", "Click a track's name: add every track from the last one clicked to the selection", "Ctrl + Shift + Z: redo" };
             default:           return {};
         }
     }
@@ -1970,8 +1991,7 @@ public:
         }
         if (folds != nullptr) lanefold::paintKey (g, lanesKeyBox (sx), lanesFolded ? lanesFolded() : 0);          // 3.72.0: the LANES key
         if (folds != nullptr) paintFxTick (g, fxTickBox (sx), e->showFxJoins);                                    // 3.84.0: the "fx joins" tick box
-        if (shownMods != 0 && (headerPass || viewport.getViewPositionY() == 0))         // the keys being held: what they do here (under those two lines)
-            modhint::paint (g, { sx, markH + fbH, kNameW, guideTop - markH - fbH }, shownMods, modifierHints (shownMods));
+        // (the keys being held and what they do here: modhint::Box, over the top right of the tracks since 4.2.28 - placeHintBox)
     }
 
     // (3.54.0: a frozen version is shown - the mouse moves the playhead and does nothing else)
@@ -3547,6 +3567,52 @@ private:
         app.project.markDirty(); repaint();
     }
 
+    /** 4.2.28: the send a row's lane is to show - made in the mixer the lane drives, at Off, if the strip has none to that bus yet (only where the
+        mixer would let it be turned up: never to itself, never one that would loop). Nothing is heard until points are drawn on it, and a send at
+        Off with points on it is saved (Project::mixerToVar) and played (automationPlanFor). */
+    void ensureSendLane (const juce::Uuid& node, const EditDef::LaneShown& sel)
+    {
+        if (! autoparam::isSend (sel.param)) return;
+        auto* mx = mixerFor (sel.mixer);
+        if (mx == nullptr) return;
+        auto* l = app.project.sendsOf (*mx, node);
+        const auto dest = autoparam::sendDest (sel.param);
+        if (l == nullptr || l->find (dest) != nullptr || ! app.project.sendAllowed (*mx, node, dest)) return;
+        l->get (dest);
+        app.project.markDirty();
+        app.project.structure.sendChangeMessage();                       // (the mixer window's dials: the strip has one more send)
+    }
+public:
+    /** For tools/fit-check (4.2.28): what the lane menu of 'node's first row would offer as its bus sends, as "name (state)" lines, and what picking
+        the first of them that is at Off does (ensureSendLane). */
+    juce::StringArray sendLaneChoices (const juce::Uuid& node)
+    {
+        juce::StringArray out;
+        auto* ed = edit(); if (ed == nullptr) return out;
+        const auto s = ed->laneShown (node, 0);
+        auto* mx = mixerFor (s.mixer); if (mx == nullptr) return out;
+        auto* sendList = app.project.sendsOf (*mx, node); if (sendList == nullptr) return out;
+        std::vector<juce::Uuid> dests = app.project.sendDialBuses (*mx, node);
+        for (auto& sd : sendList->pool) if (std::find (dests.begin(), dests.end(), sd->dest) == dests.end()) dests.push_back (sd->dest);
+        for (auto& d : dests)
+        {
+            const auto* sd = sendList->find (d);
+            const auto* l = ed->findLane (node, autoparam::send (d), s.mixer);
+            const bool drawn = l != nullptr && ! l->pts.empty(), on = sd != nullptr && sd->active();
+            const bool loops = ! drawn && ! on && ! app.project.sendAllowed (*mx, node, d);
+            out.add (nodeName (d) + (drawn ? " (automated)" : on ? "" : loops ? " (would loop)" : " (off)"));
+        }
+        return out;
+    }
+    void pickSendLane (const juce::Uuid& node, const juce::Uuid& dest)
+    {
+        auto* ed = edit(); if (ed == nullptr) return;
+        auto sel = ed->laneShown (node, 0); sel.param = autoparam::send (dest);
+        ensureSendLane (node, sel);
+        ed->setLaneShown (node, 0, sel);
+        app.project.changed();
+    }
+private:
     void showLaneMenu (EditDef& ed, const TrackDef& t, const RowInfo& inf)
     {
         const auto node = inf.node; const int laneIdx = inf.lane;
@@ -3563,7 +3629,12 @@ private:
         if (! isVca && ! isExt) m.addItem (3, marked ("Gain (into the mixer, before the inserts and fader)", autoparam::gain), true, s.param == autoparam::gain);
         m.addItem (1, marked (isVca ? "Fader (adds to the faders of everything it controls)" : "Fader (through the mixer, after the inserts)", autoparam::fader), true, s.param == autoparam::fader);
         if (! isVca && ! isExt) m.addItem (2, marked (kind == NodeKind::IntBus ? juce::String ("Pan") : "Pan" + juce::String (t.channelCount() == 1 ? "" : " (mono tracks only)"), autoparam::pan), t.channelCount() == 1, s.param == autoparam::pan);
-        // bus / track sends the strip really has (in the mixer chosen below), and the automatable parameters of its plug-ins
+        // the bus / track sends of the strip (in the mixer chosen below), and the automatable parameters of its plug-ins.
+        // 4.2.28 (asked for on 20 December 2026: "even if a bus send is technically 'off' I still need it to show up in the list ... Can we make it so
+        // that all busses are able to be automated to, even if they are technically 'off'?"): every bus the strip has a send dial for in the mixer
+        // (Project::sendDialBuses - the same ones, in the same order), at Off or not, and then any other send it has (to a track). It used to list only
+        // the sends the strip already had - and a bus never sent to has none, and one turned down to Off was not saved, so was gone after reopening.
+        // Picking one that is not there yet makes it, at Off (ensureSendLane): nothing is heard until points are drawn on it.
         std::vector<juce::String> keys;
         juce::PopupMenu sends, plugins;
         if (auto* mx = mixerFor (s.mixer); mx != nullptr && ! isVca)
@@ -3571,11 +3642,19 @@ private:
             SendList* sendList = kind == NodeKind::IntBus ? &mx->busFor (node)->sends : kind == NodeKind::Track ? &mx->stripFor (node)->sends : nullptr;       // (an Ext Bus has no sends)
             InsertSlot* slotArr = slotsOf (mx, node);
             if (sendList != nullptr)
-                for (auto& sd : sendList->pool)
+            {
+                std::vector<juce::Uuid> dests = app.project.sendDialBuses (*mx, node);
+                for (auto& sd : sendList->pool) if (std::find (dests.begin(), dests.end(), sd->dest) == dests.end()) dests.push_back (sd->dest);
+                for (auto& d : dests)
                 {
-                    keys.push_back (autoparam::send (sd->dest));
-                    sends.addItem (1000 + (int) keys.size() - 1, marked (nodeName (sd->dest), keys.back()), true, s.param == keys.back());
+                    keys.push_back (autoparam::send (d));
+                    const auto* sd = sendList->find (d);
+                    const auto* l = ed.findLane (node, keys.back(), s.mixer);
+                    const bool drawn = l != nullptr && ! l->pts.empty(), on = sd != nullptr && sd->active();
+                    const bool loops = ! drawn && ! on && ! app.project.sendAllowed (*mx, node, d);       // (turned up, it would feed back into this strip)
+                    sends.addItem (1000 + (int) keys.size() - 1, nodeName (d) + (drawn ? "   (automated)" : on ? "" : loops ? "   (would loop)" : "   (off)"), ! loops, s.param == keys.back());
                 }
+            }
             for (int sl = 0; slotArr != nullptr && sl < kChanSlots; ++sl)          // (3.40.0: and the post-fader slot)
             {
                 auto* pr = slotArr[sl].getProcessorUnsafe();
@@ -3630,6 +3709,7 @@ private:
             else if (r == 99) sel.mixer = juce::Uuid::null();
             else if (r >= 100) { const auto i = (size_t) (r - 100); if (i < app.project.mixers.size()) sel.mixer = app.project.mixers[i]->id; }
             else if (r == 5) { if (auto* l = e2->findLane (node, sel.param, sel.mixer)) { l->pts.clear(); app.project.changed(); } repaint(); return; }
+            ensureSendLane (node, sel);                                  // (4.2.28: a send at Off that is not there yet - made, at Off, so the lane shows and drives it)
             e2->setLaneShown (node, laneIdx, sel);                       // (only what the row shows changes: the lanes behind keep their points and keep playing)
             app.project.changed();
             repaint();
@@ -3849,9 +3929,74 @@ public:
     }
     /** For the small-screen check (EditWindowComponent::checkStep, 4.2.19): the mouse worked on the last overdub with the events a hand would
         send - through mouseDown / mouseDrag / mouseUp themselves - and what came of each written to the log. */
+    /** For tools/fit-check (4.2.28): a bus the first track has never sent to is offered in the lane menu's bus sends, marked "(off)"; picked, the
+        send is made at Off and the row shows it; with points drawn the player drives it and the mixer is saved with it, still at Off. Then the
+        points are taken off and the row shows the fader again (the send stays, at Off, as the mixer's dial would leave it). */
+    void checkSendLanes()
+    {
+        auto note = [] (const juce::String& what, bool ok, const juce::String& detail)
+        { juce::Logger::writeToLog ("check: send lanes - " + what + ": " + detail + (ok ? " - as it should be" : " - WRONG")); };
+        auto* ed = edit();
+        if (ed == nullptr || app.project.tracks.empty()) { note ("an edit with a track", false, "there is none"); return; }
+        const auto track = app.project.tracks.front().id;
+        juce::Uuid bus = juce::Uuid::null();                                                  // (a juce::Uuid made with no value is a NEW random one, not null)
+        for (auto& b : app.project.buses) if (! b.external) bus = b.id;
+        if (bus.isNull()) { bus = app.project.addBus ("Check bus").id; app.project.structure.sendChangeMessage(); }
+        auto* mx = mixerFor (ed->laneShown (track, 0).mixer);
+        auto* sends = mx != nullptr ? app.project.sendsOf (*mx, track) : nullptr;
+        if (sends == nullptr) { note ("the track's sends", false, "no mixer"); return; }
+        if (auto* sd = sends->find (bus)) sd->gainDb.set (-100.0f);                       // (at Off, as the person had it)
+        const auto choices = sendLaneChoices (track);
+        note ("a bus at Off, in the list", choices.contains (nodeName (bus) + " (off)"), "[" + choices.joinIntoString (", ") + "]");
+        pickSendLane (track, bus);
+        const auto* sd = sends->find (bus);
+        const bool shown = ed->laneShown (track, 0).param == autoparam::send (bus);
+        note ("picked", sd != nullptr && ! sd->active() && shown, sd == nullptr ? juce::String ("no send was made") : juce::String (sd->active() ? "the send is on" : "the send is there, at Off") + (shown ? ", the row shows it" : ", the row does not show it"));
+        auto* lane = ed->findLane (track, autoparam::send (bus), ed->laneShown (track, 0).mixer);
+        if (lane == nullptr) lane = &ed->addLane (track, autoparam::send (bus), ed->laneShown (track, 0).mixer);
+        const double rate = ed->sampleRate > 0 ? ed->sampleRate : 48000.0;
+        AutoPoint a; a.time = 0; a.value = -100.0f; AutoPoint b; b.time = (juce::int64) (2.0 * rate); b.value = -6.0f;
+        lane->pts = { a, b };
+        bool drives = false;
+        if (auto plan = automationPlanFor (app.project, *ed)) for (auto& it : plan->items) drives = drives || (it.send != nullptr && it.send == sd);
+        bool saved = false;
+        const auto mv = app.project.mixerToVar (*mx);
+        if (auto* st = mv["strips"].getArray())
+            for (auto& so : *st)
+                if (so["track"].toString() == track.toString())
+                    if (auto* sl = so["sendList"].getArray()) for (auto& x : *sl) saved = saved || x["dest"].toString() == bus.toString();
+        note ("points drawn on it", drives && saved && sd != nullptr && ! sd->active(), juce::String (drives ? "played" : "not played") + ", " + (saved ? "saved with the mixer" : "not saved") + (sd != nullptr && ! sd->active() ? ", still at Off" : ""));
+        lane->pts.clear();
+        auto sel = ed->laneShown (track, 0); sel.param = autoparam::fader; ed->setLaneShown (track, 0, sel);
+        app.project.changed(); repaint();
+    }
+    /** For tools/fit-check (4.2.28): the box for every mix of the keys, one after another - shown, saying what modifierHints says, inside the view,
+        clear of the names and below the band at the top (where there is room) - then left showing Shift's, the longest, for the picture. */
+    void checkKeys()
+    {
+        using namespace modhint;
+        auto note = [] (const juce::String& what, bool ok, const juce::String& detail)
+        { juce::Logger::writeToLog ("check: keys box - " + what + ": " + detail + (ok ? " - as it should be" : " - WRONG")); };
+        const int band = bandH();
+        const int mixes[] = { ctrl, alt, shift, ctrl | alt, alt | shift, ctrl | shift, ctrl | alt | shift, shift };
+        for (int bits : mixes)
+        {
+            showHintsFor (bits);
+            const auto b = hintBounds();
+            const int visW = viewport.getMaximumVisibleWidth(), visH = viewport.getMaximumVisibleHeight();
+            const bool says = ! b.isEmpty() && hintBox.keysShown() == bits && hintBox.linesShown() == modifierHints (bits);
+            const bool inView = juce::Rectangle<int> (0, 0, visW, visH).contains (b);
+            const bool clear = b.getX() >= kNameW && (b.getY() >= band || b.getBottom() >= visH - 6);
+            note (keysText (bits), says && inView && clear, (says ? juce::String ((int) modifierHints (bits).size()) + " lines" : juce::String ("not what the keys do"))
+                                                              + ", " + juce::String (b.getWidth()) + " x " + juce::String (b.getHeight()) + " at " + juce::String (b.getX()) + ", " + juce::String (b.getY())
+                                                              + (inView ? "" : " (outside the view)") + (clear ? "" : " (over the names or the band)"));
+        }
+    }
     void checkStep (const juce::String& what)
     {
         auto* ed = edit();
+        if (what == "keys") { checkKeys(); return; }                                         // (4.2.28: the box that says what Ctrl / Alt / Shift do)
+        if (what == "send-lanes") { checkSendLanes(); return; }                              // (4.2.28: a bus send at Off, offered for automation)
         if (what.startsWith ("heads")) { checkHeads (what == "heads-lanes"); return; }       // (4.2.22: the name line and the meter either side of the middle)
         if (what == "title") { checkTitle(); return; }                                       // (4.2.24: a title in the name strip stays in view)
         if (what == "points") { checkPoints(); return; }                                     // (4.2.25: the points of a volume change)
@@ -4870,10 +5015,10 @@ private:
         if (held.frozen (app.isPlaying())) return;
         if (held.stale) { held.stale = false; repaint(); }
         else if (held.wanted (viewport.getViewArea(), app.isPlaying())) repaint();      // (the picture to hold, made while nothing plays)
-        if (const int keysHeld = modhint::heldFor (*this); keysHeld != shownMods)      // the corner box: what the keys being held do here
-        {
-            shownMods = keysHeld;
-            repaint (viewport.getViewPositionX(), viewport.getViewPositionY(), kNameW, bandH());
+        if (const int keysHeld = modhint::heldFor (*this); keysHeld != shownMods || hintBox.isVisible())     // the box: what the keys being held do here (kept in its place
+        {                                                                                                     //  while it shows: the window may be resized or the lanes change)
+            if (! (fitHold && keysHeld == 0)) shownMods = keysHeld;
+            placeHintBox();
         }
         if (tuneH() != shownTuneH) { shownTuneH = tuneH(); updateSize(); repaint(); }       // 3.63.0: the tuning lane shown or hidden
         if (videoH() != shownVideoH) { shownVideoH = videoH(); updateSize(); repaint(); }   // 3.68.0: the video lane shown or hidden

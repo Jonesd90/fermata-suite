@@ -1,5 +1,6 @@
 #pragma once
 #include "Uikit.h"
+#include <map>
 
 namespace td
 {
@@ -23,6 +24,18 @@ public:
     InsertFactory makeFactory (std::function<double()> sampleRate, std::function<int()> blockSize);
     /** Why the last plug-in the factory was asked for could not be started (empty: it could). Message thread. */
     juce::String lastFactoryError;
+
+    /** 4.2.28 (asked about on 19 December 2026, a project opened on another computer: "even though I have the correct plugin installed, I am getting
+        this error" - "No compatible plug-in format exists for this plug-in"): a project keeps each plug-in by the full path of its file on the
+        computer it was saved on, and the plug-in library looks there and nowhere else. When the file is not there, this looks for the same
+        plug-in on this computer - in its list of plug-ins (a scan: the same format and the same id, wherever it is), then in the VST3 folders (a
+        file of the same name) - and gives the place it found in 'd'. False: not on this computer ('why' says so in plain words). Message thread. */
+    bool findInstalled (juce::PluginDescription& d, juce::String& where, juce::String& why);
+    /** The file of the same name as 'savedPath' (a Windows or other path) in 'folders' and their sub-folders - never inside a .vst3 bundle, never one
+        in 'leaveOut' - or empty. (Public for tools/fit-check.) */
+    static juce::String findPluginFile (const juce::Array<juce::File>& folders, const juce::String& savedPath, const juce::StringArray& leaveOut = {});
+    /** The file name at the end of a saved path, whichever computer's separators it has. */
+    static juce::String savedFileName (const juce::String& savedPath) { return savedPath.fromLastOccurrenceOf ("\\", false, false).fromLastOccurrenceOf ("/", false, false); }
 
     /** 3.48.0: the normalised value (0 .. 1) a plug-in reads from text typed in its own words ("-3.0 dB", "350 Hz"; a plug-in that reads no text takes
         a plain number as 0 .. 1), for a value typed onto an automation point. Below 0: not one of this host's plug-ins, or it has no such parameter.
@@ -118,5 +131,7 @@ private:
     juce::File listFile, ignoredFile;
     juce::String clipIdentifier, clipDescription, clipState, clipName;        // the copied settings (message thread)
     std::vector<std::unique_ptr<EditorWindow>> editors;
+    std::map<juce::String, juce::String> foundAt;       // 4.2.28: a saved path -> where that plug-in was found on this computer (findInstalled)
+    std::map<juce::String, double> notFoundAt;          //          a saved path -> when it was last looked for in vain (not looked for again for a minute)
 };
 } // namespace td

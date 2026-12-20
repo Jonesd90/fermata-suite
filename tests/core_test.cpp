@@ -1853,6 +1853,52 @@ int main()
         rig.inGain = 0.5f;
     }
 
+    SECTION ("4.2.28 a bus send at Off can be automated: the player makes it, and the project keeps it at Off while a lane drives it");
+    {
+        // Asked for on 20 December 2026: "even if a bus send is technically 'off' I still need it to show up in the list ... I want to draw in
+        // some automation send. Because it's 'off' it's not listed". The list is the edit window's; here, what makes the drawn automation last.
+        Project q; q.tracks.clear();
+        const auto tr = q.addTrack ("Voice", TrackFormat::Mono, 0).id;
+        const auto bus = q.addBus ("Hall").id, other = q.addBus ("Plate").id;
+        auto& mx = q.addMixer ("Main");
+        auto& ed = q.addEdit ("Edit", juce::Uuid::null());
+        auto* strip = mx.stripFor (tr);
+        CHECK (strip->sends.find (bus) == nullptr);                                      // never sent to
+        auto& lane = ed.addLane (tr, autoparam::send (bus), mx.id);
+        AutoPoint a; a.time = 0; a.value = -100.0f; AutoPoint b; b.time = 48000; b.value = -6.0f;
+        lane.pts = { a, b };
+        // the player: the send is made, at Off, and the lane drives it
+        auto plan = automationPlanFor (q, ed);
+        auto* sd = strip->sends.find (bus);
+        CHECK (sd != nullptr && ! sd->active());
+        bool drives = false; if (plan) for (auto& it : plan->items) drives = drives || it.send == sd;
+        CHECK (drives);
+        if (plan) { plan->apply (48000); CHECK (sd != nullptr && std::abs (sd->gainDb.get() + 6.0f) < 0.01f); sd->gainDb.set (-100.0f); }
+        // a lane to something that is not a bus or a track, or to the strip itself: no send is made
+        ed.addLane (tr, autoparam::send (juce::Uuid()), mx.id).pts = { a, b };
+        ed.addLane (tr, autoparam::send (tr), mx.id).pts = { a, b };
+        automationPlanFor (q, ed);
+        CHECK (strip->sends.pool.size() == 1);
+        ed.lanes.pop_back(); ed.lanes.pop_back();
+        // saved: kept, at Off, with its own settings (pre-fader here); a send at Off that no lane drives is still left out, as before
+        sd->pre.set (true);
+        strip->sends.get (other)->gainDb.set (-100.0f);
+        const auto saved = q.mixerToVar (mx);
+        juce::StringArray dests; bool pre = false;
+        if (auto* st = saved["strips"].getArray())
+            for (auto& so : *st) if (so["track"].toString() == tr.toString())
+                if (auto* sl = so["sendList"].getArray()) for (auto& x : *sl) { dests.add (x["dest"].toString()); if (x["dest"].toString() == bus.toString()) pre = (bool) x["pre"]; }
+        CHECK (dests.contains (bus.toString()) && ! dests.contains (other.toString()) && pre);
+        // with the lane's points gone, the send at Off is left out again ('lane' itself may have moved: two lanes were added after it)
+        if (auto* l = ed.findLane (tr, autoparam::send (bus), mx.id)) l->pts.clear();
+        const auto saved2 = q.mixerToVar (mx);
+        bool still = false;
+        if (auto* st = saved2["strips"].getArray())
+            for (auto& so : *st) if (so["track"].toString() == tr.toString())
+                if (auto* sl = so["sendList"].getArray()) for (auto& x : *sl) still = still || x["dest"].toString() == bus.toString();
+        CHECK (! still);
+    }
+
     SECTION ("4.2.27 a corrected file that stops where its track's recording stops is put in (silence beyond, as before); one short for any other reason is refused, in plain words");
     {
         // Asked about on 19 December 2026 ("What is this warning?" - "The audio changed while the repair was being made, so nothing was changed"): a

@@ -757,6 +757,15 @@ std::shared_ptr<AutomationPlan> automationPlanFor (Project& p, const EditDef& e,
 {
     if (! e.hasAutomation()) return nullptr;                   // (the lane view being shown or not does not matter: what is written plays)
     auto plan = std::make_shared<AutomationPlan>();
+    // 4.2.28: the send a lane with points drives - made, at Off, if it is not there yet (a bus never sent to, or one that was at Off when a project
+    // of an older fermata was saved): automation drawn on a send that sits at Off plays. Only to a bus or track that exists, never to itself; while
+    // it plays the engine holds it open only where that closes no loop (SendState::autoHeld). (Message thread, or a render's own copy.)
+    auto sendFor = [&p] (SendList& l, const juce::Uuid& owner, const juce::Uuid& dest) -> SendState*
+    {
+        if (auto* sd = l.find (dest)) return sd;
+        if (dest == owner || dest.isNull() || p.kindOf (dest) == NodeKind::None) return nullptr;
+        return l.get (dest);
+    };
     for (auto& lane : e.lanes)
     {
         if (lane.pts.empty()) continue;
@@ -788,7 +797,7 @@ std::shared_ptr<AutomationPlan> automationPlanFor (Project& p, const EditDef& e,
             if (lane.param == autoparam::fader) { bi.target = &bs->gainDb; bi.lat = &bs->autoLatOut; }
             else if (! bd->external && lane.param == autoparam::gain) { bi.target = &bs->inGainDb; bi.lat = &bs->autoLatIn; }       // (an Ext Bus has no gain, pan or sends: its fader and its plug-ins only)
             else if (! bd->external && lane.param == autoparam::pan) { bi.target = &bs->pan; bi.lat = &bs->autoLatOut; }
-            else if (! bd->external && autoparam::isSend (lane.param)) { if (auto* sd = bs->sends.find (autoparam::sendDest (lane.param))) { bi.target = &sd->gainDb; bi.lat = &sd->autoLat; bi.send = sd; } }
+            else if (! bd->external && autoparam::isSend (lane.param)) { if (auto* sd = sendFor (bs->sends, lane.trackId, autoparam::sendDest (lane.param))) { bi.target = &sd->gainDb; bi.lat = &sd->autoLat; bi.send = sd; } }
             else if (int slot = 0, idx = 0; autoparam::parsePlugin (lane.param, slot, idx) && slot >= 0 && slot < kChanSlots)
             {
                 auto& sl = bs->slots[slot];
@@ -806,7 +815,7 @@ std::shared_ptr<AutomationPlan> automationPlanFor (Project& p, const EditDef& e,
         else if (lane.param == autoparam::pan && t->channelCount() == 1) { it.target = &strip->pan; it.lat = &strip->autoLatOut; }
         else if (autoparam::isSend (lane.param))
         {
-            if (auto* sd = strip->sends.find (autoparam::sendDest (lane.param))) { it.target = &sd->gainDb; it.lat = &sd->autoLat; it.send = sd; }    // only sends that exist
+            if (auto* sd = sendFor (strip->sends, lane.trackId, autoparam::sendDest (lane.param))) { it.target = &sd->gainDb; it.lat = &sd->autoLat; it.send = sd; }    // (4.2.28: made at Off if need be)
         }
         else if (int slot = 0, idx = 0; autoparam::parsePlugin (lane.param, slot, idx) && slot >= 0 && slot < kChanSlots)
         {
