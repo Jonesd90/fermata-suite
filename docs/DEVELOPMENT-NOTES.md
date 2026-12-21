@@ -2620,6 +2620,65 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.2.31 - the pitch auditioning tool: measure, match, prepare (21 December 2026, built with Fable)
+
+- **The measurement** (`takematch::pitchPrintOf`, `pitchOffset`, in TakeMatch.cpp). The fingerprint cannot be used: it reads every take
+  against that take's own tuning on purpose. `PitchPrint`: at 8 kHz, a 4096 window every 400 samples (20 a second, frame i centred on
+  sample 400 i), two FFTs per frame - the Hann window and its slope - and for every local peak within 45 dB of the frame's top, between
+  120 Hz and 3.4 kHz, the reassigned frequency `w_k - Im (D_k conj X_k) / |X_k|^2` (exact for a steady partial: 0.0004 cents on a test
+  tone; a side lobe is thrown out because its reassigned frequency lies more than a bin from its own bin). Weight sqrt (amplitude).
+  `pitchOffset (a, b)`: windows of 2 s every 0.5 s of A, B's frames spread evenly over A's (so its tempo may differ; rubato of a quarter of
+  a second inside a window does not matter). Per window a 1-cent histogram of each (linear split between bins, Gaussian blur of 4 cents),
+  normalised cross-correlation over +-120 cents, parabola through the top three. Windows are kept when not at the edge of the reach, their
+  agreement is 0.25 or more and both sound (5 % of the fullest). Fit: weights (agreement - 0.2) x (1 + 2 |2u - 1|) (the ends count three
+  times the middle), five rounds of Huber re-weighting (1.5 x the scaled median residual, 2 cents at least). A LINE only when there are 5
+  windows, 6 s, and |slope| >= max (4 cents, 2 x its own doubt), the doubt from the residual spread, the weighted variance of u and a
+  quarter of the windows (they overlap four deep); else one figure. `unsure`: under 1.5 s, agreement under 0.4, spread over 8 cents, or
+  beyond 100 cents.
+- **Tried in a Python prototype first** (made-up choirs: 4 voices x 3-4 singers, per-singer detune and vibrato, rubato +-0.3 s, two
+  different reverbs, tempo 0.9-1.2): ends right to 2.5-3.6 cents rms, which is the made-up choirs' own wobble. Three ways of settling the
+  end values were compared over 14 cases (one figure 3.65 rms, the line 2.61, the windows nearest each end 2.5-3.2): no real difference, so
+  the line with its significance test stays - it is the simplest. With the SAME singers shifted in the synthesis the measurement is right
+  to 0.1 cent, which is what made the next finding possible.
+- **The stretch library's own transpose is not used.** `setTransposeFactor` was wired in first and measured: +50 cents asked came out
+  +51.6, -20 came out -17.5, and on a steady three-note chord the three fundamentals moved -9.8, -10.3 and -8.9 cents for -20 asked
+  (+60.6, +55.3, +47.0 for +50). Cause (signalsmith-stretch.h `findPeaks` / `updateOutputMap`): a peak is a run of bins above the
+  smoothed energy, moved rigidly by the shift that is right for its energy centroid; a chord's low partials, a few bins apart (8.3 Hz
+  bins), run together into one peak. So: `Varispeed` + `Interpolator` in Retime.cpp. The stretcher is given the re-pitched READING of the
+  original - time w with dw = dt / m (t), closed form for a line of cents (expm1 / log1p), w = t at the line's start - through a
+  windowed sinc (32 zero crossings, Kaiser 10, 512 steps per sample, cut-off lowered by 1 / m when reading faster, weights normalised,
+  one set per output sample for all channels), and `stretchCore` (the old `stretch`, now taking unmap and rate as functions) stretches
+  that onto the new timeline with rate map.rate (t) m (t) and unmap w (map.unmap (u)). Every new sample is still the music the map puts
+  there; lengths are exactly as before. Measured after the change: -10 to -30 asked gives -10.1 to -29.4; +50 gives +50.35; a steady
+  chord's partials -20.0 +-0.5 with the worst 2.6 out (what pure time-stretching does to them too).
+- **Plans.** `Request::cents0 / cents1` (whole piece only, never its overdubs: `Stream::pitch` = line from t0 to t1 of the piece, held in
+  the handles), `Request::word` ("tuned" when only the pitch moves). `makeFitPlan (..., cents0, cents1, fitTempo)`: `fitTempo` false gives
+  S = 1 on the version at its own length; `applyFit (..., fitTempo = false)` is replaceRangeRippled + applyPlan with no putting back of
+  markers (they moved with the ripple, as for a plain version).
+- **The window** (VersionsWindow.h). `PitchLab` (shared_ptr, one `juce::Thread::launch` at a time, guarded by `running` under its mutex):
+  jobs are (rowKey, the take's main-microphone files, from, to); the marked part's print is made by the first job from
+  `segmentsForMatching` of the edit as it was when the window opened. Results come into `pitches` on the timer (`pumpLab`); `cancel` is
+  set while `held()` (Rec on or a track armed) and the half-done job is asked for again once a second when the thread is idle.
+  `rowKey` = take + start + end in centiseconds (stable when the list is refilled); `refinedAt` keeps the refined joins by rowKey so a
+  refilled list still knows what was made for a line. `wantOf (row)` = { tempo, c0, c1 } as the boxes stand (hand cents, else minus the
+  measured line when its larger end is 5 cents or more; rounded to 0.1); `fitKey` includes it, so made audio is found again only for the
+  same settings. One `AudioJob` makes one version at a time; `prepQueue` (rowKeys) is fed by Prepare / Prepare all and drained by
+  `pumpPrepare` on the timer; `wish` = Audition or Use of a line not ready yet, carried out by `tryWish` when its measurement or its
+  audio arrives (the line jumps the queue). `failed` remembers what could not be made ("Failed", press to try again).
+- Off-screen scene `versions-pitch` (`checkStep ("pitch-on")`, then `("pitch")`). Core tests: section "4.2.31: the pitch between two
+  performances..." and the plan checks after the 4.2.16 fit checks.
+- **Fix joins on their crossfades.** `EditDef::commitJoin` returned 0 for every `isFixJoin (k)`; `Project::changed` and
+  `trimcopy::settle` call `commitAllJoins`, so every other join already followed its crossfade. Now a fix join is committed when its
+  mark (both pieces' edges) lies outside [min (fade-out begin, fade-in begin), max (fade-out finish, fade-in finish)]. NOT every fix
+  join: `keepFixFadesInside` slides a fix's crossfade inside the corrected file, which may start exactly at the piece, so the mark is
+  at the crossfade's edge by design; committing that would move the edge half a crossfade into the fixed stretch, the next fix of the
+  same stretch would render from the new edge, slide its crossfade inside again, be committed again - 15 ms lost per pass. With the
+  "outside" rule a join is committed once, after which its mark is inside its crossfade and stays. The join in the video (one take into
+  another, yet a "Fix join") carries a fix flag on one side only, left on the second piece from the repair piece that take 001 replaced
+  (`isFixJoin` is fixIn OR fixOut): it is really an edit between takes, still shown as fx and not numbered - not changed here, told to
+  the user. `TrimComponent::recentre` puts `refSample` on `editPointSample (k)` between two pieces (was the second piece's start).
+  The core test that said a moved fix join is "not touched" now says the opposite, with the as-made cases beside it.
+
 ## 4.2.30 - Find other versions across edit points and fixes (20 December 2026)
 
 - **Why it refused.** `showVersions` and the piece menu demanded one piece holding [from, to): `VersionsComponent` takes `passage` / `part`

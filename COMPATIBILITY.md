@@ -440,3 +440,11 @@ copies it like everything else, which is fine.
   - Still contract 3 (fermata 4.2.30, fermata:Live 0.10.59): nothing new is saved or read. `src/core/Playback.h`, `.cpp`:
     `segmentsForMatching` and `mixForMatching` - an Edit's pieces on chosen tracks mixed to one channel for take matching (fermata's Find
     other versions). New functions only; nothing that plays or records changed.
+  - Still contract 3 (fermata 4.2.31, fermata:Live 0.10.60): nothing new is saved or read. `src/core/TakeMatch.h`, `.cpp`: `PitchPrint`,
+    `pitchPrintOf`, `PitchOffset`, `pitchOffset` and `mixRange` - new; `analyseRange` reads through `mixRange` and gives what it gave.
+    `src/core/Retime.h`, `.cpp`: `PitchLine`, `Stream::pitch`, `Request::cents0 / cents1 / word`, three more arguments with defaults on
+    `makeFitPlan`, one each on `applyFit` and `stretch`; `stretch` without a pitch line runs the same steps as before (`stretchCore`).
+    Only fermata's Find other versions gives a pitch.
+    `src/core/Edit.h`: `EditDef::commitJoin` now also commits a join made by an offline fix when its crossfade has been moved off its
+    mark (the pieces' edges go to the middle of the crossfade; the sound is the same). A project saved by 4.2.31 and opened by an
+    older fermata reads the same and plays the same; an older project opened by 4.2.31 has such joins committed as it loads.

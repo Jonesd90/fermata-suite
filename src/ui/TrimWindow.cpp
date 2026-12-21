@@ -686,6 +686,16 @@ TrimComponent::TrimComponent (AppContext& a, const juce::Uuid& eid, const juce::
 
 void TrimComponent::checkStep (const juce::String& what)
 {
+    if (what == "fxjoin")                                                 // 4.2.31: the join line is on the middle of the crossfade, where the pieces' edges are
+    {
+        const auto rf = refs();
+        const bool both = rf.ok() && rf.A != nullptr && rf.B != nullptr;
+        const auto mid = both ? rf.e->editPointSample (rf.k) : (juce::int64) -1;
+        const bool ok = both && refSample == mid && rf.B->startSample == mid && rf.A->endSample() == mid;
+        juce::Logger::writeToLog ("check: fix join on its crossfade - in the Trim window the join line is at " + juce::String (refSample) + ", the crossfade's middle at " + juce::String (mid)
+                                  + (both ? ", the second piece starts at " + juce::String (rf.B->startSample) : juce::String (", no join")) + (ok ? " - as it should be" : " - WRONG"));
+        return;
+    }
     if (what == "waves")                                                  // 4.2.23: the waveforms' size is fixed - whatever is in view - and the two buttons change it for both streams
     {
         {   // a stop the Space watcher made is a stop by hand: with Loop lit, the audition does not start again
@@ -931,7 +941,11 @@ bool TrimComponent::writeBack (bool anchor)
 void TrimComponent::recentre()
 {
     const auto rf = refs();
-    if (rf.ok()) centreSample = refSample = rf.B != nullptr ? rf.B->startSample : rf.A->endSample();
+    // 4.2.31 (asked for on 21 December 2026: "I want the join mark to also be where the middle of the crossfade is, always please!"): between two
+    // pieces the join line goes on the middle of the crossfade - where the sound changes - which is also where the pieces' edges are (commitJoin).
+    // It was put on the second piece's start, which a fix join whose crossfade had been moved did not share. (The very start and end of the edit:
+    // the piece's own edge, as before.)
+    if (rf.ok()) centreSample = refSample = rf.A != nullptr && rf.B != nullptr ? rf.e->editPointSample (rf.k) : rf.B != nullptr ? rf.B->startSample : rf.A->endSample();
     waves->invalidate();
     syncScrollBar();
     describe();

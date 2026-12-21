@@ -963,6 +963,180 @@ int main()
         { std::atomic<bool> stop { true }; auto mono = mixForMatching (segs, ch, 0, 12 * S, R, &stop); CHECK (mono.size() == (size_t) (12 * S)); }
     }
 
+    SECTION ("4.2.31: the pitch between two performances of the same music (pitchPrintOf, pitchOffset), and a pitch line through the stretcher");
+    {
+        // a made-up choir: four voices of three singers, each singer with their own tuning and vibrato on every note; 'cents0' to 'cents1' is the
+        // whole choir's pitch from its start to its end, 'slow' its tempo (1.06: 6 % slower)
+        struct Chord { double at, len; int notes[4]; };
+        std::vector<Chord> score;
+        {
+            juce::Random rnd (77);
+            const int lo[4] = { 41, 50, 57, 62 }, hi[4] = { 55, 64, 72, 81 };
+            int n[4] = { 48, 55, 64, 72 };
+            for (double t = 0.0; t < 12.0;)
+            {
+                const double len = 0.7 + 0.6 * rnd.nextDouble();
+                Chord c; c.at = t; c.len = len;
+                for (int v = 0; v < 4; ++v) { n[v] = juce::jlimit (lo[v], hi[v], n[v] + rnd.nextInt (5) - 2); c.notes[v] = n[v]; }
+                score.push_back (c); t += len;
+            }
+        }
+        const double twoPi = juce::MathConstants<double>::twoPi;
+        auto choir = [&] (double seconds, double rate, double cents0, double cents1, double slow, int seed)
+        {
+            std::vector<float> x ((size_t) (seconds * slow * rate), 0.0f);
+            juce::Random rnd (seed);
+            for (auto& c : score)
+            {
+                const juce::int64 i0 = (juce::int64) (c.at * slow * rate), i1 = juce::jmin ((juce::int64) x.size(), (juce::int64) ((c.at + c.len) * slow * rate));
+                if (i1 <= i0) continue;
+                for (int note : c.notes)
+                    for (int singer = 0; singer < 3; ++singer)
+                    {
+                        const double detune = 14.0 * (rnd.nextDouble() - 0.5), vibRate = 4.8 + 1.4 * rnd.nextDouble(), vibDepth = 8.0 + 10.0 * rnd.nextDouble(),
+                                     vibPhase = twoPi * rnd.nextDouble(), amp = 0.6 + 0.4 * rnd.nextDouble(), base = 440.0 * std::pow (2.0, (note - 69) / 12.0);
+                        double part[8]; for (int k = 0; k < 8; ++k) part[k] = 1.0 / std::pow ((double) (k + 1), 0.9 + 0.6 * rnd.nextDouble());
+                        double phase = twoPi * rnd.nextDouble();
+                        for (juce::int64 i = i0; i < i1; ++i)
+                        {
+                            const double t = (double) (i - i0) / rate, u = (double) i / (double) x.size();
+                            const double f = base * std::pow (2.0, (cents0 + (cents1 - cents0) * u + detune + vibDepth * std::sin (twoPi * vibRate * t + vibPhase)) / 1200.0);
+                            phase += twoPi * f / rate;
+                            const double env = std::min ({ 1.0, t / 0.05, (double) (i1 - i) / (0.08 * rate) });
+                            double sum = 0.0;
+                            for (int k = 1; k <= 8 && f * k < 3600.0; ++k) sum += part[k - 1] * std::sin (k * phase);
+                            x[(size_t) i] += (float) (0.03 * amp * env * sum);
+                        }
+                    }
+            }
+            return x;
+        };
+        auto print = [] (const std::vector<float>& x, double rate) { return takematch::pitchPrintOf (x.data(), (juce::int64) x.size(), rate); };
+        const double R = 16000.0;
+        const auto a = choir (12.0, R, 0.0, 0.0, 1.0, 1);
+        const auto pa = print (a, R);
+        CHECK (std::abs (pa.frames() - 241) <= 1 && pa.first.size() == (size_t) pa.frames() + 1 && pa.cents.size() == pa.weight.size() && pa.cents.size() > 2000);
+        // one steady note: its partials are read to a fraction of a cent, wherever they fall between the bins
+        {
+            std::vector<float> tone ((size_t) (2 * R));
+            const double hz = 233.7;
+            for (size_t i = 0; i < tone.size(); ++i) tone[i] = (float) (0.2 * std::sin (twoPi * hz * (double) i / R) + 0.1 * std::sin (twoPi * 3.0 * hz * (double) i / R));
+            const auto pt = print (tone, R);
+            const int mid = pt.frames() / 2;
+            double worst = 0.0; int n = 0;
+            for (int i = pt.first[(size_t) mid]; i < pt.first[(size_t) mid + 1]; ++i, ++n)
+            {
+                const double c = pt.cents[(size_t) i], c1 = 1200.0 * std::log2 (hz / takematch::PitchPrint::kLowHz), c3 = 1200.0 * std::log2 (3.0 * hz / takematch::PitchPrint::kLowHz);
+                worst = juce::jmax (worst, juce::jmin (std::abs (c - c1), std::abs (c - c3)));
+            }
+            CHECK (n == 2 && worst < 0.2);
+        }
+        // the same music 6 % slower, 10 cents sharp at its start and 30 at its end: the line is found
+        {
+            const auto d = takematch::pitchOffset (pa, print (choir (12.0, R, 10.0, 30.0, 1.06, 2), R));
+            std::printf ("  (pitch check: +10 to +30 cents, 6 %% slower: measured %+.1f to %+.1f, spread %.1f, %d windows, agreement %.2f)\n", d.startCents, d.endCents, d.spread, d.windows, d.quality);
+            CHECK (d.measured && ! d.unsure && d.windows >= 20 && d.quality > 0.6);
+            CHECK (std::abs (d.startCents - 10.0) < 4.0 && std::abs (d.endCents - 30.0) < 4.0 && d.endCents - d.startCents > 10.0);
+            CHECK (std::abs (d.at (0.5) - d.mean()) < 1.0e-9 && d.most() == std::abs (d.endCents));
+        }
+        // itself: nothing, and a level line
+        {
+            const auto d = takematch::pitchOffset (pa, pa);
+            CHECK (d.measured && ! d.unsure && std::abs (d.startCents) < 0.2 && d.startCents == d.endCents && d.quality > 0.99);
+        }
+        // five seconds, 40 cents flat all the way, 5 % faster, other singers: one figure (too short for a line)
+        const std::vector<float> a5 (a.begin(), a.begin() + (long) (5 * R));
+        {
+            const auto d = takematch::pitchOffset (print (a5, R), print (choir (5.0, R, -40.0, -40.0, 0.95, 3), R));
+            std::printf ("  (pitch check: 40 cents flat over 5 s: measured %+.1f, spread %.1f, %d windows)\n", d.startCents, d.spread, d.windows);
+            CHECK (d.measured && ! d.unsure && d.startCents == d.endCents && std::abs (d.startCents + 40.0) < 3.0);
+        }
+        // the same pitch, other singers: within what is left alone
+        {
+            const auto d = takematch::pitchOffset (print (a5, R), print (choir (5.0, R, 0.0, 0.0, 1.0, 6), R));
+            CHECK (d.measured && d.most() < takematch::kPitchLeaveAlone);
+        }
+        // one second: an answer, marked unsure. Silence: none. Further off than is looked for (150 cents): no confident answer
+        {
+            const std::vector<float> a1 (a.begin(), a.begin() + (long) R);
+            const auto d = takematch::pitchOffset (print (a1, R), print (choir (1.0, R, 25.0, 25.0, 1.0, 4), R));
+            CHECK (d.measured && d.unsure && std::abs (d.mean() - 25.0) < 15.0);
+            const std::vector<float> quiet ((size_t) (3 * R), 0.0f);
+            CHECK (! takematch::pitchOffset (pa, print (quiet, R)).measured && ! takematch::pitchOffset (print (quiet, R), pa).measured);
+            CHECK (print (quiet, R).cents.empty() && takematch::pitchPrintOf (nullptr, 0, R).empty());
+            const auto beyond = takematch::pitchOffset (print (a5, R), print (choir (5.0, R, 150.0, 150.0, 1.0, 5), R));
+            CHECK (! beyond.measured || beyond.unsure);
+        }
+        // the pitch line through the stretcher (retime::stretch): the length exact, the tempo as asked, the pitch where the line says - to a cent
+        // or so, as the original is read faster or slower (the stretch library's own pitch change left a chord's low partials up to 10 cents out)
+        {
+            const juce::int64 n = (juce::int64) a.size();
+            retime::ReadFn read = [&] (juce::int64 start, int cnt, std::vector<std::vector<float>>& out)
+            {
+                for (int i = 0; i < cnt; ++i) { const auto at = start + i; if (at >= 0 && at < n) out[0][(size_t) i] = a[(size_t) at]; }
+            };
+            std::vector<float> made;
+            retime::WriteFn write = [&] (const std::vector<std::vector<float>>& blk, int cnt, juce::int64) { made.insert (made.end(), blk[0].begin(), blk[0].begin() + cnt); return true; };
+            retime::TimeMap map; map.t0 = 0.0; map.t1 = (double) n; map.S = 1.05; map.uniform = true;
+            const juce::int64 outB = (juce::int64) std::llround (1.05 * (double) n);
+            // 5 % slower, 10 cents down at the start to 30 down at the end
+            const retime::PitchLine line { 0.0, (double) n, -10.0, -30.0 };
+            CHECK (retime::stretch (1, R, map, 0, outB, read, write, {}, {}, &line).isEmpty() && (juce::int64) made.size() == outB);
+            auto d = takematch::pitchOffset (pa, print (made, R));
+            std::printf ("  (pitch check: stretched 5 %% with a line of -10 to -30 cents: measured %+.1f to %+.1f)\n", d.startCents, d.endCents);
+            CHECK (d.measured && ! d.unsure && std::abs (d.startCents + 10.0) < 1.5 && std::abs (d.endCents + 30.0) < 1.5);
+            // no line: the pitch as it was (as before 4.2.31)
+            made.clear();
+            CHECK (retime::stretch (1, R, map, 0, outB, read, write).isEmpty() && (juce::int64) made.size() == outB);
+            d = takematch::pitchOffset (pa, print (made, R));
+            CHECK (d.measured && d.most() < 1.5);
+            // the tempo untouched, 50 cents up
+            made.clear(); map.S = 1.0;
+            const retime::PitchLine up { 0.0, (double) n, 50.0, 50.0 };
+            CHECK (retime::stretch (1, R, map, 0, n, read, write, {}, {}, &up).isEmpty() && (juce::int64) made.size() == n);
+            d = takematch::pitchOffset (pa, print (made, R));
+            std::printf ("  (pitch check: 50 cents up, tempo untouched: measured %+.1f to %+.1f)\n", d.startCents, d.endCents);
+            CHECK (d.measured && ! d.unsure && std::abs (d.mean() - 50.0) < 1.0 && d.startCents == d.endCents);
+            // ... and every partial of a steady chord by the same 20 cents down, the lowest ones too
+            {
+                std::vector<float> chord ((size_t) (4 * R));
+                const double hz[3] = { 196.0, 246.94, 293.66 };
+                for (size_t i = 0; i < chord.size(); ++i) { double v = 0.0; for (double f : hz) for (int k = 1; k <= 6; ++k) v += std::sin (twoPi * f * k * (double) i / R) / k; chord[i] = (float) (0.05 * v); }
+                const juce::int64 cn = (juce::int64) chord.size();
+                retime::ReadFn readChord = [&] (juce::int64 start, int cnt, std::vector<std::vector<float>>& out)
+                {
+                    for (int i = 0; i < cnt; ++i) { const auto at = start + i; if (at >= 0 && at < cn) out[0][(size_t) i] = chord[(size_t) at]; }
+                };
+                made.clear();
+                retime::TimeMap level; level.t0 = 0.0; level.t1 = (double) cn; level.S = 1.0; level.uniform = true;
+                const retime::PitchLine down { 0.0, (double) cn, -20.0, -20.0 };
+                CHECK (retime::stretch (1, R, level, 0, cn, readChord, write, {}, {}, &down).isEmpty() && (juce::int64) made.size() == cn);
+                const auto p0 = print (chord, R), p1 = print (made, R);
+                const int f = p0.frames() / 2;
+                double worst = 0.0; int n = 0;
+                for (int i = p0.first[(size_t) f]; i < p0.first[(size_t) f + 1]; ++i, ++n)
+                {
+                    double nearest = 1.0e9;
+                    for (int j = p1.first[(size_t) f]; j < p1.first[(size_t) f + 1]; ++j) nearest = juce::jmin (nearest, (double) std::abs (p1.cents[(size_t) j] - p0.cents[(size_t) i] + 20.0f));
+                    worst = juce::jmax (worst, nearest);
+                }
+                std::printf ("  (pitch check: a steady chord 20 cents down: %d partials, the one furthest out by %.2f cents)\n", n, worst);
+                CHECK (n >= 12 && worst < 3.5);
+            }
+        }
+        // mixRange: a take's files mixed as analyseRange mixes them
+        {
+            auto dir = tmp.getChildFile ("pitchmix"); dir.createDirectory();
+            auto f1 = makeConstWav (dir.getChildFile ("one.wav"), 0.5, 2), f2 = makeConstWav (dir.getChildFile ("two.wav"), 0.25, 2);
+            juce::AudioFormatManager fm; registerAudioFormats (fm);
+            double rate = 0.0;
+            const auto m = takematch::mixRange (fm, { { f1, 0 }, { f2, 24000 } }, 12000, 60000, &rate);
+            CHECK (rate == 48000.0 && m.size() == 48000);
+            if (m.size() == 48000) CHECK (std::abs (m[100] - 0.25f) < 1.0e-4f && std::abs (m[30000] - 0.375f) < 1.0e-4f);      // (the second file starts at take sample 24000)
+            CHECK (takematch::mixRange (fm, { { dir.getChildFile ("none.wav"), 0 } }, 0, 100, &rate).empty() && rate == 0.0);
+        }
+    }
+
     SECTION ("strip outputs: main Ext Bus, a chosen bus, off");
     {
         Project q;
@@ -9082,14 +9256,36 @@ int main()
             const auto nb = e.regions[1].fadeInBegin(), na = e.regions[0].fadeOutFinish();
             CHECK (nb == before.regions[1].fadeInBegin() && na == before.regions[0].fadeOutFinish());       // the fades stayed at the same times
         }
-        // not touched: a join made by an offline fix, and a join with silence between the pieces
+        // 4.2.31: a join made by an offline fix ("fx") is committed too once its crossfade has been moved away from its mark (here 0.2 s later, in
+        // the Trim window: the mark used to stay behind, and the edit and Trim windows drew the join where the sound did not change) - the same
+        // sound; as the fix made it (the crossfade centred on the mark, or lying against it inside the corrected audio) it is left alone
         {
             EditDef e; e.sampleRate = 48000.0;
             e.regions.push_back (mk (0, 48000 * 10, 0)); e.regions.push_back (mk (48000 * 20, 48000 * 10, 48000 * 10));
             e.setDefaultJoinFades (1);
-            e.regions[0].outStart += 0.2; e.regions[0].outEnd += 0.2; e.regions[1].inStart += 0.2; e.regions[1].inEnd += 0.2;
             e.regions[1].fixIn = true; e.regions[0].fixOut = true;
-            CHECK (e.commitAllJoins() == 0);
+            CHECK (e.isFixJoin (1) && e.commitAllJoins() == 0);                                             // centred on the mark
+            {
+                EditDef inside = e;                                                                         // the crossfade begins at the mark (30 ms, all of it inside the corrected piece)
+                inside.regions[0].outStart = 0.0; inside.regions[0].outEnd = 0.03; inside.regions[1].inStart = 0.0; inside.regions[1].inEnd = 0.03;
+                CHECK (inside.editPointSample (1) != inside.regions[1].startSample && inside.commitAllJoins() == 0 && inside.regions[1].startSample == 48000 * 10);
+                EditDef ends = e;                                                                           // ... or ends at it (the ReTimEr's)
+                ends.regions[0].outStart = -0.03; ends.regions[0].outEnd = 0.0; ends.regions[1].inStart = -0.03; ends.regions[1].inEnd = 0.0;
+                CHECK (ends.commitAllJoins() == 0 && ends.regions[1].startSample == 48000 * 10);
+            }
+            e.regions[0].outStart += 0.2; e.regions[0].outEnd += 0.2; e.regions[1].inStart += 0.2; e.regions[1].inEnd += 0.2;
+            {
+                EditDef moved = e;
+                const auto J = moved.editPointSample (1);
+                CHECK (J == 48000 * 10 + 9600 && moved.commitAllJoins() == 1);
+                CHECK (moved.regions[0].endSample() == J && moved.regions[1].startSample == J && moved.regions[1].srcIn == 48000 * 20 + 9600 && moved.isFixJoin (1));
+                CHECK (moved.regions[1].fadeInBegin() == e.regions[1].fadeInBegin() && moved.regions[0].fadeOutFinish() == e.regions[0].fadeOutFinish());
+                CHECK (same (e, moved, 0, 48000 * 40) && moved.commitAllJoins() == 0);                      // the same sound; done once, done
+                EditDef earlier = e;                                                                        // ... and moved 0.4 s the other way (0.2 s before the mark)
+                earlier.regions[0].outStart -= 0.4; earlier.regions[0].outEnd -= 0.4; earlier.regions[1].inStart -= 0.4; earlier.regions[1].inEnd -= 0.4;
+                const EditDef was = earlier;
+                CHECK (earlier.commitAllJoins() == 1 && earlier.regions[1].startSample == 48000 * 10 - 9600 && same (was, earlier, 0, 48000 * 40));
+            }
             e.regions[1].fixIn = false; e.regions[0].fixOut = false;
             // 4.2.20: silence is when the SOUND does not meet. Here the pieces' own edges are 100 samples apart, but both fades lie 0.2 s later and
             // still cross: the audio is handed over in a crossfade, so it is a join and is committed (this used to be left as "silence between them" -
@@ -12969,6 +13165,48 @@ int main()
             CHECK (makeFitPlan (e, piece ("L", 0, 8, 11), from, to, 2.0, dir, len60, isLtc).error.contains ("too far"));
             CHECK (! makeFitPlan (e, v, to, to, 2.0, dir, len60, isLtc).ok());
             CHECK (e.regions.size() == 3 && e.regions[2].startSample == sec (30) && e.markers[1].seconds == 25.0);
+        }
+        // 4.2.31 - and its pitch matched in the same pass (Find other versions' "Match pitch"): a line of cents over the version's own time
+        {
+            auto e = editOf ({ piece ("A", 0, 5, 10), piece ("B", 10, 20, 20), piece ("C", 30, 2, 10) });
+            e.markers.push_back ({ juce::Uuid(), "after", 25.0 });
+            const juce::int64 from = sec (14), to = sec (19);
+            const auto v = piece ("V", 0, 8, 6);
+            // made to fit AND tuned: the plan as it was, with the line from mark 1 to the version's own end; held in the extra audio either side
+            const auto p = makeFitPlan (e, v, from, to, 2.0, dir, len60, isLtc, -18.0, -27.0);
+            CHECK (p.ok() && p.delta == -sec (1) && p.streams.size() == 1 && p.retimed.size() == 1);
+            if (p.ok() && p.streams.size() == 1)
+            {
+                const auto& pl = p.streams[0].pitch;
+                CHECK (pl.active() && pl.t0 == (double) from && pl.t1 == (double) (from + sec (6)) && pl.c0 == -18.0 && pl.c1 == -27.0);
+                CHECK (pl.centsAt ((double) (from - sec (1))) == -18.0 && pl.centsAt ((double) (from + sec (3))) == -22.5 && pl.centsAt ((double) (from + sec (9))) == -27.0);
+                CHECK (std::abs (pl.factorAt ((double) from) - std::pow (2.0, -18.0 / 1200.0)) < 1.0e-12);
+                auto x = e; applyFit (x, v, from, to, p);
+                CHECK (x.regions.size() == 5 && x.regions[2].endSample() == to && x.regions[4].startSample == sec (30) && x.markers[0].seconds == 25.0);      // nothing after it moved
+                if (x.regions.size() == 5) CHECK (x.regions[2].takeName.contains ("retimed fit") && x.regions[2].takeName.contains ("pitch -18c to -27c"));
+            }
+            // a plan without cents has no line (as before 4.2.31)
+            CHECK (! makeFitPlan (e, v, from, to, 2.0, dir, len60, isLtc).streams.at (0).pitch.active());
+            // tuned only: its own length, the speed untouched; everything after it moves as a plain version moves it
+            const auto t = makeFitPlan (e, v, from, to, 2.0, dir, len60, isLtc, 12.0, 12.0, false);
+            CHECK (t.ok() && t.delta == 0 && t.map.S == 1.0 && t.streams.size() == 1 && t.retimed.size() == 1);
+            if (t.ok() && t.streams.size() == 1)
+            {
+                CHECK (t.streams[0].pitch.c0 == 12.0 && t.streams[0].pitch.c1 == 12.0 && t.streams[0].outB - t.streams[0].outA == t.streams[0].b - t.streams[0].a);
+                auto x = e; applyFit (x, v, from, to, t, false);
+                CHECK (x.regions.size() == 5);
+                if (x.regions.size() == 5)
+                {
+                    CHECK (x.regions[2].startSample == from && x.regions[2].endSample() == from + sec (6) && x.regions[2].id == t.retimed[0]);
+                    CHECK (x.regions[3].startSample == from + sec (6) && x.regions[4].startSample == sec (31) && x.markers[0].seconds == 26.0);
+                    CHECK (x.regions[2].takeName.contains ("(tuned +12c)") && x.regions[2].files.size() == 2 && x.regions[2].files[0].file.getParentDirectory() == dir);
+                }
+            }
+            // nothing to change: refused; more than a whole tone: held to it
+            CHECK (! makeFitPlan (e, v, from, to, 2.0, dir, len60, isLtc, 0.0, 0.0, false).ok());
+            const auto wide = makeFitPlan (e, v, from, to, 2.0, dir, len60, isLtc, 900.0, -900.0);
+            CHECK (wide.ok() && wide.streams.size() == 1 && wide.streams.at (0).pitch.c0 == kPitchMost && wide.streams.at (0).pitch.c1 == -kPitchMost);
+            CHECK (e.regions.size() == 3 && e.regions[2].startSample == sec (30));
         }
         // a fix join inside: the two sides are made again TOGETHER (read through the fix's own crossfade), so no copy of the same sound meets another
         {

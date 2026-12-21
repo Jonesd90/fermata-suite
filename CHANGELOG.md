@@ -6,6 +6,118 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.2.31
+Built 21 December 2026 (the conversation for both programs; built with Claude Fable). The pitch auditioning tool: Find other versions measures
+how sharp or flat every version is against the marked part, can tune a version to it as it goes in, and makes the versions' audio ahead of
+listening. And a join whose crossfade was moved away from it - an "fx" join - now sits on the middle of its crossfade, like every other.
+
+Planned on 20 December 2026: "Could we also look at pitch - when doing right click of a 1/2 selection and it brings up a list of other
+possibilities from the Take window, we currently have the option to make the speed change so that it fits the speed of the track already in
+there. Could you please investigate how fesable it would be to make any pitch discrepencies work too? Like if the other takes are slightly
+sharper or flatter, fermata could pitch adjust it to make it fit, the user would get the choice to have it done automatically or manually.
+I think also there should be a tick box to have 'audition at changed pitch & tempo' so the user can audition the takes in place as it were.
+Though I assume this could take a lot of time to process so perhaps each possible version should have this as a seperate sort of build it so
+I can listen at correct pitch and timing?" - and on 21 December: "Can we now build the part of this that needed Fable?" - "Build it".
+
+Asked for on 21 December 2026, with a video: "I am still having trouble with how the edit or 'join' line that fermata shows is displayed.
+The fx mark is at the correct point: the middle of where the In and Out streams are. BUT this 'join' line in the trim window, and the place
+where the two audio regions seem to change, is wrong. In this case it comes a little before where the actual crossfade is. Why is this, and
+can we make it so that it displays in the correct place" - "I want the join mark to also be where the middle of the crossfade is, always
+please!" - "build it".
+
+**How it was (the join).** Every join has a mark - where the second piece begins - and a crossfade kept separately, which the Trim window
+can move away from the mark. For an ordinary edit point the mark is moved onto the middle of the crossfade after every change (the sound
+stays the same sample for sample). A join made by an offline fix ("fx") was left out of that altogether. In the video such a join had its
+crossfade 509 to 771 ms after its mark: the edit window changed regions, and the Trim window drew its "join" line, half a second before
+the sound changed; only the fx mark was on the crossfade.
+
+- **An fx join whose crossfade has been moved away from its mark is put on the middle of the crossfade**, as edit points are: the
+  pieces' edges in the edit window, the fx mark and the Trim window's join line agree. The sound does not change. It happens at once
+  for the joins already in a project, when it is opened.
+- **The Trim window's "join" line** (and its 0 ms) goes on the middle of the crossfade whenever it is put on the join - on opening,
+  on going to another join, and with Centre on join. It used to go on the start of the second piece.
+- **Left as it is:** an fx join exactly as the fix made it. There the crossfade lies against the mark on purpose - inside the corrected
+  audio, 30 ms long (60 ms where the ReTimEr hands back) - so the mark is at most half of that, 15 ms (30 ms), from its middle. Moving it
+  would take that much off the fixed stretch each time the same stretch was fixed again.
+
+**How it was (the pitch).** Find other versions could make a version fit the marked part's tempo (Make it fit, 4.2.16), but a version from a take
+where the choir had sunk, or was sharper, went in at its own pitch: the join was heard. Nothing said how far apart the two were. The
+fitted audio was made only when Audition or Use was pressed, one version at a time, and nothing else could be listened to meanwhile.
+
+- **Every version's pitch is measured** against the marked part, on a thread of its own, one version after another, and shown on its
+  line: "pitch +18 c, drifting to +27" - the version is 18 cents sharp where the marked part starts and 27 where it ends. One figure
+  when it does not drift. "(unsure - check by ear)" when there is under a second and a half of music to go by or the measurement
+  does not agree with itself; "could not be measured" when there is nothing to go by. The marked part is measured as the edit plays it
+  (its fixes and edit points included), on the main microphones, as the search listens to it.
+- **How it is measured.** Twenty times a second, every partial that stands out of the sound between 120 Hz and 3.4 kHz is read to a
+  fraction of a cent (from how its phase turns, not from which bin of the spectrum it fell in). Over two seconds at a time, all the
+  partials of each performance make a picture of which pitches sounded; the version's picture is slid over the marked part's, and the
+  slide at which they agree best is the difference there - every voice and every partial at once, with no need to know the notes. A
+  line is drawn through those answers, counting the ones nearest the two joins most. It follows a drift only when the music is at
+  least 6 seconds and the drift is more than the answers' own scatter.
+- **Match pitch** (a tick box under Make it fit): a version goes in tuned to the marked part, by its measured line - or by the cents
+  set by hand in the box on its line. A difference under 5 cents is left alone. With Make it fit ticked too, tempo and pitch are done
+  in one pass; on its own, the version keeps its own tempo and length (everything after it moves, as a version always did) and only
+  its pitch moves. "Extra each side" applies to both. It moves the whole version - the choir's tuning as a whole - not single notes
+  or singers: that stays the ReHarmoniSer's work.
+- **The cents box on each line** says "auto" (the measured line is used). Click and type a figure - "-20" lowers the version by 20
+  cents - or nudge it a cent at a time with - and +; type "auto", or clear it, to follow the measurement again. Up to 200 cents either
+  way.
+- **How the pitch is moved.** As a tape machine moves it: the take is read a little faster or slower, which moves every partial of
+  every voice by exactly the same interval and keeps the microphones' samples side by side; the stretcher (Signalsmith Stretch, as in
+  the ReTimEr) then takes up the difference in length. The stretch library can move the pitch itself, and that was built and
+  measured first: in a chord's low notes it moved single partials by as little as half of what was asked (10 cents out on a 20 cent
+  change), so it is not used.
+- **Prepare** (on each line) and **Prepare all** make the versions' audio ahead of listening - fitted, tuned or both, whatever is
+  ticked - one after another in the background. A line's button says how far it is ("43 %"), "Queued", "Measuring", then "Ready".
+  The ones that are ready are auditioned while the rest are made. Audition or Use of a version that is not made yet makes it first,
+  ahead of the queue, and plays it (or puts it in) as soon as it is there.
+- **Stop** stops what is playing. With nothing playing it cancels the audio that is being made and what waits to be made.
+- **Nothing is measured or made while Rec is on or a track is armed**: the lines say so, and it carries on by itself afterwards.
+  Pressing Audition, Use or Prepare for a version that has to be made while Rec is on asks first, as the ReTimEr does. (Make it fit
+  used to start regardless.)
+- **The list** has two lines of text for each version (the take, the place and the match; its tempo and pitch and what will be done
+  about them), and the window is wider and taller for it (920 x 640).
+- **The new pieces and files** are named for what was done: "(retimed fit 104.2%, pitch -18c to -27c)", or "(tuned -18c)" when only the
+  pitch moved.
+- **The help page** of the edit window says so.
+- **Shared:** `src/core/Edit.h` - `EditDef::commitJoin` also commits a fix join whose mark no longer lies within its crossfade.
+  `src/core/TakeMatch.h`, `.cpp` - `PitchPrint`, `pitchPrintOf`, `PitchOffset`, `pitchOffset` (the measurement) and
+  `mixRange` (a take's files mixed to one channel; `analyseRange` now reads through it, unchanged in what it gives);
+  `src/core/Retime.h`, `.cpp` - `PitchLine`, `Stream::pitch`, `Request::cents0 / cents1 / word`, the cents and `fitTempo` of
+  `makeFitPlan` and `applyFit`, and the `pitch` of `stretch`. A plan with no cents is made and rendered exactly as before.
+
+### Checked here
+- The core tests, all of them (ALL TESTS PASSED), with these new parts:
+  - **The measurement**, on made-up choirs (four voices of three singers, every singer with their own tuning and vibrato): the same
+    music 6 % slower and 10 cents sharp at its start, 30 at its end, measured as +8.7 to +31.7; 40 cents flat over five seconds and
+    5 % faster, measured as -40.4; the same pitch sung by other singers, within what is left alone; a performance against itself, 0;
+    one second of music, an answer marked unsure; silence, none; 150 cents off (further than is looked for), no confident answer. A
+    steady note is read to under a fifth of a cent wherever it falls between the spectrum's bins.
+  - **The pitch through the stretcher**: 5 % slower with a line from 10 cents down to 30 down, measured afterwards as -10.1 to -29.3,
+    the length exact to the sample; no line, the pitch as it was; the tempo untouched and 50 cents up, measured +50.4; a steady
+    three-note chord 20 cents down, every one of its 16 partials within 2.6 cents of that (with the stretch library's own pitch change,
+    tried first, the three lowest came out about 10 cents short).
+  - **The plans**: made to fit and tuned in one plan (the line from the first join to the version's end, held in the extra audio
+    either side; nothing after it moves; the piece named for both); tuned only (its own length, everything after it moved as for a plain
+    version, named "tuned"); nothing to change, refused; more than a whole tone, held to it.
+  - **The join**: a fix join whose crossfade was moved 0.2 s after its mark, or 0.2 s before it, is committed - the pieces' edges on
+    the middle of the crossfade, the fades at the same times, the sound the same sample for sample, and nothing more to do the second
+    time; a fix join as the fix made it (centred, or the crossfade beginning or ending at the mark) is left.
+- The windows, built and opened off screen at 1920 x 1040 and 1280 x 720 on the check project, checking themselves in the log, none
+  wrong: **Find other versions** with both boxes ticked and Prepare all pressed - all 10 lines measured, the 4 that needed audio made,
+  every line Ready, nothing failed (the picture was looked at: two lines of text a version, the cents box with - and +, Prepare,
+  Audition, Use this one; the window fits both screens); across an edit point, as in 4.2.30; **the Trim window** on a fix join whose
+  crossfade had been moved a third of a second: the pieces' edges went onto the crossfade's middle with the fades where they were, and
+  the join line is on that middle (the picture was looked at); the Trim window's own undo and Write Back, as before. (The check
+  project's takes are copies of one made-up recording: every pitch there is 0, so the tuning was only heard by the tests above.)
+- Every window file compiling, the Windows code check, the key map check, compatibility and fermata:Live's recorder tests: all passed.
+- A Python prototype of the measurement on harder made-up choirs (reverb, rubato, wide vibrato) before it was written: see the notes.
+- **Not checked here:** real takes, and listening. Whether a tuned version sits well at its joins, and how the stretcher sounds on
+  twenty real microphones, can only be judged by ear. The measurement has not met a real choir yet.
+- **Seen, not changed:** the join in the video is between two different takes, yet fermata calls it a fix join (no edit number, "fx"):
+  the second piece still carries the fix mark of a repaired piece that used to stand before it. Asked about separately.
+
 ## 4.2.30
 Built 20 December 2026 (the conversation for both programs). Find other versions works on a marked part that runs across edit points, or over
 a ReTouch, ReHarmoniSer or other fix.

@@ -82,6 +82,24 @@ struct TimeMap
     static double F (double x) noexcept { x = juce::jlimit (0.0, 1.0, x); return 0.5 * x - std::sin (juce::MathConstants<double>::pi * x) / juce::MathConstants<double>::twoPi; }
 };
 
+/** fermata 4.2.31 (Find other versions, "Match pitch"): how far a stream's pitch is moved while it is made again, in cents, along the ORIGINAL
+    timeline - c0 at t0, c1 at t1, a straight line between, held beyond (the extra audio either side of a version keeps the pitch of its join).
+    Done in the same pass as the tempo, every channel together: the original is read faster or slower, as a tape machine would (every partial
+    of every voice moves by exactly the same interval), and the stretcher takes up the difference in length (see stretch in Retime.cpp).
+    Nothing when both are 0. */
+struct PitchLine
+{
+    double t0 = 0.0, t1 = 0.0, c0 = 0.0, c1 = 0.0;
+    bool active() const noexcept { return c0 != 0.0 || c1 != 0.0; }
+    double centsAt (double t) const noexcept
+    {
+        if (t1 <= t0) return c0;
+        return c0 + (c1 - c0) * juce::jlimit (0.0, 1.0, (t - t0) / (t1 - t0));
+    }
+    double factorAt (double t) const noexcept { return std::pow (2.0, centsAt (t) / 1200.0); }
+};
+constexpr double kPitchMost = 200.0;                          // cents either way: the most a version is moved (a whole tone)
+
 // ============================================================================================== what the window asks for, and the plan
 constexpr double kStretchMin = 0.5, kStretchMax = 2.0;        // the stretch (new length / old) of the held part: the library is clean within this
 constexpr double kFixFade = 0.030;                            // the crossfade where the retimed audio starts inside a take (the two are the same sound there)
@@ -99,6 +117,8 @@ struct Request
     double rampIn = 0.0, rampOut = 0.0;    // seconds of the original (marks only)
     juce::String label;                    // what the new pieces and files are called after, e.g. "105.0%"
     double handle = -1.0;                  // 4.2.16, whole piece: seconds of the take made again beyond each edit point (below 0: kHandleWhole)
+    double cents0 = 0.0, cents1 = 0.0;     // 4.2.31, whole piece: its pitch is moved by this at its start and at its end (PitchLine); not its overdubs'
+    juce::String word;                     // 4.2.31: what the new pieces and files say was done ("retimed" when empty)
 };
 
 /** One file a stream reads: one piece's audio on one track. Virtual time t reads take sample srcIn + (t - start). A piece joined to its neighbour
@@ -128,6 +148,7 @@ struct Stream
     juce::int64 a = 0, b = 0;              // what is read (original timeline)
     juce::int64 outA = 0, outB = 0;        // what is made (new timeline): sample 0 of the new files is outA
     TimeMap audio;                         // how its audio is stretched
+    PitchLine pitch;                       // 4.2.31: and how its pitch is moved (nothing, unless a version is being matched)
     std::vector<StreamTrack> tracks;
     juce::String what;                     // its name, for messages
     int channels() const { int n = 0; for (auto& t : tracks) n += t.numChannels; return n; }
@@ -175,13 +196,18 @@ Plan makePlan (const EditDef& e, const Request& q, const juce::File& folder, con
     The version (a piece of another take, 'version') takes the place of timeline samples [from, to) and is retimed as a whole piece - evenly, every
     track through one stretcher, the pitch as it was - to last exactly to - from: nothing after it moves. 'handleSeconds' of its take either side
     are made again with it (as far as the take goes), so both new edit points can still be trimmed or moved over music at the fitted tempo.
-    makeFitPlan works it all out on a copy (any thread; the files are named, not made: renderStreams makes them); applyFit puts it into the edit. */
+    makeFitPlan works it all out on a copy (any thread; the files are named, not made: renderStreams makes them); applyFit puts it into the edit.
+    4.2.31 - AND ITS PITCH MATCHED ("if the other takes are slightly sharper or flatter, fermata could pitch adjust it to make it fit"): 'cents0'
+    and 'cents1' move the version's pitch by that much where the marked part starts and where it ends (a line between; see PitchLine), in the
+    same pass. 'fitTempo' false: the version keeps its own length - only its pitch is moved - and goes in as a version always did, everything
+    after it moving by the difference in length. */
 Plan makeFitPlan (const EditDef& e, const EditRegion& version, juce::int64 from, juce::int64 to, double handleSeconds, const juce::File& folder,
-                  const FileLength& length, const IsLtc& isLtc);
+                  const FileLength& length, const IsLtc& isLtc, double cents0 = 0.0, double cents1 = 0.0, bool fitTempo = true);
 /** Puts a fit plan (made from this same edit, version, from and to) into the edit. What does not belong to the replaced music is exactly where it
     was: the markers, the bar marks, the feedback, marks 1 - 2, the playhead, the volume areas (the pieces, overdubs and automation after the part
-    come back to their places by the plan itself). */
-void applyFit (EditDef& e, const EditRegion& version, juce::int64 from, juce::int64 to, const Plan& p);
+    come back to their places by the plan itself). 'fitTempo' false (4.2.31, a plan made so: only the pitch was moved): the version went in at its
+    own length, so what lies after it is where replaceRangeRippled put it. */
+void applyFit (EditDef& e, const EditRegion& version, juce::int64 from, juce::int64 to, const Plan& p, bool fitTempo = true);
 /** Puts a plan (made from this same edit) into the edit: its pieces and overdubs, the automation points (each stays on its music), the insert point (by the
     piece it was before). Marks 1 - 2 are not moved (they stay what the person marked, also after an Undo). */
 void applyPlan (EditDef& e, const Plan& p);
@@ -199,5 +225,5 @@ using ReadFn = std::function<void (juce::int64 start, int n, std::vector<std::ve
 using WriteFn = std::function<bool (const std::vector<std::vector<float>>& block, int n, juce::int64 at)>;
 /** Stretches the audio through 'map' and delivers exactly [outA, outB) of the new timeline (every channel through one stretcher). */
 juce::String stretch (int numChannels, double sampleRate, const TimeMap& map, juce::int64 outA, juce::int64 outB, const ReadFn&, const WriteFn&,
-                      const std::function<bool()>& cancelled = {}, const std::function<void (double)>& progress = {});
+                      const std::function<bool()>& cancelled = {}, const std::function<void (double)>& progress = {}, const PitchLine* pitch = nullptr);
 }} // namespace td::retime

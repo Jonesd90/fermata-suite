@@ -2000,16 +2000,28 @@ struct EditDef
     /** Puts the boundary between the two pieces of join k (the point where the audio is "handed over") exactly in the middle of the crossfade, which is where the edit point flag is.
         The fades keep their ABSOLUTE times and each piece keeps reading the same file samples at the same timeline times, so the sound is sample-for-sample the same; only the pieces' edges
         (and so the piece names, the click line of the spectrogram, which take an offline fix opens, ...) move to where the edit really is.
-        Does nothing for joins made by offline fixes, for pieces waiting for processed audio, joins with silence between them, pieces that overlap by more than
+        Does nothing for pieces waiting for processed audio, joins with silence between them, pieces that overlap by more than
         their crossfade (4.2.2: the fade-in reaching back before the piece before begins, or the fade-out running on past the piece after ends), or when a
         piece would become too short / run out of audio.
+        A JOIN MADE BY AN OFFLINE FIX ("fx") used to be left alone altogether. 4.2.31 (asked for on 21 December 2026, with a video of a fix join whose
+        crossfade had been moved half a second after its mark in the Trim window: "this 'join' line in the trim window, and the place where the two
+        audio regions seem to change, is wrong ... it comes a little before where the actual crossfade is" - "I want the join mark to also be where
+        the middle of the crossfade is, always please!"): it is committed like any other once its crossfade has been moved AWAY from its mark - the
+        mark no longer lies within the crossfade. A fix join as the fix made it is still left: there the crossfade lies against the mark on purpose
+        (inside the corrected audio, which may start exactly at the piece: keepFixFadesInside), at most half a crossfade off its middle, and moving
+        the mark would take that much off the fixed stretch every time the same stretch was fixed again.
         Returns the number of samples the boundary moved (0 = nothing changed). */
     juce::int64 commitJoin (int k)
     {
         const int n = (int) regions.size();
-        if (k < 1 || k >= n || isFixJoin (k)) return 0;
+        if (k < 1 || k >= n) return 0;
         auto& a = regions[(size_t) k - 1]; auto& b = regions[(size_t) k];
         if (a.waiting.active() || b.waiting.active()) return 0;
+        if (isFixJoin (k))
+        {
+            const auto lo = juce::jmin (a.fadeOutBegin(), b.fadeInBegin()), hi = juce::jmax (a.fadeOutFinish(), b.fadeInFinish());
+            if (b.startSample >= lo && b.startSample <= hi && a.endSample() >= lo && a.endSample() <= hi) return 0;      // (as the fix made it)
+        }
         // Silence between them: not a handover. 4.2.20 (asked on 15 December 2026, with a video: "in the edit window it shows a big gap at
         // crossfade No.7. However, when I load it in the trim editor it shows it's covered (AND sounds like it is shown in the trim editor)"):
         // silence is when the SOUND of the two does not meet - the piece before has faded out before the piece after begins to fade in. It was

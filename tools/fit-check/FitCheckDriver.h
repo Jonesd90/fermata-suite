@@ -161,6 +161,14 @@ public:
                 if (app.showVersions) app.showVersions (edit, M);
                 juce::Timer::callAfterDelay (8000, [] { if (auto* v = findVersionsWindow()) v->checkStep ("across"); else juce::Logger::writeToLog ("check: find other versions across an edit point - the window did not open - WRONG"); });
             }, {}, false, 9000);
+            // 4.2.31: Make it fit and Match pitch ticked, Prepare all pressed: every line's pitch measured, every version's audio made
+            add ("versions-pitch", [this, edit, M]
+            {
+                for (auto& w : app.project.takeWindows) w->takeMatching = true;
+                mark (edit); if (app.showVersions) app.showVersions (edit, M);
+                juce::Timer::callAfterDelay (6000, [] { if (auto* v = findVersionsWindow()) v->checkStep ("pitch-on"); });
+                juce::Timer::callAfterDelay (40000, [] { if (auto* v = findVersionsWindow()) v->checkStep ("pitch"); else juce::Logger::writeToLog ("check: match pitch and prepare all - the window did not open - WRONG"); });
+            }, {}, false, 42000);
             add ("retouch", [this, edit, M] { mark (edit); fixtools::repairEdit (app, edit, M); });
             add ("retouch-dehum", [this, edit, M] { mark (edit); fixtools::repairEdit (app, edit, M); }, { "De-hum [H]", "Gain [G]" });      // (4.2.28: De-hum as tall as Gain)
             // 4.2.18: ... and with a fix made in it (RepairDialog::checkStep): the mend on every track, the changed part of the overview picture made
@@ -188,6 +196,30 @@ public:
                 if (auto* e = app.project.findEdit (edit); e != nullptr && e->regions.size() >= 2 && app.showTrim) app.showTrim (edit, e->regions[1].id, false);
                 juce::Timer::callAfterDelay (700, [] { if (auto* c = findTrim()) c->checkStep ("undo"); });
             }, { "Loop" });
+            // 4.2.31: a fix join whose crossfade has been moved away from its mark (a third of a second later, as the Trim window can leave it):
+            // after the next change the pieces' edges are on the middle of the crossfade, and the Trim window's join line is put there too
+            if (! region.isNull()) add ("trim-fxjoin", [this, edit]
+            {
+                fxJoins (edit, true);
+                auto* e = app.project.findEdit (edit);
+                int k = -1;
+                if (e != nullptr) for (int j = 1; j < (int) e->regions.size(); ++j) if (e->isFixJoin (j) && ! e->isSnipJoin (j)) { k = j; break; }
+                if (k < 0) { juce::Logger::writeToLog ("check: fix join on its crossfade - no fix join to try - WRONG"); return; }
+                auto& a = e->regions[(size_t) k - 1]; auto& b = e->regions[(size_t) k];
+                const double shift = juce::jmin (0.33, 0.4 * (double) b.length() / e->sampleRate);
+                a.outStart += shift; a.outEnd += shift; b.inStart += shift; b.inEnd += shift;
+                const auto markWas = b.startSample, fadeIn = b.fadeInBegin(), fadeOut = a.fadeOutFinish();
+                app.project.changed();
+                e = app.project.findEdit (edit);
+                const auto& a2 = e->regions[(size_t) k - 1]; const auto& b2 = e->regions[(size_t) k];
+                const auto mid = e->editPointSample (k);
+                const bool ok = b2.startSample == mid && a2.endSample() == mid && mid != markWas && b2.fadeInBegin() == fadeIn && a2.fadeOutFinish() == fadeOut && e->isFixJoin (k);
+                juce::Logger::writeToLog ("check: fix join on its crossfade - the crossfade moved " + juce::String (shift * 1000.0, 0) + " ms after the mark: the mark went from "
+                                          + juce::String (markWas) + " to " + juce::String (b2.startSample) + ", the crossfade's middle is " + juce::String (mid)
+                                          + ", the fades " + (b2.fadeInBegin() == fadeIn && a2.fadeOutFinish() == fadeOut ? "where they were" : "MOVED") + (ok ? " - as it should be" : " - WRONG"));
+                if (app.showTrim) app.showTrim (edit, b2.id, false);
+                juce::Timer::callAfterDelay (700, [] { if (auto* c = findTrim()) c->checkStep ("fxjoin"); else juce::Logger::writeToLog ("check: fix join on its crossfade - the Trim window did not open - WRONG"); });
+            });
             // 3.72.0: with a frozen version (its comments' lane, its pieces and the changes since it, above the timeline) - open, then folded. Last:
             // the edit is changed by it (in the project's copy)
             add ("editwindow-versions", [this, edit] { freezeOnce (edit); if (app.showEdit) app.showEdit (edit); });

@@ -533,10 +533,11 @@ Alignment align (const Fingerprint& A, const Fingerprint& Bin, const std::atomic
 }
 
 // ============================================================================ finding every version of a passage
-Fingerprint analyseRange (juce::AudioFormatManager& fm, const std::vector<Source>& sources, juce::int64 from, juce::int64 to, int maxFiles)
+std::vector<float> mixRange (juce::AudioFormatManager& fm, const std::vector<Source>& sources, juce::int64 from, juce::int64 to, double* rateOut, int maxFiles,
+                             const std::atomic<bool>* cancel)
 {
-    Fingerprint fp;
-    if (to <= from) return fp;
+    if (rateOut != nullptr) *rateOut = 0.0;
+    if (to <= from) return {};
     struct Open { std::unique_ptr<juce::AudioFormatReader> reader; juce::int64 fileStart; };
     std::vector<Open> readers;
     for (auto& s : sources)
@@ -545,8 +546,8 @@ Fingerprint analyseRange (juce::AudioFormatManager& fm, const std::vector<Source
         std::unique_ptr<juce::AudioFormatReader> r (fm.createReaderFor (s.file));
         if (r != nullptr && r->lengthInSamples > 0) readers.push_back ({ std::move (r), s.fileStart });
     }
-    if (readers.empty()) return fp;
-    const double rate = readers.front().reader->sampleRate;
+    if (readers.empty()) return {};
+    if (rateOut != nullptr) *rateOut = readers.front().reader->sampleRate;
     int channels = 0;
     for (auto& r : readers) channels += (int) r.reader->numChannels;
     std::vector<float> mono ((size_t) (to - from), 0.0f);
@@ -556,6 +557,7 @@ Fingerprint analyseRange (juce::AudioFormatManager& fm, const std::vector<Source
     for (auto& r : readers)
         for (juce::int64 pos = from; pos < to; pos += block)
         {
+            if (cancel != nullptr && cancel->load()) return mono;
             const juce::int64 inFile = pos - r.fileStart;
             const int n = (int) juce::jmin ((juce::int64) block, to - pos);
             if (inFile + n <= 0 || inFile >= r.reader->lengthInSamples) continue;
@@ -568,7 +570,225 @@ Fingerprint analyseRange (juce::AudioFormatManager& fm, const std::vector<Source
                 for (int i = 0; i < (int) (b - a); ++i) mono[(size_t) (pos - from + (a - inFile) + i)] += src[i] * gain;
             }
         }
+    return mono;
+}
+
+Fingerprint analyseRange (juce::AudioFormatManager& fm, const std::vector<Source>& sources, juce::int64 from, juce::int64 to, int maxFiles)
+{
+    double rate = 0.0;
+    const auto mono = mixRange (fm, sources, from, to, &rate, maxFiles);
+    if (mono.empty() || rate <= 0.0) return {};
     return analyseSamples (mono.data(), (juce::int64) mono.size(), rate);
+}
+
+// ============================================================================ the pitch between two performances (4.2.31)
+namespace
+{
+constexpr int kPitchWindow = 4096;           // 0.512 s at 8 kHz: two notes a semitone apart are told apart from their second partials up
+constexpr int kPitchHop = 400;               // 20 frames a second
+constexpr double kPitchFloorDb = -45.0;      // a partial this far under the frame's strongest is not counted
+constexpr double kPitchWindowSeconds = 2.0, kPitchStepSeconds = 0.5;
+constexpr int kPitchReach = 120;             // cents either way that B's picture is slid over A's
+constexpr double kPitchBlur = 4.0;           // cents: each partial is spread this wide (a Gaussian) in the picture
+constexpr double kPitchLineSeconds = 6.0;    // shorter than this: one figure, not a line
+inline int pitchBins() noexcept { return (int) std::ceil (1200.0 * std::log2 (PitchPrint::kHighHz / PitchPrint::kLowHz)) + 1; }
+}
+
+PitchPrint pitchPrintOf (const float* mono, juce::int64 numSamples, double sampleRate, const std::atomic<bool>* cancel)
+{
+    PitchPrint pp; pp.fps = kRate / kPitchHop;
+    if (mono == nullptr || numSamples <= 0 || sampleRate <= 0.0) return pp;
+    std::vector<float> x;
+    if (std::abs (sampleRate - kRate) < 0.5) x.assign (mono, mono + numSamples);
+    else
+    {
+        SincResampler rs (sampleRate, kRate, 16);
+        std::vector<float> out;
+        const size_t block = 65536;
+        x.reserve ((size_t) ((double) numSamples * kRate / sampleRate) + 64);
+        for (size_t off = 0; off < (size_t) numSamples; off += block)
+        {
+            if (cancel != nullptr && cancel->load()) return {};
+            out.clear(); rs.process (mono + off, juce::jmin (block, (size_t) numSamples - off), out);
+            x.insert (x.end(), out.begin(), out.end());
+        }
+        out.clear(); rs.finish (out); x.insert (x.end(), out.begin(), out.end());
+    }
+    const int N = kPitchWindow, H = kPitchHop, half = N / 2;
+    const juce::int64 size = (juce::int64) x.size();
+    const int frames = (int) (size / H) + 1;                                  // frame i is centred on sample i * H (the ends see half a window of silence)
+    const double pi = juce::MathConstants<double>::pi;
+    std::vector<double> w ((size_t) N), dw ((size_t) N);
+    for (int n = 0; n < N; ++n)
+    {
+        w[(size_t) n] = 0.5 - 0.5 * std::cos (2.0 * pi * n / N);
+        dw[(size_t) n] = (pi / N) * std::sin (2.0 * pi * n / N);               // the window's slope, per sample
+    }
+    dsp::FFT fft (N);
+    std::vector<std::complex<double>> X ((size_t) N), D ((size_t) N);
+    const int kLo = juce::jmax (2, (int) std::ceil (PitchPrint::kLowHz * N / kRate)), kHi = juce::jmin (N / 2 - 2, (int) std::floor (PitchPrint::kHighHz * N / kRate));
+    std::vector<double> mag ((size_t) N / 2, 0.0);
+    const double floorGain = std::pow (10.0, kPitchFloorDb / 20.0), binHz = kRate / N;
+    pp.first.reserve ((size_t) frames + 1);
+    for (int i = 0; i < frames; ++i)
+    {
+        if (cancel != nullptr && (i & 63) == 0 && cancel->load()) return {};
+        pp.first.push_back ((int) pp.cents.size());
+        const juce::int64 centre = (juce::int64) i * H;
+        double energy = 0.0;
+        for (int n = 0; n < N; ++n)
+        {
+            const juce::int64 at = centre - half + n;
+            const double v = at >= 0 && at < size ? (double) x[(size_t) at] : 0.0;
+            energy += v * v;
+            X[(size_t) n] = { v * w[(size_t) n], 0.0 }; D[(size_t) n] = { v * dw[(size_t) n], 0.0 };
+        }
+        if (10.0 * std::log10 (energy / N + 1.0e-18) < kSilenceDb) continue;
+        fft.forward (X); fft.forward (D);
+        double top = 0.0;
+        for (int k = kLo - 1; k <= kHi + 1; ++k) { mag[(size_t) k] = std::abs (X[(size_t) k]); if (k >= kLo && k <= kHi) top = juce::jmax (top, mag[(size_t) k]); }
+        if (top <= 0.0) continue;
+        const double least = top * floorGain;
+        for (int k = kLo; k <= kHi; ++k)
+        {
+            const double m = mag[(size_t) k];
+            if (m < least || ! (m > mag[(size_t) k - 1] && m >= mag[(size_t) k + 1])) continue;
+            // a steady partial at w0 gives D / X = j (w - w0) at bin frequency w: its own frequency is the bin's less the imaginary part of that
+            const double omega = 2.0 * pi * k / N - std::imag (D[(size_t) k] * std::conj (X[(size_t) k])) / (m * m);
+            const double f = omega * kRate / (2.0 * pi);
+            if (std::abs (f - k * binHz) > binHz || f < PitchPrint::kLowHz || f > PitchPrint::kHighHz) continue;
+            pp.cents.push_back ((float) (1200.0 * std::log2 (f / PitchPrint::kLowHz)));
+            pp.weight.push_back ((float) std::sqrt (m));
+        }
+    }
+    pp.first.push_back ((int) pp.cents.size());
+    return pp;
+}
+
+PitchOffset pitchOffset (const PitchPrint& a, const PitchPrint& b, const std::atomic<bool>* cancel)
+{
+    PitchOffset out;
+    const int na = a.frames(), nb = b.frames();
+    if (na < 2 || nb < 2 || a.fps <= 0.0) return out;
+    const int NB = pitchBins(), L = kPitchReach;
+    // the blur
+    const int reach = (int) std::ceil (3.0 * kPitchBlur);
+    std::vector<float> kernel ((size_t) (2 * reach + 1));
+    for (int i = -reach; i <= reach; ++i) kernel[(size_t) (i + reach)] = (float) std::exp (-0.5 * (i / kPitchBlur) * (i / kPitchBlur));
+    std::vector<float> raw ((size_t) NB + 2), ha ((size_t) NB), hb ((size_t) NB);
+    auto picture = [&] (const PitchPrint& p, int f0, int f1, std::vector<float>& h) -> double
+    {
+        std::fill (raw.begin(), raw.end(), 0.0f);
+        double mass = 0.0;
+        for (int i = p.first[(size_t) f0]; i < p.first[(size_t) f1]; ++i)
+        {
+            const float c = p.cents[(size_t) i], wt = p.weight[(size_t) i];
+            const int bin = (int) std::floor (c);
+            if (bin < 0 || bin >= NB) continue;
+            const float fr = c - (float) bin;
+            raw[(size_t) bin] += wt * (1.0f - fr); raw[(size_t) bin + 1] += wt * fr;
+            mass += wt;
+        }
+        for (int k = 0; k < NB; ++k)
+        {
+            float sum = 0.0f;
+            const int lo = juce::jmax (0, k - reach), hi = juce::jmin (NB - 1, k + reach);
+            for (int j = lo; j <= hi; ++j) sum += raw[(size_t) j] * kernel[(size_t) (j - k + reach)];
+            h[(size_t) k] = sum;
+        }
+        return mass;
+    };
+    struct Window { double u, cents, quality, mass; bool edge; };
+    std::vector<Window> found;
+    const int win = juce::jmin (na, juce::jmax (2, (int) std::lround (kPitchWindowSeconds * a.fps))), step = juce::jmax (1, (int) std::lround (kPitchStepSeconds * a.fps));
+    std::vector<int> starts;
+    for (int s = 0; s + win <= na; s += step) starts.push_back (s);
+    if (starts.empty() || starts.back() != na - win) starts.push_back (na - win);
+    std::vector<double> corr ((size_t) (2 * L + 1));
+    for (int s : starts)
+    {
+        if (cancel != nullptr && cancel->load()) return {};
+        const int a0 = s, a1 = s + win;
+        const int b0 = juce::jlimit (0, nb - 1, (int) std::lround ((double) a0 * nb / na)), b1 = juce::jlimit (b0 + 1, nb, (int) std::lround ((double) a1 * nb / na));
+        const double ma = picture (a, a0, a1, ha), mb = picture (b, b0, b1, hb);
+        double ea = 0.0, eb = 0.0;
+        for (int k = 0; k < NB; ++k) { ea += (double) ha[(size_t) k] * ha[(size_t) k]; eb += (double) hb[(size_t) k] * hb[(size_t) k]; }
+        if (ea <= 0.0 || eb <= 0.0) continue;
+        const double norm = 1.0 / std::sqrt (ea * eb);
+        int best = 0;
+        for (int l = -L; l <= L; ++l)                                         // B slid down by l cents lies on A: B is l cents sharper
+        {
+            double sum = 0.0;
+            const int lo = juce::jmax (0, -l), hi = juce::jmin (NB, NB - l);
+            for (int k = lo; k < hi; ++k) sum += (double) (ha[(size_t) k] * hb[(size_t) (k + l)]);
+            corr[(size_t) (l + L)] = sum * norm;
+            if (corr[(size_t) (l + L)] > corr[(size_t) (best + L)]) best = l;
+        }
+        Window wd; wd.u = 0.5 * (double) (a0 + a1) / (double) na; wd.quality = corr[(size_t) (best + L)]; wd.mass = std::sqrt (ma * mb);
+        wd.edge = best == -L || best == L; wd.cents = best;
+        if (! wd.edge)
+        {
+            const double y0 = corr[(size_t) (best + L - 1)], y1 = corr[(size_t) (best + L)], y2 = corr[(size_t) (best + L + 1)], den = y0 - 2.0 * y1 + y2;
+            if (den < 0.0) wd.cents += juce::jlimit (-0.5, 0.5, 0.5 * (y0 - y2) / den);     // the top of the curve through the three
+        }
+        found.push_back (wd);
+    }
+    // the windows that say something: both sound there, and their pictures agree
+    double most = 0.0;
+    for (auto& f : found) most = juce::jmax (most, f.mass);
+    std::vector<Window> good;
+    for (auto& f : found) if (! f.edge && f.quality >= 0.25 && f.mass >= 0.05 * most) good.push_back (f);
+    const double seconds = a.lengthSeconds();
+    if (good.empty())
+    {
+        bool anyEdge = false; for (auto& f : found) anyEdge = anyEdge || (f.edge && f.quality >= 0.25);
+        if (anyEdge) { out.measured = true; out.unsure = true; out.windows = 0; double sum = 0.0; int n = 0; for (auto& f : found) if (f.edge) { sum += f.cents; ++n; } out.startCents = out.endCents = sum / juce::jmax (1, n); }
+        return out;
+    }
+    const int n = (int) good.size();
+    std::vector<double> w0 ((size_t) n), w ((size_t) n), res ((size_t) n);
+    for (int i = 0; i < n; ++i) w0[(size_t) i] = (good[(size_t) i].quality - 0.2) * (1.0 + 2.0 * std::abs (2.0 * good[(size_t) i].u - 1.0));
+    auto fit = [&] (bool line, double& c0, double& slope) -> double            // returns the spread; the weights 'w' are what it settled on
+    {
+        w = w0; c0 = 0.0; slope = 0.0;
+        double spread = 0.0;
+        for (int it = 0; it < 5; ++it)
+        {
+            double sw = 0.0, su = 0.0, sc = 0.0, suu = 0.0, suc = 0.0;
+            for (int i = 0; i < n; ++i) { const auto& g = good[(size_t) i]; const double k = w[(size_t) i]; sw += k; su += k * g.u; sc += k * g.cents; suu += k * g.u * g.u; suc += k * g.u * g.cents; }
+            if (sw <= 0.0) break;
+            const double den = sw * suu - su * su;
+            if (line && den > 1.0e-9 * sw * sw) { slope = (sw * suc - su * sc) / den; c0 = (sc - slope * su) / sw; }
+            else { slope = 0.0; c0 = sc / sw; }
+            std::vector<double> mags ((size_t) n);
+            double sq = 0.0;
+            for (int i = 0; i < n; ++i) { res[(size_t) i] = good[(size_t) i].cents - (c0 + slope * good[(size_t) i].u); mags[(size_t) i] = std::abs (res[(size_t) i]); sq += w[(size_t) i] * res[(size_t) i] * res[(size_t) i]; }
+            spread = std::sqrt (sq / sw);
+            std::nth_element (mags.begin(), mags.begin() + n / 2, mags.end());
+            const double s = juce::jmax (2.0, 1.4826 * mags[(size_t) n / 2]), k = 1.5 * s;
+            for (int i = 0; i < n; ++i) w[(size_t) i] = w0[(size_t) i] * (std::abs (res[(size_t) i]) <= k ? 1.0 : k / std::abs (res[(size_t) i]));
+        }
+        return spread;
+    };
+    double level = 0.0, none = 0.0;
+    const double levelSpread = fit (false, level, none);
+    out.measured = true; out.windows = n; out.startCents = out.endCents = level; out.spread = levelSpread;
+    if (n >= 5 && seconds >= kPitchLineSeconds)
+    {
+        double c0 = 0.0, slope = 0.0;
+        const double spread = fit (true, c0, slope);
+        // is the slope more than the windows' own scatter can explain? (they overlap four deep: a quarter of them are independent)
+        double sw = 0.0, su = 0.0, suu = 0.0;
+        for (int i = 0; i < n; ++i) { sw += w[(size_t) i]; su += w[(size_t) i] * good[(size_t) i].u; suu += w[(size_t) i] * good[(size_t) i].u * good[(size_t) i].u; }
+        const double var = sw > 0.0 ? suu / sw - (su / sw) * (su / sw) : 0.0;
+        const double independent = juce::jmax (1.0, (double) n * kPitchStepSeconds / kPitchWindowSeconds);
+        const double doubt = var > 1.0e-6 ? spread / std::sqrt (var * independent) : 1.0e9;
+        if (std::abs (slope) >= juce::jmax (4.0, 2.0 * doubt)) { out.startCents = c0; out.endCents = c0 + slope; out.spread = spread; }
+    }
+    double q = 0.0; for (auto& g : good) q += g.quality;
+    out.quality = q / n;
+    out.unsure = seconds < 1.5 || out.quality < 0.4 || out.spread > 8.0 || out.most() > 100.0;
+    return out;
 }
 
 bool mostlySilent (const Fingerprint& fp, int from, int to, double share)

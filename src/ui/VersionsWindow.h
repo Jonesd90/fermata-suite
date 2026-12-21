@@ -9,7 +9,11 @@
 #include "../core/Retime.h"
 #include "../core/AudioOps.h"
 #include "WaveStore.h"
+#include "TakeMatchService.h"
+#include "../core/Playback.h"
 #include <set>
+#include <deque>
+#include <mutex>
 
 namespace td
 {
@@ -90,7 +94,19 @@ inline VersionsSource versionsSourceFor (Project& p, const juce::Uuid& editId, c
     too) are read and mixed as a take's fingerprint is made - the same main microphones, no volume changes, no overdubs (segmentsForMatching,
     mixForMatching) - and analysed on a thread of its own; every take is searched with that, as before. The joins of a version are placed
     against the first piece (its start) and the last (its end). A take the marked part partly comes from is listed too ("partly in the edit
-    now"); one it wholly comes from, straight on, is left out as before. A piece whose take is not in the window is looked for the same way. */
+    now"); one it wholly comes from, straight on, is left out as before. A piece whose take is not in the window is looked for the same way.
+    4.2.31 - THE PITCH (planned on 20 December 2026: "Could you please investigate how fesable it would be to make any pitch discrepencies work
+    too? Like if the other takes are slightly sharper or flatter, fermata could pitch adjust it to make it fit, the user would get the choice to
+    have it done automatically or manually. I think also there should be a tick box to have 'audition at changed pitch & tempo' so the user can
+    audition the takes in place as it were. Though I assume this could take a lot of time to process so perhaps each possible version should have
+    this as a seperate sort of build it so I can listen at correct pitch and timing?"; built on 21 December: "Build it"):
+      - every version's pitch against the marked part is MEASURED (takematch::pitchPrintOf / pitchOffset: a line from the first join to the
+        second, in cents) on a thread of its own, one version after another, and shown on its line beside the tempo;
+      - MATCH PITCH (a tick box): a version goes in tuned to the marked part - by its measured line, or by the cents typed or nudged in its own
+        box - in the same pass of the stretcher as Make it fit (retime::makeFitPlan's cents), or on its own, at the version's own tempo;
+      - PREPARE (each line) and PREPARE ALL make that audio ahead of listening, one version after another on the job thread, while the ones
+        that are ready are auditioned; a line says Ready, how far it is, or Queued. Audition and Use of one that is not made yet make it first
+        (it jumps the queue). Nothing is measured or made while Rec is on or a track is armed. */
 class VersionsComponent : public juce::Component, private juce::ListBoxModel, private juce::Timer
 {
 public:
@@ -128,10 +144,11 @@ public:
         {
             l.setText (t, juce::dontSendNotification); l.setFont (juce::FontOptions (size, bold ? juce::Font::bold : juce::Font::plain)); addAndMakeVisible (l);
         };
-        cap (title, "Other versions of " + timefmt::minSecText ((double) from / rate, 1) + " - " + timefmt::minSecText ((double) to / rate, 1) + "  (" + takesText() + ")", 16.0f, true);
+        cap (title, "Other versions of " + timefmt::minSecText ((double) from / rate, 1) + " - " + timefmt::minSecText ((double) to / rate, 1) + (takesText().isNotEmpty() ? "  (" + takesText() + ")" : juce::String()), 16.0f, true);
         cap (what, "Every place in the takes of this take window where the marked music was played, in recording order (\"possible\": only the marked part itself matches there - a false start, "
                    "or the same notes elsewhere; check by ear). Audition puts a version into the edit in place of the marked part - everything after it moves to fit - and plays it from a little before "
-                   "to a little after; it comes out again when playback stops. Use this one leaves it in (Ctrl+Z takes it out).", 12.5f);
+                   "to a little after; it comes out again when playback stops. Use this one leaves it in (Ctrl+Z takes it out). With Make it fit or Match pitch ticked a version's audio is "
+                   "made first: Prepare makes it ahead of listening.", 12.5f);
         what.setJustificationType (juce::Justification::topLeft); what.setMinimumHorizontalScale (1.0f);
         cap (rollCaption, "Play this much before and after:", 13.0f);
         addAndMakeVisible (roll);
@@ -143,22 +160,36 @@ public:
         fitToggle.setTooltip ("Ticked: a version that is faster or slower than the marked part is stretched (by the ReTimEr: every track together, the pitch as it was) to last exactly as "
                               "long as the marked part, so nothing after it in the edit moves. Not ticked: the version goes in at its own tempo and everything after it moves to fit. "
                               "The stretch is even over the whole part: it does not follow the timing inside it bar by bar.");
-        fitToggle.onClick = [this] { stopAudition(); handle.setEnabled (fitToggle.getToggleState()); handleCaption.setEnabled (fitToggle.getToggleState()); list.updateContent(); list.repaint(); };
+        fitToggle.onClick = [this] { settingsChanged(); };
         cap (handleCaption, "Extra each side:", 13.0f);
         handleCaption.setJustificationType (juce::Justification::centredRight);
         addAndMakeVisible (handle);
         handle.setRange (0.0, 30.0, 0.5); handle.setValue (2.0, juce::dontSendNotification); handle.setTextValueSuffix (" s");
         handle.setSliderStyle (juce::Slider::LinearBar); handle.setTextBoxStyle (juce::Slider::TextBoxRight, false, 64, grid::btnH);
         handle.setDoubleClickReturnValue (true, 2.0);
-        handle.setTooltip ("How much of the version's take is stretched with it before and after the marked part (as far as the take goes), so that the two new edit points can "
-                           "still be trimmed or moved over music at the fitted tempo. 2 seconds unless you change it; up to 30. Double-click: 2 s.");
+        handle.setTooltip ("How much of the version's take is made with it before and after the marked part (as far as the take goes), so that the two new edit points can "
+                           "still be trimmed or moved over music at the fitted tempo and pitch. 2 seconds unless you change it; up to 30. Double-click: 2 s.");
         handle.setEnabled (false); handleCaption.setEnabled (false);
+        handle.onValueChange = [this] { list.updateContent(); };            // (4.2.31: what was made with another amount is no longer what a line would use)
+        // 4.2.31: match pitch, and Prepare all
+        addAndMakeVisible (pitchToggle);
+        pitchToggle.setTooltip ("Ticked: a version that is sharper or flatter than the marked part is tuned to it as it goes in - every track together, in the same pass as Make it fit - "
+                                "by the line measured for it (shown on its line: most carefully at the two joins), or by the cents you set by hand in its box. A difference under 5 cents "
+                                "is left alone. It moves the whole version (the choir's tuning as a whole), not single notes or singers: that is the ReHarmoniSer's work. "
+                                "Not ticked: the version goes in at its own pitch.");
+        pitchToggle.onClick = [this] { settingsChanged(); };
+        addAndMakeVisible (prepareAll);
+        prepareAll.setTooltip ("Makes the audio of every version in the list now (fitted, tuned, or both - whatever is ticked), one after another in the background, so that each can be "
+                               "auditioned at once. Each line says when it is ready. Nothing is made while Rec is on or a track is armed.");
+        prepareAll.onClick = [this] { prepareAllRows(); };
+        prepareAll.setEnabled (false);
         addAndMakeVisible (nowRow);
-        addAndMakeVisible (list); list.setModel (this); list.setRowHeight (30); list.setColour (juce::ListBox::backgroundColourId, theme::field);
-        addAndMakeVisible (stop); stop.onClick = [this] { stopAudition(); };
+        addAndMakeVisible (list); list.setModel (this); list.setRowHeight (44); list.setColour (juce::ListBox::backgroundColourId, theme::field);      // (4.2.31: two lines of text)
+        addAndMakeVisible (stop); stop.onClick = [this] { stopPressed(); };
+        stop.setTooltip ("Stops what is playing. When nothing is playing: cancels the audio that is being made, and what is waiting to be made.");
         addAndMakeVisible (close); close.onClick = [this] { closeMe(); };
         addAndMakeVisible (status); status.setJustificationType (juce::Justification::centredLeft); status.setMinimumHorizontalScale (1.0f); status.setFont (juce::FontOptions (12.5f));
-        setSize (760, 528);                     // (4.2.14: 38 more, for the line of what is in the edit now; 4.2.16: 30 more, for Make it fit)
+        setSize (920, 640);                     // (4.2.14: 38 more, for the line of what is in the edit now; 4.2.16: 30 more, for Make it fit; 4.2.31: Match pitch, two-line rows)
         app.undoHold += 1;                      // 3.18.3: auditions are not undo steps (they were: Ctrl+Z after Close put the last audition back in). Use this one is one step, made when the hold is let go
         search();
         startTimer (200);
@@ -168,6 +199,7 @@ public:
         if (hold || playingNow) { app.stopPlayback(); takeOut(); }
         if (job != nullptr) job->release();                                  // (asks it to stop; it tidies itself away - and the files of a run that is cut short)
         if (editPrint != nullptr) editPrint->cancel.store (true);            // (4.2.30: its thread stops and lets go of it)
+        if (lab != nullptr) lab->cancel.store (true);                        // (4.2.31: so does the one that measures the pitches)
         discardFits();
         app.undoHold -= 1;
     }
@@ -175,6 +207,38 @@ public:
     /** For tools/fit-check (4.2.30): "across" - a part marked across an edit point was looked for as the edit plays it, and searched. */
     void checkStep (const juce::String& what)
     {
+        if (what == "pitch-on")             // (4.2.31) both boxes ticked, and every version's audio asked for
+        {
+            fitToggle.setToggleState (true, juce::sendNotificationSync); pitchToggle.setToggleState (true, juce::sendNotificationSync);
+            prepareAllRows();
+            return;
+        }
+        if (what == "pitch")                // ... and how far that got: every line measured, every one ready or with nothing to make
+        {
+            int lines = 0, measured = 0, noSound = 0, unsure = 0, ready = 0, other = 0, toMake = 0;
+            juce::String first;
+            for (auto& r : rows)
+            {
+                if (r.pending) continue;
+                ++lines;
+                if (const auto* p = pitchOf (r)) { ++measured; if (! p->measured) ++noSound; else if (p->unsure) ++unsure; }
+                const auto st = prepState (r);
+                if (st.text == "Ready") { ++ready; if (r.refined && wantOf (r).any()) ++toMake; } else ++other;
+                if (first.isEmpty()) first = lineOne (r) + " / " + lineTwo (r);
+            }
+            const bool ok = lines > 0 && measured == lines && other == 0 && failed.empty() && ! fitting && prepQueue.empty();
+            if (const auto out = juce::SystemStats::getEnvironmentVariable ("FIT_CHECK_OUT", {}); out.isNotEmpty())      // (a picture of it, to look at)
+            {
+                const auto img = createComponentSnapshot (getLocalBounds(), true, 1.0f);
+                juce::FileOutputStream os (juce::File (out).getChildFile ("versions-pitch-after.png"));
+                if (os.openedOk()) { os.setPosition (0); os.truncate(); juce::PNGImageFormat().writeImageToStream (img, os); }
+            }
+            juce::Logger::writeToLog ("check: match pitch and prepare all - " + juce::String (lines) + " lines, " + juce::String (measured) + " measured (" + juce::String (noSound)
+                                      + " with nothing to go by, " + juce::String (unsure) + " unsure), " + juce::String (ready) + " ready (" + juce::String (toMake) + " of them made), "
+                                      + juce::String (other) + " not, " + juce::String ((int) failed.size()) + " failed; first line \"" + first + "\"; status \"" + status.getText() + "\""
+                                      + (ok ? " - as it should be" : " - WRONG"));
+            return;
+        }
         if (what != "across") return;
         const bool ok = acrossJoins && fromEdit && ! passage.empty() && ! status.getText().startsWith ("Listening");
         juce::Logger::writeToLog ("check: find other versions across an edit point - " + juce::String ((int) shares.size()) + " pieces, " + juce::String ((int) rows.size())
@@ -192,6 +256,9 @@ public:
         r.removeFromTop (6);
         auto fitRow = r.removeFromTop (grid::btnH);
         fitToggle.setBounds (fitRow.removeFromLeft (386)); handleCaption.setBounds (fitRow.removeFromLeft (112)); fitRow.removeFromLeft (8); handle.setBounds (fitRow.removeFromLeft (200));
+        r.removeFromTop (6);
+        auto pitchRow = r.removeFromTop (grid::btnH);                        // 4.2.31
+        pitchToggle.setBounds (pitchRow.removeFromLeft (386)); prepareAll.setBounds (pitchRow.removeFromRight (120));
         r.removeFromTop (8);
         nowRow.setBounds (r.removeFromTop (34)); r.removeFromTop (4);
         auto bottom = r.removeFromBottom (grid::btnH);
@@ -214,38 +281,59 @@ private:
         bool inEdit = false;                       // 4.2.30: the place the marked part partly comes from (a take it was cut from, here)
         bool refined = false; juce::int64 srcIn = 0, srcOut = 0;        // the exact samples once the joins have been refined
     };
-    /** A row of the list: the text, an Audition button and a Use button. */
+    /** A row of the list: two lines of text (the version and how well it matches; its tempo and pitch), the cents it is moved by, and the Prepare,
+        Audition and Use buttons. */
     class RowComponent : public juce::Component
     {
     public:
         explicit RowComponent (VersionsComponent& o) : owner (o)
         {
-            addAndMakeVisible (audition); addAndMakeVisible (use);
+            for (auto* c : std::initializer_list<juce::Component*> { &audition, &use, &prepare, &cents, &lower, &higher }) addAndMakeVisible (c);
             audition.onClick = [this] { owner.audition (row); };
             use.onClick = [this] { owner.use (row); };
+            prepare.onClick = [this] { owner.prepare (row); };
+            prepare.setTooltip ("Makes this version's audio now (fitted, tuned, or both - whatever is ticked above), so that Audition plays it at once. It says how far it is, then Ready.");
+            cents.setEditable (true, false, false); cents.setJustificationType (juce::Justification::centred); cents.setFont (juce::FontOptions (12.5f));
+            cents.setColour (juce::Label::backgroundColourId, theme::field); cents.setColour (juce::Label::outlineColourId, theme::border);
+            cents.setTooltip ("How far this version's pitch is moved, in cents (Match pitch ticked): -18 lowers it by 18 cents. \"auto\" follows what was measured (on its line). "
+                              "Click and type a figure to set it by hand, or nudge it a cent at a time with - and +; type auto, or clear it, to follow the measurement again.");
+            cents.onTextChange = [this] { owner.centsTyped (row, cents.getText()); };
+            lower.onClick = [this] { owner.nudgeCents (row, -1); }; higher.onClick = [this] { owner.nudgeCents (row, 1); };
+            lower.setTooltip ("One cent lower."); higher.setTooltip ("One cent higher.");
         }
         void set (int r, const Row& data, bool playingThis)
         {
-            row = r; text = owner.textOf (data); dim = data.pending || data.dud || data.possible; playing = playingThis;
+            row = r; one = owner.lineOne (data); two = owner.lineTwo (data); dim = data.pending || data.dud || data.possible; playing = playingThis;
             audition.setEnabled (! data.pending); use.setEnabled (! data.pending);
             audition.setButtonText (playingThis ? "Playing" : "Audition");
+            const auto st = owner.prepState (data);
+            prepare.setButtonText (st.text); prepare.setEnabled (st.canPress);
+            const bool tune = owner.pitchOn() && ! data.pending;
+            cents.setEnabled (tune); lower.setEnabled (tune); higher.setEnabled (tune);
+            if (! cents.isBeingEdited()) cents.setText (data.pending ? juce::String() : owner.centsBoxText (data), juce::dontSendNotification);
             repaint();
         }
         void resized() override
         {
-            auto r = getLocalBounds().reduced (6, 3);
-            use.setBounds (r.removeFromRight (96)); r.removeFromRight (grid::gap); audition.setBounds (r.removeFromRight (84));
+            auto r = getLocalBounds().reduced (6, (getHeight() - grid::btnH) / 2);
+            use.setBounds (r.removeFromRight (96)); r.removeFromRight (grid::gap); audition.setBounds (r.removeFromRight (84)); r.removeFromRight (grid::gap);
+            prepare.setBounds (r.removeFromRight (84)); r.removeFromRight (10);
+            higher.setBounds (r.removeFromRight (22)); cents.setBounds (r.removeFromRight (60)); lower.setBounds (r.removeFromRight (22));
         }
         void paint (juce::Graphics& g) override
         {
             if (playing) { g.setColour (theme::accent.withAlpha (0.18f)); g.fillRect (getLocalBounds()); }
+            auto t = getLocalBounds().reduced (8, 4).withRight (lower.getX() - 10);
             g.setColour (dim ? theme::dimText : theme::text); g.setFont (juce::FontOptions (13.0f));
-            g.drawText (text, getLocalBounds().reduced (8, 0).withTrimmedRight (200), juce::Justification::centredLeft, true);
+            g.drawText (one, t.removeFromTop (t.getHeight() / 2), juce::Justification::centredLeft, true);
+            g.setColour (theme::dimText); g.setFont (juce::FontOptions (12.0f));
+            g.drawText (two, t, juce::Justification::centredLeft, true);
             g.setColour (theme::border.withAlpha (0.5f)); g.fillRect (0, getHeight() - 1, getWidth(), 1);
         }
     private:
-        VersionsComponent& owner; int row = -1; juce::String text; bool dim = false, playing = false;
-        juce::TextButton audition { "Audition" }, use { "Use this one" };
+        VersionsComponent& owner; int row = -1; juce::String one, two; bool dim = false, playing = false;
+        juce::TextButton audition { "Audition" }, use { "Use this one" }, prepare { "Prepare" }, lower { "-" }, higher { "+" };
+        juce::Label cents;
     };
 
     /** 4.2.14: the line above the list - what is in the edit now, to compare the versions with. */
@@ -312,7 +400,8 @@ private:
         return c;
     }
 
-    juce::String textOf (const Row& r) const
+    /** A line's first row of text: the take, where in it, how sure. */
+    juce::String lineOne (const Row& r) const
     {
         if (r.pending) return r.takeName + "   (analysing this take...)";
         juce::String t = r.takeName + "   at " + timefmt::minSecText (r.v.start, 1);
@@ -320,9 +409,39 @@ private:
         if (r.inEdit) t += "   (partly in the edit now)";
         else if (r.passes > 1) t += "   (" + juce::String (r.pass) + (r.pass == 1 ? "st" : r.pass == 2 ? "nd" : r.pass == 3 ? "rd" : "th") + " of " + juce::String (r.passes) + ")";
         t += "   match " + juce::String (juce::roundToInt (100.0 * juce::jlimit (0.0, 1.0, 1.0 - r.v.cost))) + " %";
-        const int tempo = juce::roundToInt (100.0 * (1.0 / juce::jmax (0.01, r.v.stretch) - 1.0));
-        if (tempo != 0) t += "   tempo " + juce::String (tempo > 0 ? "+" : "") + juce::String (tempo) + " %" + (fitOn() ? "  (will be made to fit)" : "");
         if (r.dud) t += "   (marked dud)";
+        return t;
+    }
+    /** ... and its second (4.2.31): its tempo and its pitch against the marked part, and what will be done about each. */
+    juce::String lineTwo (const Row& r) const
+    {
+        if (r.pending) return {};
+        // (once its joins have been placed exactly: from its real length - the matcher's figure is to the nearest frame)
+        const bool exact = r.refined && r.srcOut > r.srcIn;
+        const double stretch = exact ? (double) (r.srcOut - r.srcIn) / (double) juce::jmax ((juce::int64) 1, to - from) : r.v.stretch;
+        const int tempo = juce::roundToInt (100.0 * (1.0 / juce::jmax (0.01, stretch) - 1.0));
+        const bool differs = exact ? r.srcOut - r.srcIn != to - from : tempo != 0;
+        juce::String t = tempo != 0 ? "tempo " + signedText (tempo) + " %" : differs ? juce::String ("tempo within 1 %") : juce::String ("tempo the same");
+        if (differs && fitOn()) t += "  (will be made to fit)";
+        return t + "      " + pitchText (r);
+    }
+    static juce::String signedText (int v) { return juce::String (v > 0 ? "+" : "") + juce::String (v); }
+    /** "pitch +18 c, drifting to +27": the version against the marked part, at the first join and (when it differs) at the second. */
+    juce::String pitchText (const Row& r) const
+    {
+        const auto* p = pitchOf (r);
+        juce::String t;
+        if (p == nullptr) t = held() ? "pitch: measured when Rec is off and no track is armed" : "pitch: measuring...";
+        else if (! p->measured) t = "pitch: could not be measured";
+        else
+        {
+            const int a = juce::roundToInt (p->startCents), b = juce::roundToInt (p->endCents);
+            t = "pitch " + signedText (a) + " c" + (a != b ? ", drifting to " + signedText (b) : juce::String());
+            if (p->unsure) t += "  (unsure - check by ear)";
+        }
+        if (! pitchOn()) return t;
+        if (const auto h = handCents.find (rowKey (r)); h != handCents.end()) return t + "  (moved " + signedText (juce::roundToInt (h->second)) + " c by hand)";
+        if (p != nullptr && p->measured) t += p->most() >= takematch::kPitchLeaveAlone ? "  (will be matched)" : "  (under 5 c: left as it is)";
         return t;
     }
 
@@ -566,6 +685,11 @@ private:
             for (auto& r : mine) rows.push_back (r);
             searched[g.id] = { full, mine };
         }
+        for (auto& r : rows)                                                 // (4.2.31: a line placed before keeps its place, so what was made for it is still its)
+            if (! r.pending && ! r.refined)
+                if (const auto known = refinedAt.find (rowKey (r)); known != refinedAt.end()) { r.srcIn = known->second.first; r.srcOut = known->second.second; r.refined = true; }
+        queueMeasurements();
+        if (allAsked && (fitOn() || pitchOn())) queueAll();                  // (Prepare all was pressed: the lines that have just come in as well)
         list.updateContent();
         int found = 0, possible = 0; for (auto& r : rows) { if (r.pending) continue; if (r.possible) ++possible; else ++found; }
         juce::String s = found == 0 ? "No other version found" : found == 1 ? "1 version found" : juce::String (found) + " versions found";
@@ -589,6 +713,8 @@ private:
     bool refine (Row& r)
     {
         if (r.refined) return true;
+        if (const auto known = refinedAt.find (rowKey (r)); known != refinedAt.end())      // (4.2.31: placed before - the list was filled again since)
+        { r.srcIn = known->second.first; r.srcOut = known->second.second; r.refined = true; return true; }
         auto* w = app.project.findTakeWindow (windowId);
         auto* g = w != nullptr ? w->findGroup (r.takeId) : nullptr;
         if (g == nullptr) return false;
@@ -612,6 +738,7 @@ private:
         r.srcOut = takematch::refineJoin (formats, aOut, passageTo, bOut, guessOut, 0.2, 0.15);
         r.srcIn = juce::jlimit ((juce::int64) 0, g->lengthSamples, r.srcIn); r.srcOut = juce::jlimit (r.srcIn, g->lengthSamples, r.srcOut);
         r.refined = r.srcOut > r.srcIn + (juce::int64) (0.05 * rate);
+        if (r.refined) refinedAt[rowKey (r)] = { r.srcIn, r.srcOut };
         return r.refined;
     }
     /** The piece of the edit that a version becomes. */
@@ -634,24 +761,84 @@ private:
         auto& r = rows[(size_t) rowIndex];
         if (! refine (r)) { status.setText ("The version's audio could not be read.", juce::dontSendNotification); return; }
         restore (*e);
-        heldFitted = false;
-        if (const auto* f = fitFor (r)) { retime::applyFit (*e, f->version, from, to, *f->plan); heldFitted = true; heldKey = fitKey (r); }      // 4.2.16: made to fit
+        heldMade = false; heldTempo = false;
+        if (const auto* f = fitFor (r))                                      // 4.2.16: made to fit; 4.2.31: or tuned, or both
+        { retime::applyFit (*e, f->version, from, to, *f->plan, f->tempo); heldMade = true; heldTempo = f->tempo; heldKey = fitKey (r); }
         else e->replaceRangeRippled (regionOf (r), from, to);
         hold = true; playingRow = rowIndex;
         app.project.changed();
     }
-    // ---- 4.2.16: MAKE IT FIT
-    struct Fit { EditRegion version; std::shared_ptr<retime::Plan> plan; };
+    // ---- 4.2.16: MAKE IT FIT.  4.2.31: MATCH PITCH - and both made ahead of listening (Prepare)
+    /** A version's audio as it was made: fitted in tempo, tuned by the line c0 - c1, or both. */
+    struct Fit { EditRegion version; std::shared_ptr<retime::Plan> plan; bool tempo = false; double c0 = 0.0, c1 = 0.0; };
+    /** What a version needs made before it goes in, as the boxes stand now. */
+    struct Want
+    {
+        bool tempo = false; double c0 = 0.0, c1 = 0.0;
+        bool tune() const noexcept { return c0 != 0.0 || c1 != 0.0; }
+        bool any() const noexcept { return tempo || tune(); }
+    };
+    enum class Then { nothing, audition, use };
     bool fitOn() const { return fitToggle.getToggleState(); }
-    juce::String fitKey (const Row& r) const { return r.takeId.toString() + "|" + juce::String (r.srcIn) + "|" + juce::String (r.srcOut) + "|" + juce::String (handle.getValue(), 1); }
-    /** True when this version is to be stretched: the box is ticked and it is not already as long as the marked part. */
-    bool fitWanted (const Row& r) const { return fitOn() && r.refined && regionOf (r).length() != to - from; }
-    /** The fitted audio of this version, if it is wanted and has been made (for the room each side asked for now). */
+    bool pitchOn() const { return pitchToggle.getToggleState(); }
+    /** Nothing is measured or made while the computer is kept for a recording: Rec is on, or a track is armed. */
+    bool held() const { return app.recMode() || app.armState() != 0; }
+    /** A line by what it is - a take and a place in it - whichever way the list is filled. */
+    juce::String rowKey (const Row& r) const
+    {
+        return r.takeId.toString() + "|" + juce::String ((juce::int64) std::llround (r.v.start * 100.0)) + "|" + juce::String ((juce::int64) std::llround (r.v.end * 100.0));
+    }
+    int rowByKey (const juce::String& key) const
+    {
+        for (int i = 0; i < (int) rows.size(); ++i) if (! rows[(size_t) i].pending && rowKey (rows[(size_t) i]) == key) return i;
+        return -1;
+    }
+    /** The version's pitch against the marked part, once it has been measured (null: not yet). */
+    const takematch::PitchOffset* pitchOf (const Row& r) const
+    {
+        const auto it = pitches.find (rowKey (r));
+        return it != pitches.end() ? &it->second : nullptr;
+    }
+    /** True while Match pitch is ticked and this line's pitch is neither measured yet nor set by hand: what to make is not known. */
+    bool pitchUnknown (const Row& r) const { return pitchOn() && handCents.count (rowKey (r)) == 0 && pitchOf (r) == nullptr; }
+    static double tenth (double c) { return std::round (juce::jlimit (-retime::kPitchMost, retime::kPitchMost, c) * 10.0) / 10.0; }
+    Want wantOf (const Row& r) const
+    {
+        Want w;
+        w.tempo = fitOn() && r.refined && r.srcOut - r.srcIn != to - from;
+        if (pitchOn())
+        {
+            if (const auto h = handCents.find (rowKey (r)); h != handCents.end()) w.c0 = w.c1 = tenth (h->second);
+            else if (const auto* p = pitchOf (r); p != nullptr && p->measured && p->most() >= takematch::kPitchLeaveAlone) { w.c0 = tenth (-p->startCents); w.c1 = tenth (-p->endCents); }
+        }
+        return w;
+    }
+    juce::String fitKey (const Row& r) const
+    {
+        const auto w = wantOf (r);
+        return r.takeId.toString() + "|" + juce::String (r.srcIn) + "|" + juce::String (r.srcOut) + "|" + juce::String (handle.getValue(), 1)
+             + (w.tempo ? "|fit|" : "|own|") + juce::String (w.c0, 1) + "|" + juce::String (w.c1, 1);
+    }
+    /** The made audio of this version, if any is wanted as the boxes stand and it has been made. */
     const Fit* fitFor (const Row& r) const
     {
-        if (! fitWanted (r)) return nullptr;
+        if (! r.refined || ! wantOf (r).any()) return nullptr;
         const auto it = fits.find (fitKey (r));
         return it != fits.end() ? &it->second : nullptr;
+    }
+    /** What a line's Prepare button says, and whether it can be pressed. */
+    struct PrepState { juce::String text; bool canPress = false; };
+    PrepState prepState (const Row& r) const
+    {
+        if (r.pending || ! (fitOn() || pitchOn())) return { "Prepare", false };
+        const auto key = rowKey (r);
+        if (fitting && fitRowKey == key) return { juce::String (fitPercent) + " %", false };
+        if (std::find (prepQueue.begin(), prepQueue.end(), key) != prepQueue.end()) return { pitchUnknown (r) ? "Measuring" : "Queued", false };
+        if (pitchUnknown (r)) return { "Prepare", true };
+        if (! r.refined) return fitOn() || wantOf (r).tune() ? PrepState { "Prepare", true } : PrepState { "Ready", false };
+        if (! wantOf (r).any() || fits.count (fitKey (r)) > 0) return { "Ready", false };
+        if (failed.count (fitKey (r)) > 0) return { "Failed", true };
+        return { "Prepare", true };
     }
     static std::vector<juce::File> filesOf (const retime::Plan& plan)
     {
@@ -676,24 +863,51 @@ private:
         for (auto& f : files) if (f.existsAsFile()) for (auto* ext : { ".fwave2", ".fwcol" }) wavestore::fileFor (waves, f, ext).deleteFile();
         deleteTried (std::move (files));
     }
-    /** The fitted audio that was made and not used goes (the one that was used - 'usedKey' - is the edit's now). */
+    /** The audio that was made and not used goes (the one that was used - 'usedKey' - is the edit's now). */
     void discardFits()
     {
         for (auto& kv : fits) if (kv.first != usedKey && kv.second.plan != nullptr) dropFiles (*kv.second.plan);
         fits.clear();
     }
-    int rowOf (const juce::Uuid& take, juce::int64 srcIn, juce::int64 srcOut) const
+    static juce::String tempoWords (double S)          // S = new length / old: above 1 is slower
     {
-        for (int i = 0; i < (int) rows.size(); ++i) if (rows[(size_t) i].takeId == take && rows[(size_t) i].refined && rows[(size_t) i].srcIn == srcIn && rows[(size_t) i].srcOut == srcOut) return i;
-        return -1;
+        const double pc = 100.0 * std::abs (1.0 / juce::jmax (0.01, S) - 1.0);
+        return (S > 1.0 ? "slowed by " : "made faster by ") + juce::String (pc, 1) + " %";
     }
-    /** Makes the fitted audio of a version on the job thread; when it is there, the version is auditioned ('thenUse' false) or used. */
-    void startFit (int rowIndex, bool thenUse)
+    /** How a made version was changed, in words: "made to fit (slowed by 4.2 %) and tuned (-18 to -27 c)". */
+    static juce::String madeWords (const Fit& f)
+    {
+        juce::String t;
+        if (f.tempo && f.plan != nullptr) t = "made to fit (" + tempoWords (f.plan->map.S) + ")";
+        if (f.c0 != 0.0 || f.c1 != 0.0)
+        {
+            const int a = juce::roundToInt (f.c0), b = juce::roundToInt (f.c1);
+            t += juce::String (t.isNotEmpty() ? " and " : "") + "tuned (" + signedText (a) + (a != b ? " to " + signedText (b) : juce::String()) + " c)";
+        }
+        return t;
+    }
+    /** Makes a version's audio on the job thread: fitted, tuned or both, as the boxes stand. False (with the reason in the status line) when it
+        was not started: Rec is on (the person is asked, as before any heavy work), a track is armed, or its audio cannot be read. When it is there,
+        fitDone carries on: the wish (Audition or Use of this line), then the next line that waits to be prepared. */
+    bool startFit (int rowIndex)
     {
         auto* e = app.project.findEdit (editId);
-        if (e == nullptr || ! juce::isPositiveAndBelow (rowIndex, (int) rows.size())) return;
+        if (e == nullptr || ! juce::isPositiveAndBelow (rowIndex, (int) rows.size()) || fitting) return false;
         auto& r = rows[(size_t) rowIndex];
-        if (! refine (r)) { status.setText ("The version's audio could not be read.", juce::dontSendNotification); return; }
+        if (! refine (r)) { status.setText ("The version's audio could not be read.", juce::dontSendNotification); return false; }
+        const auto rKey = rowKey (r);
+        if (app.recMode())
+        {
+            juce::Component::SafePointer<VersionsComponent> again (this);
+            if (app.recModeHolds ("Making a version's audio", [again, rKey] { if (again != nullptr) { const int i = again->rowByKey (rKey); if (i >= 0) again->startFit (i); } })) return false;
+        }
+        if (app.armState() != 0)
+        {
+            status.setText ("A track is armed: no audio is made here until it is disarmed (the computer is kept for the recording).", juce::dontSendNotification);
+            return false;
+        }
+        const auto w = wantOf (r);
+        if (! w.any()) return false;
         auto snapshot = std::make_shared<EditDef> (*e);
         restore (*snapshot);
         const auto version = regionOf (r);
@@ -704,11 +918,13 @@ private:
         for (auto& t : app.project.tracks) if (t.isLtc) ltc.insert (t.id);
         auto result = std::make_shared<retime::Plan>();
         if (job == nullptr) job = new AudioJob();
-        fitting = true; fitTake = r.takeId; fitIn = r.srcIn; fitOut = r.srcOut; fitThenUse = thenUse;
-        status.setText ("Making " + r.takeName + "'s version fit: the audio of every track...", juce::dontSendNotification);
+        fitting = true; fitRowKey = rKey; fitKeyNow = key; fitPercent = 0; failed.erase (key);
+        status.setText ("Making " + r.takeName + "'s version" + (w.tempo && w.tune() ? " fit, and tuning it" : w.tempo ? " fit" : ": tuning it") + " - the audio of every track...   (its line says how far; Stop, with nothing playing, cancels)",
+                        juce::dontSendNotification);
         juce::Component::SafePointer<VersionsComponent> self (this);
         const auto f0 = from, t0 = to;
-        job->start ([snapshot, version, f0, t0, room, folder, ltc, result] (AudioJob& j) -> juce::String
+        Fit made; made.version = version; made.plan = result; made.tempo = w.tempo; made.c0 = w.c0; made.c1 = w.c1;
+        job->start ([snapshot, version, f0, t0, room, folder, ltc, result, w] (AudioJob& j) -> juce::String
         {
             juce::AudioFormatManager fm; td::registerAudioFormats (fm);
             std::map<juce::String, juce::int64> lengths;
@@ -722,45 +938,304 @@ private:
                 return n;
             };
             auto isLtc = [&ltc] (const juce::Uuid& t) { return ltc.count (t) > 0; };
-            *result = retime::makeFitPlan (*snapshot, version, f0, t0, room, folder, fileLen, isLtc);
+            *result = retime::makeFitPlan (*snapshot, version, f0, t0, room, folder, fileLen, isLtc, w.c0, w.c1, w.tempo);
             if (! result->ok()) return result->error;
             folder.createDirectory();
             const int threads = juce::jlimit (1, 4, (int) std::thread::hardware_concurrency() - 1);
             return retime::renderStreams (*result, [&j] { return j.cancelled(); }, [&j] (float f) { j.setProgress (f); }, threads);
         },
-        [self, result, version, key] (const juce::String& err)
+        [self, made, key, rKey] (const juce::String& err)
         {
-            if (self == nullptr) { deleteTried (filesOf (*result)); return; }        // (the window was closed meanwhile: nobody wants these files)
-            self->fitDone (key, version, result, err);
+            if (self == nullptr) { deleteTried (filesOf (*made.plan)); return; }     // (the window was closed meanwhile: nobody wants these files)
+            self->fitDone (key, rKey, made, err);
         });
+        list.updateContent();
+        return true;
     }
-    void fitDone (const juce::String& key, const EditRegion& version, std::shared_ptr<retime::Plan> result, const juce::String& err)
+    void fitDone (const juce::String& key, const juce::String& rKey, const Fit& made, const juce::String& err)
     {
-        fitting = false;
+        fitting = false; fitRowKey = {}; fitKeyNow = {};
         if (err.isNotEmpty())
         {
-            dropFiles (*result);                                                // (a stop that came after the last file was finished still leaves nothing behind)
+            dropFiles (*made.plan);                                             // (a stop that came after the last file was finished still leaves nothing behind)
+            if (wish.key == rKey) wish = {};
+            if (err != "Cancelled.") failed[key] = err;
             status.setText (err == "Cancelled." ? "Stopped: nothing was made." : err, juce::dontSendNotification);
+            list.updateContent();
             return;
         }
         if (auto old = fits.find (key); old != fits.end() && old->second.plan != nullptr) dropFiles (*old->second.plan);
-        fits[key] = { version, result };
-        const int row = rowOf (fitTake, fitIn, fitOut);                         // (the list may have been filled again meanwhile)
-        if (row < 0 || ! fitOn() || fitKey (rows[(size_t) row]) != key) { status.setText ("The fitted audio is made. Press Audition again.", juce::dontSendNotification); return; }
-        if (fitThenUse) use (row); else audition (row);
+        fits[key] = made;
+        list.updateContent();
+        if (wish.key == rKey) { tryWish(); return; }
+        const int row = rowByKey (rKey);
+        status.setText ((row >= 0 ? rows[(size_t) row].takeName + "'s version" : juce::String ("A version")) + " is ready"
+                        + (prepQueue.empty() ? juce::String (".") : "; " + juce::String ((int) prepQueue.size()) + " more to look at."), juce::dontSendNotification);
     }
-    /** Audition and Use while fitted audio is being made: it is waited for (Stop cancels it). */
-    bool busyFitting()
+    /** Audition or Use of a line that cannot go in yet - its pitch is still being measured, or its audio has to be made: what is missing is
+        started (ahead of anything that is only being prepared) and 'what' happens when it is there. False: it can go in now. */
+    bool notReady (int rowIndex, Then what)
     {
-        if (! fitting) return false;
-        status.setText ("The fitted audio is still being made: wait for it, or press Stop to cancel it.", juce::dontSendNotification);
+        auto& r = rows[(size_t) rowIndex];
+        const auto key = rowKey (r);
+        const juce::String verb = what == Then::use ? "goes in" : "plays";
+        if (pitchUnknown (r))
+        {
+            if (held()) { status.setText ("This version's pitch is not measured yet: nothing is measured while Rec is on or a track is armed. (Untick Match pitch to hear it as it is.)", juce::dontSendNotification); return true; }
+            bumpMeasure (key); wish = { key, what };
+            status.setText ("Measuring the pitch of " + r.takeName + "'s version first: it " + verb + " as soon as that is done.", juce::dontSendNotification);
+            return true;
+        }
+        if (! refine (r)) { status.setText ("The version's audio could not be read.", juce::dontSendNotification); return true; }
+        if (! wantOf (r).any() || fits.count (fitKey (r)) > 0) return false;
+        if (fitting && fitRowKey == key && fitKeyNow == fitKey (r))
+        {
+            wish = { key, what };
+            status.setText (r.takeName + "'s version is being made: it " + verb + " as soon as it is ready.", juce::dontSendNotification);
+            return true;
+        }
+        if (fitting)                                                            // another is being made: this one next
+        {
+            prepQueue.erase (std::remove (prepQueue.begin(), prepQueue.end(), key), prepQueue.end());
+            prepQueue.push_front (key); wish = { key, what };
+            status.setText (r.takeName + "'s version is made next (another is being made now): it " + verb + " as soon as it is ready.", juce::dontSendNotification);
+            list.updateContent();
+            return true;
+        }
+        wish = { key, what };
+        if (! startFit (rowIndex)) wish = {};
         return true;
     }
-    static juce::String tempoWords (double S)          // S = new length / old: above 1 is slower
+    /** What was wished for (Audition or Use of a line that was not ready), as soon as it can be done. */
+    void tryWish()
     {
-        const double pc = 100.0 * std::abs (1.0 / juce::jmax (0.01, S) - 1.0);
-        return (S > 1.0 ? "slowed by " : "made faster by ") + juce::String (pc, 1) + " %";
+        if (wish.what == Then::nothing) return;
+        const int i = rowByKey (wish.key);
+        if (i < 0) { wish = {}; return; }
+        auto& r = rows[(size_t) i];
+        if (pitchUnknown (r)) return;                                           // (still being measured)
+        if (! refine (r)) { wish = {}; return; }
+        if (wantOf (r).any() && fits.count (fitKey (r)) == 0)                   // measured: now its audio
+        {
+            if (fitting) { if (! (fitRowKey == wish.key && fitKeyNow == fitKey (r))) { prepQueue.erase (std::remove (prepQueue.begin(), prepQueue.end(), wish.key), prepQueue.end()); prepQueue.push_front (wish.key); } return; }
+            const auto keep = wish;
+            if (startFit (i)) wish = keep; else wish = {};
+            return;
+        }
+        const auto what = wish.what; wish = {};
+        if (what == Then::use) use (i); else audition (i);
     }
+    // ---- the lines that wait to be prepared
+    void prepare (int rowIndex)
+    {
+        if (! juce::isPositiveAndBelow (rowIndex, (int) rows.size()) || rows[(size_t) rowIndex].pending) return;
+        const auto key = rowKey (rows[(size_t) rowIndex]);
+        if (std::find (prepQueue.begin(), prepQueue.end(), key) == prepQueue.end()) prepQueue.push_back (key);
+        saidHeld = false;
+        pumpPrepare();
+        list.updateContent();
+    }
+    /** Every line that could be prepared now is put down for it. Returns how many were. */
+    int queueAll()
+    {
+        int n = 0;
+        for (auto& r : rows)
+        {
+            if (r.pending || ! prepState (r).canPress) continue;
+            prepQueue.push_back (rowKey (r)); ++n;
+        }
+        return n;
+    }
+    void prepareAllRows()
+    {
+        const int n = queueAll();
+        allAsked = true;                                                    // (lines that come into the list later - takes still being analysed - are made too)
+        saidHeld = false;
+        if (n == 0 && ! fitting && prepQueue.empty()) status.setText ("Every version in the list is ready as the boxes stand.", juce::dontSendNotification);
+        else if (n > 0) status.setText ("Making the audio of " + juce::String (n) + (n == 1 ? " version" : " versions") + ", one after another: each line says when it is ready.", juce::dontSendNotification);
+        pumpPrepare();
+        list.updateContent();
+    }
+    /** The next line that waits, when nothing is being made (the timer, and whenever the queue changes). */
+    void pumpPrepare()
+    {
+        if (fitting || prepQueue.empty()) return;
+        if (held())
+        {
+            if (! saidHeld) status.setText ("Waiting: no audio is made while Rec is on or a track is armed. It carries on by itself afterwards.", juce::dontSendNotification);
+            saidHeld = true;
+            return;
+        }
+        saidHeld = false;
+        while (! prepQueue.empty() && ! fitting)
+        {
+            const auto key = prepQueue.front();
+            const int i = rowByKey (key);
+            if (i < 0) { prepQueue.pop_front(); continue; }                     // (no longer in the list)
+            auto& r = rows[(size_t) i];
+            if (pitchUnknown (r)) { bumpMeasure (key); return; }                // (measured first: the timer comes back)
+            prepQueue.pop_front();
+            if (! refine (r)) continue;
+            if (! wantOf (r).any() || fits.count (fitKey (r)) > 0) { if (wish.key == key) tryWish(); continue; }      // nothing to make, or made already
+            if (! startFit (i)) { if (wish.key == key) wish = {}; }
+        }
+        if (prepQueue.empty() && ! fitting && wish.what == Then::nothing)       // (the last of them needed nothing made)
+            status.setText ("Every version that was asked for is ready.", juce::dontSendNotification);
+        list.updateContent();
+    }
+    // ---- the cents set by hand
+    juce::String centsBoxText (const Row& r) const
+    {
+        const auto h = handCents.find (rowKey (r));
+        return h != handCents.end() ? signedText (juce::roundToInt (h->second)) + " c" : juce::String ("auto");
+    }
+    void centsTyped (int rowIndex, const juce::String& text)
+    {
+        if (! juce::isPositiveAndBelow (rowIndex, (int) rows.size()) || rows[(size_t) rowIndex].pending) return;
+        const auto key = rowKey (rows[(size_t) rowIndex]);
+        const auto figures = text.retainCharacters ("+-0123456789.,").replaceCharacter (',', '.');
+        if (figures.retainCharacters ("0123456789").isEmpty()) handCents.erase (key);                       // "auto", or nothing: the measurement again
+        else handCents[key] = std::round (juce::jlimit (-retime::kPitchMost, retime::kPitchMost, figures.getDoubleValue()));
+        list.updateContent();
+    }
+    void nudgeCents (int rowIndex, int by)
+    {
+        if (! juce::isPositiveAndBelow (rowIndex, (int) rows.size()) || rows[(size_t) rowIndex].pending) return;
+        const auto& r = rows[(size_t) rowIndex];
+        const auto key = rowKey (r);
+        double now = 0.0;
+        if (const auto h = handCents.find (key); h != handCents.end()) now = h->second;
+        else if (const auto* p = pitchOf (r); p != nullptr && p->measured && p->most() >= takematch::kPitchLeaveAlone) now = std::round (-p->mean());     // (from what "auto" would do)
+        handCents[key] = juce::jlimit (-retime::kPitchMost, retime::kPitchMost, now + (double) by);
+        list.updateContent();
+    }
+    /** A box was ticked or unticked: what plays stops, what was being made for the boxes as they were is given up. */
+    void settingsChanged()
+    {
+        app.stopPlayback(); takeOut(); playingNow = false; nowRow.setPlaying (false);
+        wish = {}; prepQueue.clear(); allAsked = false;
+        if (fitting && job != nullptr) job->requestCancel();
+        const bool room = fitOn() || pitchOn();
+        handle.setEnabled (room); handleCaption.setEnabled (room); prepareAll.setEnabled (room);
+        list.updateContent(); list.repaint();
+    }
+    // ---- 4.2.31: the pitch of every version, measured on a thread of its own
+    /** What the measuring thread and the window share. The thread holds it too, so it may outlive the window (which sets 'cancel' as it goes). */
+    struct PitchLab
+    {
+        struct Job { juce::String key; std::vector<takematch::Source> files; juce::int64 from = 0, to = 0; };
+        std::mutex lock;                                                     // todo, done, doing, running
+        std::deque<Job> todo;
+        std::map<juce::String, takematch::PitchOffset> done;
+        juce::String doing;
+        bool running = false;
+        std::atomic<bool> cancel { false };
+        // the marked part as the edit plays it (set before the first job; read by the thread only)
+        std::vector<PlaySegment> segs; std::vector<int> channels; juce::int64 from = 0, to = 0; double rate = 48000.0;
+        takematch::PitchPrint mine; bool haveMine = false;                   // (the thread's own: one runs at a time)
+    };
+    static void runLab (std::shared_ptr<PitchLab> lab)
+    {
+        juce::AudioFormatManager fm; td::registerAudioFormats (fm);
+        for (;;)
+        {
+            PitchLab::Job job;
+            {
+                const std::lock_guard<std::mutex> g (lab->lock);
+                lab->doing = {};
+                if (lab->cancel.load() || lab->todo.empty()) { lab->running = false; return; }
+                job = lab->todo.front(); lab->todo.pop_front(); lab->doing = job.key;
+            }
+            if (! lab->haveMine)
+            {
+                const auto mono = mixForMatching (lab->segs, lab->channels, lab->from, lab->to, lab->rate, &lab->cancel);
+                if (lab->cancel.load()) continue;
+                auto print = takematch::pitchPrintOf (mono.data(), (juce::int64) mono.size(), lab->rate, &lab->cancel);
+                if (lab->cancel.load()) continue;
+                lab->mine = std::move (print); lab->haveMine = true;
+            }
+            takematch::PitchOffset off;
+            double rate = 0.0;
+            const auto mono = takematch::mixRange (fm, job.files, job.from, job.to, &rate, 4, &lab->cancel);
+            if (! lab->cancel.load() && rate > 0.0 && ! mono.empty())
+            {
+                const auto theirs = takematch::pitchPrintOf (mono.data(), (juce::int64) mono.size(), rate, &lab->cancel);
+                if (! lab->cancel.load()) off = takematch::pitchOffset (lab->mine, theirs, &lab->cancel);
+            }
+            if (lab->cancel.load()) continue;                                // (given up half way: it is asked for again later)
+            const std::lock_guard<std::mutex> g (lab->lock);
+            lab->done[job.key] = off;
+        }
+    }
+    /** Every line of the list whose pitch is not known yet is put down to be measured (after search, and when measuring was held up). */
+    void queueMeasurements()
+    {
+        auto* e = app.project.findEdit (editId);
+        auto* w = app.project.findTakeWindow (windowId);
+        if (e == nullptr || w == nullptr) return;
+        if (lab == nullptr)
+        {
+            lab = std::make_shared<PitchLab>();
+            EditDef x = *e; restore (x);                                         // (the edit as it was when the window opened: a version may be in it to be listened to)
+            lab->segs = segmentsForMatching (app.project, x, matchTracks(), lab->channels);
+            lab->from = from; lab->to = to; lab->rate = rate;
+        }
+        const std::lock_guard<std::mutex> g (lab->lock);
+        for (auto& r : rows)
+        {
+            if (r.pending) continue;
+            const auto key = rowKey (r);
+            if (pitches.count (key) > 0 || lab->done.count (key) > 0 || lab->doing == key) continue;
+            if (std::any_of (lab->todo.begin(), lab->todo.end(), [&key] (const PitchLab::Job& j) { return j.key == key; })) continue;
+            PitchLab::Job j; j.key = key;
+            if (auto* grp = w->findGroup (r.takeId))
+            {
+                for (auto i : TakeMatchService::mainIndexes (app.project, grp->files)) j.files.push_back ({ grp->files[i].file, 0 });
+                j.from = juce::jlimit ((juce::int64) 0, grp->lengthSamples, (juce::int64) std::llround (r.v.start * rate));
+                j.to = juce::jlimit (j.from, grp->lengthSamples, (juce::int64) std::llround (r.v.end * rate));
+            }
+            if (j.files.empty() || j.to <= j.from) { lab->done[key] = {}; continue; }      // (nothing to measure: its line says so)
+            lab->todo.push_back (std::move (j));
+        }
+    }
+    /** This line's pitch is wanted now: it is measured next. */
+    void bumpMeasure (const juce::String& key)
+    {
+        if (lab == nullptr) return;
+        const std::lock_guard<std::mutex> g (lab->lock);
+        const auto it = std::find_if (lab->todo.begin(), lab->todo.end(), [&key] (const PitchLab::Job& j) { return j.key == key; });
+        if (it == lab->todo.end() || it == lab->todo.begin()) return;
+        auto job = std::move (*it); lab->todo.erase (it); lab->todo.push_front (std::move (job));
+    }
+    /** The timer: what has been measured comes into the list; the thread is started when there is work and nothing holds it back, and asked to
+        stop when a recording needs the computer. */
+    void pumpLab()
+    {
+        if (lab == nullptr) return;
+        bool fresh = false, idle = false;
+        {
+            const std::lock_guard<std::mutex> g (lab->lock);
+            for (auto& kv : lab->done) if (pitches.emplace (kv.first, kv.second).second) fresh = true;
+            if (held()) lab->cancel.store (true);
+            else if (! lab->running)
+            {
+                lab->cancel.store (false);
+                if (lab->todo.empty()) idle = true;
+                else
+                {
+                    lab->running = true;
+                    auto l = lab;
+                    if (! juce::Thread::launch ([l] { runLab (l); })) lab->running = false;
+                }
+            }
+        }
+        if (idle && ++labTicks % 5 == 0) queueMeasurements();                    // (once a second: a line whose measuring was given up is asked for again)
+        if (held() != shownHeld) { shownHeld = held(); fresh = true; }           // (the lines say why nothing is being measured)
+        if (! fresh) return;
+        list.updateContent(); list.repaint();
+        tryWish();
+    }
+
     void takeOut()
     {
         if (! hold) return;
@@ -776,46 +1251,51 @@ private:
     }
     void audition (int rowIndex)
     {
-        if (busyFitting() || ! juce::isPositiveAndBelow (rowIndex, (int) rows.size())) return;
+        if (! juce::isPositiveAndBelow (rowIndex, (int) rows.size()) || rows[(size_t) rowIndex].pending) return;
         app.stopPlayback(); takeOut();
         playingNow = false; nowRow.setPlaying (false);
-        if (fitOn() && refine (rows[(size_t) rowIndex]) && fitWanted (rows[(size_t) rowIndex]) && fitFor (rows[(size_t) rowIndex]) == nullptr) { startFit (rowIndex, false); return; }      // 4.2.16: made first; it comes back here
+        wish = {};
+        if (notReady (rowIndex, Then::audition)) return;                      // 4.2.16 / 4.2.31: measured and made first; it comes back here
         putIn (rowIndex);
         if (! hold) return;
         const auto& r = rows[(size_t) rowIndex];
-        if (heldFitted)
-        {
-            const double pre = roll.getValue(), len = (double) (to - from) / rate;
-            const auto err = app.playEdit (editId, juce::jmax (0.0, (double) from / rate - pre), (double) to / rate + pre);
-            if (err.isNotEmpty()) { status.setText (err, juce::dontSendNotification); takeOut(); return; }
-            list.updateContent();
-            const auto* f = fitFor (r);
-            status.setText ("Playing " + r.takeName + "'s version made to fit (" + (f != nullptr ? tempoWords (f->plan->map.S) + ": " : juce::String()) + juce::String (len, 2) + " s, as the marked part; nothing after it moves).", juce::dontSendNotification);
-            return;
-        }
-        const double pre = roll.getValue(), len = (double) (r.srcOut - r.srcIn) / rate;
+        const double pre = roll.getValue(), marked = (double) (to - from) / rate, len = heldTempo ? marked : (double) (r.srcOut - r.srcIn) / rate;
         const auto err = app.playEdit (editId, juce::jmax (0.0, (double) from / rate - pre), (double) from / rate + len + pre);
         if (err.isNotEmpty()) { status.setText (err, juce::dontSendNotification); takeOut(); return; }
         list.updateContent();
-        status.setText ("Playing " + r.takeName + "'s version in place (" + juce::String (len, 2) + " s; the marked part was " + juce::String ((double) (to - from) / rate, 2) + " s).", juce::dontSendNotification);
+        const auto* f = heldMade ? fitFor (r) : nullptr;
+        const juce::String lengths = heldTempo ? juce::String (len, 2) + " s, as the marked part; nothing after it moves"
+                                               : juce::String (len, 2) + " s; the marked part was " + juce::String (marked, 2) + " s";
+        status.setText ("Playing " + r.takeName + "'s version " + (f != nullptr ? madeWords (*f) : juce::String ("in place")) + " (" + lengths + ").", juce::dontSendNotification);
     }
-    void stopAudition() { if (fitting && job != nullptr) job->requestCancel(); app.stopPlayback(); takeOut(); playingNow = false; nowRow.setPlaying (false); }
+    /** Stop: what plays stops. With nothing playing: the audio being made is cancelled, and what waits to be made is forgotten. */
+    void stopPressed()
+    {
+        const bool playing = hold || playingNow || app.isPlaying();
+        wish = {};
+        if (playing) { stopAudition(); if (fitting || ! prepQueue.empty()) status.setText ("Stopped playing. (Audio is still being made: Stop again cancels that.)", juce::dontSendNotification); return; }
+        prepQueue.clear(); allAsked = false;
+        if (fitting && job != nullptr) job->requestCancel(); else if (! stillWaiting) status.setText ("Nothing is playing or being made.", juce::dontSendNotification);
+        list.updateContent();
+    }
+    void stopAudition() { app.stopPlayback(); takeOut(); playingNow = false; nowRow.setPlaying (false); }
     void use (int rowIndex)
     {
-        if (busyFitting() || ! juce::isPositiveAndBelow (rowIndex, (int) rows.size())) return;
+        if (! juce::isPositiveAndBelow (rowIndex, (int) rows.size()) || rows[(size_t) rowIndex].pending) return;
         app.stopPlayback();
+        wish = {};
         {
             auto& want = rows[(size_t) rowIndex];
-            const bool fitNow = fitOn() && refine (want) && fitWanted (want);
-            if (fitNow && fitFor (want) == nullptr) { takeOut(); startFit (rowIndex, true); return; }      // 4.2.16: made first; it comes back here
-            if (! (hold && playingRow == rowIndex && heldFitted == fitNow && (! fitNow || heldKey == fitKey (want)))) { takeOut(); putIn (rowIndex); }
+            if (pitchUnknown (want) || (refine (want) && wantOf (want).any() && fits.count (fitKey (want)) == 0)) { takeOut(); notReady (rowIndex, Then::use); return; }      // made first; it comes back here
+            const bool made = refine (want) && wantOf (want).any();
+            if (! (hold && playingRow == rowIndex && heldMade == made && (! made || heldKey == fitKey (want)))) { takeOut(); putIn (rowIndex); }
         }
         if (! hold) return;
         const auto& r = rows[(size_t) rowIndex];
-        const bool fitted = heldFitted;
-        const double fitS = fitted && fitFor (r) != nullptr ? fitFor (r)->plan->map.S : 1.0;
-        if (fitted) usedKey = heldKey;                                      // (its files are the edit's now: they stay)
-        const double delta = fitted ? 0.0 : (double) (r.srcOut - r.srcIn - (to - from)) / rate;
+        const auto* f = heldMade ? fitFor (r) : nullptr;
+        const juce::String how = f != nullptr ? madeWords (*f) : juce::String();
+        if (heldMade) usedKey = heldKey;                                    // (its files are the edit's now: they stay)
+        const double delta = heldTempo ? 0.0 : (double) (r.srcOut - r.srcIn - (to - from)) / rate;
         hold = false; playingRow = -1;                                      // (it is the edit now: the automatic save may write it)
         app.armFixUndo ("Find other versions", [a = &app, id = editId, old = base]
         {
@@ -828,8 +1308,10 @@ private:
             }
         }, true, editId);
         app.project.changed();
-        if (fitted) app.setNotice (r.takeName + "'s version is in, made to fit (" + tempoWords (fitS) + "): nothing after it moved. Ctrl+Z takes it out.");
-        else app.setNotice (r.takeName + "'s version is in" + (std::abs (delta) >= 0.005 ? "; everything after it moved " + juce::String (std::abs (delta), 2) + " s " + (delta > 0 ? "later" : "earlier") : juce::String()) + ". Ctrl+Z takes it out.");
+        juce::String notice = r.takeName + "'s version is in" + (how.isNotEmpty() ? ", " + how : juce::String());
+        if (heldTempo) notice += ": nothing after it moved";
+        else if (std::abs (delta) >= 0.005) notice += "; everything after it moved " + juce::String (std::abs (delta), 2) + " s " + (delta > 0 ? "later" : "earlier");
+        app.setNotice (notice + ". Ctrl+Z takes it out.");
         closeMe();
     }
     void closeMe()
@@ -841,8 +1323,9 @@ private:
     void timerCallback() override
     {
         if (hold && ! app.isPlaying()) takeOut();                            // (it finished playing by itself)
-        if (fitting && job != nullptr)                                       // 4.2.16: how far the fitted audio has got
-            status.setText ("Making the version fit: the audio of every track... " + juce::String (juce::roundToInt (100.0f * job->progress())) + " %   (Stop cancels)", juce::dontSendNotification);
+        if (fitting && job != nullptr)                                       // 4.2.16: how far the audio being made has got (4.2.31: on its line's button)
+            if (const int pc = juce::roundToInt (100.0f * job->progress()); pc != fitPercent) { fitPercent = pc; list.updateContent(); }
+        pumpLab(); pumpPrepare();                                            // 4.2.31
         if (playingNow && ! app.isPlaying()) { playingNow = false; nowRow.setPlaying (false); }
         if (stillWaiting && ! hold && ++ticks % 10 == 0) search();           // every two seconds, while takes are still being analysed
         else if (stillWaiting && ! hold && passage.empty() && editPrint != nullptr && editPrint->done.load()) search();      // (4.2.30: at once, when the edit has been listened to)
@@ -886,10 +1369,22 @@ private:
     // 4.2.16: make it fit
     juce::ToggleButton fitToggle { "Make it fit: stretch a version to the marked part's length" };
     juce::Label handleCaption; juce::Slider handle;
-    std::map<juce::String, Fit> fits;                                        // the fitted audio made so far, by fitKey
+    std::map<juce::String, Fit> fits;                                        // the audio made so far, by fitKey
+    std::map<juce::String, juce::String> failed;                             // what could not be made, and why (by fitKey)
     juce::String usedKey, heldKey;                                           // the one that was used (its files stay); the one in the edit now
-    bool heldFitted = false, fitting = false, fitThenUse = false;
-    juce::Uuid fitTake; juce::int64 fitIn = 0, fitOut = 0;                   // the version being made
+    bool heldMade = false, heldTempo = false;                                // the version in the edit now is made audio; it was fitted in tempo (nothing after it moves)
+    bool fitting = false; juce::String fitRowKey, fitKeyNow; int fitPercent = 0;      // the version being made: its line, what is made of it, how far
+    // 4.2.31: match pitch, and Prepare
+    juce::ToggleButton pitchToggle { "Match pitch: tune a version to the marked part" };
+    juce::TextButton prepareAll { "Prepare all" };
+    std::shared_ptr<PitchLab> lab;                                           // (made at the first search: see queueMeasurements)
+    std::map<juce::String, takematch::PitchOffset> pitches;                  // every version's pitch against the marked part, by rowKey, as it comes in
+    std::map<juce::String, double> handCents;                                // the cents set by hand, by rowKey
+    std::map<juce::String, std::pair<juce::int64, juce::int64>> refinedAt;   // where a line's joins were placed (the list is filled again while takes are analysed)
+    std::deque<juce::String> prepQueue;                                      // the lines waiting to be made (rowKeys), the next one first
+    struct Wish { juce::String key; Then what = Then::nothing; };
+    Wish wish;                                                               // Audition or Use of a line that was not ready: done when it is
+    bool saidHeld = false, shownHeld = false, allAsked = false; int labTicks = 0;
     AudioJob* job = nullptr;                                                 // (handed back with release(): it may outlive the window)
     juce::ListBox list;
     juce::TextButton stop { "Stop" }, close { "Close" };

@@ -158,4 +158,58 @@ Version placePart (const Fingerprint& part, const Fingerprint& take, const Versi
     given) gets how well the shapes agree, 0..1. The first file of each (all its channels mixed) is used. */
 juce::int64 refineJoin (juce::AudioFormatManager&, const Source& a, juce::int64 sampleA, const Source& b, juce::int64 sampleB,
                         double windowSeconds = 0.1, double searchSeconds = 0.06, double* similarity = nullptr);
+
+// ---- how far apart in pitch two performances of the same music are (4.2.31: "Match pitch" in Find other versions) ----
+
+/** The files of a take from take sample 'from' to 'to' mixed to one channel, as analyseRange mixes them (up to 'maxFiles' of them, every channel,
+    at 1 / the number of channels; silence where a file has none). 'rate' gets their sample rate (0: none of them could be read). */
+std::vector<float> mixRange (juce::AudioFormatManager&, const std::vector<Source>& files, juce::int64 from, juce::int64 to, double* rate = nullptr,
+                             int maxFiles = 4, const std::atomic<bool>* cancel = nullptr);
+
+/** fermata 4.2.31 (planned on 20 December 2026, of Find other versions: "Could you please investigate how fesable it would be to make any pitch
+    discrepencies work too? Like if the other takes are slightly sharper or flatter, fermata could pitch adjust it to make it fit").
+    WHAT A STRETCH OF MUSIC SOUNDS AT, TO THE CENT. The fingerprint above cannot say: it reads every take against that take's own tuning, so that a
+    choir that has sunk still matches itself. This keeps what the fingerprint throws away. Twenty times a second, every partial that stands out of
+    the sound between 120 Hz and 3.4 kHz (a peak of the spectrum within 45 dB of the frame's strongest), each with its exact frequency - read from
+    how the phase turns (the reassigned frequency: the spectrum taken with the window and with the window's slope; their ratio says how far the
+    partial lies from the bin's centre, to a fraction of a cent for a steady note), not from which bin it fell in (17 cents wide at 200 Hz) - and
+    its strength (the square root of its amplitude, so the loudest voice's fundamentals do not drown the rest). */
+struct PitchPrint
+{
+    static constexpr double kLowHz = 120.0, kHighHz = 3400.0;
+    double fps = 20.0;
+    std::vector<int> first;                  // frames() + 1 entries: where each frame's partials begin in 'cents' and 'weight'
+    std::vector<float> cents, weight;        // every partial: its pitch in cents above kLowHz, and its strength
+    int frames() const noexcept { return first.empty() ? 0 : (int) first.size() - 1; }
+    bool empty() const noexcept { return frames() == 0; }
+    double lengthSeconds() const noexcept { return fps > 0.0 ? (double) frames() / fps : 0.0; }
+};
+PitchPrint pitchPrintOf (const float* mono, juce::int64 numSamples, double sampleRate, const std::atomic<bool>* cancel = nullptr);
+
+/** How far performance B of a passage is from performance A of it in pitch, along the music: a straight line from 'startCents' where the passage
+    begins to 'endCents' where it ends (above 0: B is sharper). The two are laid side by side evenly (B may be faster or slower: its frames are
+    spread over A's), in windows of 2 s every half second. In each window all the partials of each are gathered into a picture of which pitches
+    sounded (one cent to the step, smoothed over a few cents, as a choir is never one frequency); B's picture is slid over A's by up to 120 cents
+    either way, and the slide at which they agree best is that window's answer - found by every partial of every voice at once, with no need to
+    know the notes, and not thrown by vibrato, a different balance or another room. A robust line is then drawn through the windows (those nearest
+    the two ends count most: the joins are where the difference is heard; windows that disagree with the rest count less). A level line unless the
+    music is long enough (6 s) and the windows really do run sharp or flat (more than their own scatter can explain).
+    Tried on made-up choirs (four voices of three or four singers, each with their own vibrato and tuning, rubato between the two performances,
+    different rooms): right to 2-3 cents at either end, which is as near as a choir's own pitch is one number. */
+struct PitchOffset
+{
+    bool measured = false;                   // false: nothing to go by (silence, or the two have no sound in common)
+    bool unsure = false;                     // too little music (under 1.5 s), the windows disagree, or it is near the edge of what is looked for
+    double startCents = 0.0, endCents = 0.0;
+    double spread = 0.0;                     // how far the windows lie from the line (cents, rms)
+    double quality = 0.0;                    // how well the two pictures agreed, 0..1 (the windows' average)
+    int windows = 0;
+    double at (double u) const noexcept { return startCents + (endCents - startCents) * juce::jlimit (0.0, 1.0, u); }
+    double mean() const noexcept { return 0.5 * (startCents + endCents); }
+    /** The larger of the two ends, without its sign. */
+    double most() const noexcept { return juce::jmax (std::abs (startCents), std::abs (endCents)); }
+};
+/** A difference smaller than this is left alone (cents): nobody hears it at a join, and a choir's own pitch is not steadier than that. */
+constexpr double kPitchLeaveAlone = 5.0;
+PitchOffset pitchOffset (const PitchPrint& a, const PitchPrint& b, const std::atomic<bool>* cancel = nullptr);
 } // namespace td::takematch

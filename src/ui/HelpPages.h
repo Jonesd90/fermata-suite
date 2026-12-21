@@ -40,7 +40,7 @@ inline const std::vector<Page>& pages()
         { "edit", "Edit window",
           "The edit window holds the pieces sent from the takes, joined one after another with crossfades. This is the piece as it will be heard.\n"
           "Double-click a piece, or a join's numbered flag, to open that join in the Trim window. Put marks 1 and 2 round a part to work on just that part with the tools: ReTouch, Pitch, ReHarmoniSer, "
-          "ReTimEr, and Find other versions (every other take of the same music, to audition in its place - the marks may run across edit points and fixes). To work on an overdub instead, click it with no marks set and press ReTouch, "
+          "ReTimEr, and Find other versions (every other take of the same music, to audition in its place - the marks may run across edit points and fixes; Make it fit and Match pitch bring a version to the marked part's tempo and pitch, and Prepare makes that audio ahead of listening). To work on an overdub instead, click it with no marks set and press ReTouch, "
           "Pitch or ReHarmoniSer: the tool opens on that overdub, from its first sound to its last.\n"
           "A volume change (right-click a piece) shows its points on each track's level line: drag one to move that track's level or timing, Alt + drag to move it on every track of the change, "
           "click the line for a new point, right-click a point to remove it. Each point says its amount beside it. Right-click inside a change: Change clip gain amount opens its box; "

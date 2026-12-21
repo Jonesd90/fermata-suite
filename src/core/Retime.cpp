@@ -125,8 +125,12 @@ private:
 } // namespace
 
 // ============================================================================================== the stretch itself
-juce::String stretch (int C, double sr, const TimeMap& map, juce::int64 outA, juce::int64 outB, const ReadFn& read, const WriteFn& write,
-                      const std::function<bool()>& cancelled, const std::function<void (double)>& progress)
+namespace
+{
+/** The stretch itself, for any way of moving time: 'unmap' gives the input position of a new-timeline position, 'rate' the new samples per input
+    sample at an input position. */
+juce::String stretchCore (int C, double sr, const std::function<double (double)>& unmap, const std::function<double (double)>& rate, juce::int64 outA, juce::int64 outB,
+                          const ReadFn& read, const WriteFn& write, const std::function<bool()>& cancelled, const std::function<void (double)>& progress)
 {
     if (C <= 0 || outB <= outA || sr <= 0.0) return "There is nothing to make.";
     Stretcher st (C, (float) sr);
@@ -137,10 +141,10 @@ juce::String stretch (int C, double sr, const TimeMap& map, juce::int64 outA, ju
     // says, so the speed follows the glides and every new sample lands where the map puts it (to within half a sample).
     const juce::int64 margin = juce::jmax ((juce::int64) st.blockSamples() * 2, llr (0.25 * sr));
     const juce::int64 q0 = outA - margin;                                     // the new-timeline sample it starts working at
-    const juce::int64 p0 = llr (map.unmap ((double) q0));                     // ... and the original sample that is
+    const juce::int64 p0 = llr (unmap ((double) q0));                         // ... and the original sample that is
     InputWindow in (C, juce::jmax ((juce::int64) seekLen * 2, llr (sr)), read);
     in.ensure (p0 + inLat - seekLen, p0 + inLat);
-    st.seek (in.at (p0 + inLat - seekLen), seekLen, 1.0 / juce::jmax (1.0e-6, map.rate ((double) p0)));
+    st.seek (in.at (p0 + inLat - seekLen), seekLen, 1.0 / juce::jmax (1.0e-6, rate ((double) p0)));
     constexpr int chunk = 512;
     std::vector<std::vector<float>> obuf ((size_t) C, std::vector<float> ((size_t) chunk, 0.0f)), give ((size_t) C);
     std::vector<float*> optr ((size_t) C);
@@ -152,7 +156,7 @@ juce::String stretch (int C, double sr, const TimeMap& map, juce::int64 outA, ju
     {
         if (cancelled && cancelled()) return "Cancelled.";
         const int n = (int) juce::jmin ((juce::int64) chunk, total - e);
-        const juce::int64 pNext = juce::jmax (pPrev, llr (map.unmap ((double) (q0 + e + n))));
+        const juce::int64 pNext = juce::jmax (pPrev, llr (unmap ((double) (q0 + e + n))));
         in.ensure (pPrev + inLat, pNext + inLat);
         st.process (in.at (pPrev + inLat), (int) (pNext - pPrev), optr.data(), n);
         const juce::int64 at = q0 + e - outLat;                                // where obuf[0] is on the new timeline
@@ -168,6 +172,133 @@ juce::String stretch (int C, double sr, const TimeMap& map, juce::int64 outA, ju
     }
     if (progress) progress (1.0);
     return {};
+}
+
+/** fermata 4.2.31 - THE PITCH, MOVED AS A TAPE MACHINE MOVES IT. The original is read a little faster or slower than it was recorded, which
+    moves every partial of every voice by exactly the same interval (and keeps every channel's samples side by side); the stretcher then only
+    has to take up the difference in length, which it does without touching the pitch. (The library can move the pitch itself, and that was
+    tried first: it shifts each peak of the spectrum as a block, by the shift that is right for the middle of the peak. In a chord's low notes,
+    where the partials of the voices lie a few bins apart and run together into one peak, a partial was moved by as little as half or as much
+    as a fifth more than was asked - 10 cents out on a 20 cent change - so a bass note and the tenor's octave above it no longer agreed.)
+    'w' is the time of the re-pitched reading: the original time t with dw = dt / m(t), m the frequency factor of the PitchLine at t; w = t at
+    the line's start, t0. */
+struct Varispeed
+{
+    explicit Varispeed (const PitchLine& l) : line (l)
+    {
+        const double a = std::log (2.0) / 1200.0;
+        e0 = std::exp (-a * line.c0); e1 = std::exp (-a * line.c1);
+        len = juce::jmax (0.0, line.t1 - line.t0);
+        ak = len > 0.0 ? a * (line.c1 - line.c0) / len : 0.0;                 // the exponent's slope per sample
+        level = std::abs (ak * len) < 1.0e-9;                                 // (the same cents at both ends: plain division)
+        wLen = level ? len * e0 : -e0 * std::expm1 (-ak * len) / ak;
+    }
+    double factor (double t) const noexcept { return line.factorAt (t); }
+    double wOf (double t) const noexcept
+    {
+        const double d = t - line.t0;
+        if (d <= 0.0) return line.t0 + d * e0;
+        if (d >= len) return line.t0 + wLen + (d - len) * e1;
+        return line.t0 + (level ? d * e0 : -e0 * std::expm1 (-ak * d) / ak);
+    }
+    double tOf (double w) const noexcept
+    {
+        const double v = w - line.t0;
+        if (v <= 0.0) return line.t0 + v / e0;
+        if (v >= wLen) return line.t0 + len + (v - wLen) / e1;
+        return line.t0 + (level ? v / e0 : -std::log1p (-ak * v / e0) / ak);
+    }
+    PitchLine line; double e0 = 1.0, e1 = 1.0, len = 0.0, ak = 0.0, wLen = 0.0; bool level = true;
+};
+
+/** Reads the original at any place between its samples: a windowed sinc (32 zero crossings each side, a Kaiser window), its cut-off lowered
+    when the reading runs faster than the recording so that nothing folds back. One set of weights per place, used for every channel. */
+class Interpolator
+{
+public:
+    Interpolator()
+    {
+        table.resize ((size_t) (kTaps * kSteps + 2));
+        const double beta = 10.0, i0b = bessel0 (beta);
+        for (size_t i = 0; i < table.size(); ++i)
+        {
+            const double x = (double) i / kSteps, r = x / kTaps;
+            const double px = juce::MathConstants<double>::pi * x;
+            table[i] = r >= 1.0 ? 0.0f : (float) ((px < 1.0e-9 ? 1.0 : std::sin (px) / px) * bessel0 (beta * std::sqrt (1.0 - r * r)) / i0b);
+        }
+    }
+    /** How far either side of a place the weights reach, at reading speed m. */
+    static int reach (double m) noexcept { return (int) std::ceil (kTaps * juce::jmax (1.0, m)) + 1; }
+    /** The weights for the samples first .. first + count - 1 around place 'at' (reading speed m); returns count. */
+    int weights (double at, double m, juce::int64& first, std::vector<float>& w) const
+    {
+        const double fc = juce::jmin (1.0, 1.0 / juce::jmax (1.0e-6, m));
+        const double half = kTaps / fc;
+        first = (juce::int64) std::ceil (at - half);
+        const juce::int64 last = (juce::int64) std::floor (at + half);
+        const int count = (int) (last - first + 1);
+        if ((int) w.size() < count) w.resize ((size_t) count);
+        double sum = 0.0;
+        for (int i = 0; i < count; ++i)
+        {
+            const double x = std::abs ((double) (first + i) - at) * fc * kSteps;
+            const auto k = (size_t) x; const double fr = x - (double) k;
+            const double v = k + 1 < table.size() ? (double) table[k] + ((double) table[k + 1] - (double) table[k]) * fr : 0.0;
+            w[(size_t) i] = (float) v; sum += v;
+        }
+        if (sum > 1.0e-9) { const float g = (float) (1.0 / sum); for (int i = 0; i < count; ++i) w[(size_t) i] *= g; }      // (a steady level comes out as it went in)
+        return count;
+    }
+private:
+    static double bessel0 (double x) noexcept { double sum = 1.0, term = 1.0; for (int k = 1; k < 40; ++k) { term *= (x / (2.0 * k)) * (x / (2.0 * k)); sum += term; } return sum; }
+    static constexpr int kTaps = 32, kSteps = 512;
+    std::vector<float> table;
+};
+} // namespace
+
+juce::String stretch (int C, double sr, const TimeMap& map, juce::int64 outA, juce::int64 outB, const ReadFn& read, const WriteFn& write,
+                      const std::function<bool()>& cancelled, const std::function<void (double)>& progress, const PitchLine* pitch)
+{
+    if (pitch == nullptr || ! pitch->active())
+        return stretchCore (C, sr, [&map] (double u) { return map.unmap (u); }, [&map] (double t) { return map.rate (t); }, outA, outB, read, write, cancelled, progress);
+    // 4.2.31: the pitch moves too. The stretcher is given the re-pitched reading (time w) instead of the original (time t), and stretches that
+    // onto the same new timeline - by the tempo's factor times the pitch's, so the lengths come out as the map says and every new sample is
+    // still the music the map puts there.
+    const Varispeed vs (*pitch);
+    const Interpolator sinc;
+    std::vector<std::vector<float>> src ((size_t) C);
+    std::vector<float> wts;
+    const ReadFn reading = [&] (juce::int64 start, int n, std::vector<std::vector<float>>& out)
+    {
+        constexpr int block = 8192;
+        for (int done = 0; done < n; done += block)
+        {
+            const int cnt = juce::jmin (block, n - done);
+            const double tA = vs.tOf ((double) (start + done)), tB = vs.tOf ((double) (start + done + cnt - 1));
+            const int pad = Interpolator::reach (juce::jmax (vs.factor (tA), vs.factor (tB)));
+            const juce::int64 lo = (juce::int64) std::floor (tA) - pad, hi = (juce::int64) std::ceil (tB) + pad + 1;
+            for (auto& ch : src) ch.assign ((size_t) (hi - lo), 0.0f);
+            read (lo, (int) (hi - lo), src);
+            for (int i = 0; i < cnt; ++i)
+            {
+                const double t = vs.tOf ((double) (start + done + i));
+                juce::int64 first = 0;
+                const int taps = sinc.weights (t, vs.factor (t), first, wts);
+                const juce::int64 off = first - lo;
+                if (off < 0 || off + taps > hi - lo) continue;                 // (cannot happen: 'pad' is the weights' reach)
+                for (size_t c = 0; c < src.size(); ++c)
+                {
+                    const float* x = src[c].data() + off;
+                    float sum = 0.0f;
+                    for (int k = 0; k < taps; ++k) sum += x[k] * wts[(size_t) k];
+                    out[c][(size_t) (done + i)] = sum;
+                }
+            }
+        }
+    };
+    return stretchCore (C, sr, [&] (double u) { return vs.wOf (map.unmap (u)); },
+                        [&] (double w) { const double t = vs.tOf (w); return map.rate (t) * vs.factor (t); },
+                        outA, outB, reading, write, cancelled, progress);
 }
 
 // ============================================================================================== where the marks go
@@ -368,11 +499,14 @@ Plan makePlan (const EditDef& e0, const Request& q, const juce::File& folder, co
 
     std::map<juce::Uuid, juce::Uuid> newTake;
     const juce::String label = q.label.isNotEmpty() ? q.label : juce::String (q.S * 100.0, 1) + "%";
+    const juce::String word = q.word.isNotEmpty() ? q.word : juce::String ("retimed");                       // (4.2.31: "tuned", when only the pitch moves)
+    const bool tune = q.wholePiece && (q.cents0 != 0.0 || q.cents1 != 0.0);
     // one stream: pieces ps (consecutive, fix-joined), or one overdub
     auto makeStream = [&] (const std::vector<const EditRegion*>& ps, bool overdub) -> bool
     {
         const auto& P1 = *ps.front(); const auto& Pk = *ps.back();
         Stream s; s.audio = overdub ? p.map : pieceMap; s.what = baseName (P1.takeName);
+        if (tune && ! overdub) s.pitch = { (double) t0, (double) t1, juce::jlimit (-kPitchMost, kPitchMost, q.cents0), juce::jlimit (-kPitchMost, kPitchMost, q.cents1) };
         // the tracks, in the order of the first piece's files
         for (auto* P : ps)
             for (auto& f : P->files)
@@ -416,14 +550,14 @@ Plan makePlan (const EditDef& e0, const Request& q, const juce::File& folder, co
         s.outB = (juce::int64) std::ceil (s.audio.map ((double) s.b) - 1.0e-6);
         if (s.outB - s.outA < 16) { p.error = "Nothing to make for " + s.what + "."; return false; }
         for (auto& t : s.tracks)
-            t.dest = audioops::uniqueFile (folder.getChildFile (sanitiseForFile (s.what + " - " + t.trackName) + " (retimed " + label + ").wav"));
+            t.dest = audioops::uniqueFile (folder.getChildFile (sanitiseForFile (s.what + " - " + t.trackName) + " (" + word + " " + label + ").wav"));
 
         // the new piece
         EditRegion r = P1;
         auto nt = newTake.find (P1.takeId);
         if (nt == newTake.end()) nt = newTake.emplace (P1.takeId, juce::Uuid()).first;
         r.takeId = nt->second;                                                 // (its samples are no longer the take's: see the development notes)
-        r.takeName = s.what + " (retimed " + label + ")";
+        r.takeName = s.what + " (" + word + " " + label + ")";
         r.files.clear();
         for (auto& t : s.tracks) { RegionFile rf; rf.trackId = t.trackId; rf.trackName = t.trackName; rf.file = t.dest; rf.numChannels = t.numChannels; rf.fileStart = 0; r.files.push_back (rf); }
         r.sourceLength = s.outB - s.outA;
@@ -492,7 +626,7 @@ Plan makePlan (const EditDef& e0, const Request& q, const juce::File& folder, co
 }
 
 Plan makeFitPlan (const EditDef& e, const EditRegion& version, juce::int64 from, juce::int64 to, double handleSeconds, const juce::File& folder,
-                  const FileLength& length, const IsLtc& isLtc)
+                  const FileLength& length, const IsLtc& isLtc, double cents0, double cents1, bool fitTempo)
 {
     Plan bad;
     from = juce::jmax ((juce::int64) 0, from);
@@ -500,13 +634,21 @@ Plan makeFitPlan (const EditDef& e, const EditRegion& version, juce::int64 from,
     EditDef x = e;
     const int at = x.replaceRangeRippled (version, from, to);
     if (! juce::isPositiveAndBelow (at, (int) x.regions.size())) { bad.error = "The version could not be put into the edit."; return bad; }
-    const juce::int64 have = x.regions[(size_t) at].length(), want = to - from;
+    const juce::int64 have = x.regions[(size_t) at].length(), want = fitTempo ? to - from : have;
     if (have <= 0) { bad.error = "The version has no audio."; return bad; }
     Request q;
     q.wholePiece = true; q.piece = x.regions[(size_t) at].id;
     q.S = (double) want / (double) have;
     q.handle = juce::jlimit (0.0, 30.0, handleSeconds);
-    q.label = "fit " + juce::String (100.0 * q.S, 1) + "%";
+    // 4.2.31: the pitch, in the same pass
+    q.cents0 = juce::jlimit (-kPitchMost, kPitchMost, cents0); q.cents1 = juce::jlimit (-kPitchMost, kPitchMost, cents1);
+    auto centsText = [] (double c) { const int r = juce::roundToInt (c); return juce::String (r > 0 ? "+" : "") + juce::String (r) + "c"; };
+    const bool tune = q.cents0 != 0.0 || q.cents1 != 0.0;
+    const juce::String pitchText = ! tune ? juce::String()
+                                 : centsText (q.cents0) + (juce::roundToInt (q.cents0) != juce::roundToInt (q.cents1) ? " to " + centsText (q.cents1) : juce::String());
+    if (fitTempo) q.label = "fit " + juce::String (100.0 * q.S, 1) + "%" + (tune ? ", pitch " + pitchText : juce::String());
+    else { q.word = "tuned"; q.label = pitchText; }
+    if (! fitTempo && ! tune) { bad.error = "There is nothing to change: the pitch is to stay as it is."; return bad; }
     if (q.S < kStretchMin || q.S > kStretchMax)
     {
         bad.error = "This version is too far from the marked part's length to be made to fit: it is " + juce::String ((double) have / x.sampleRate, 2)
@@ -518,8 +660,15 @@ Plan makeFitPlan (const EditDef& e, const EditRegion& version, juce::int64 from,
     return p;
 }
 
-void applyFit (EditDef& e, const EditRegion& version, juce::int64 from, juce::int64 to, const Plan& p)
+void applyFit (EditDef& e, const EditRegion& version, juce::int64 from, juce::int64 to, const Plan& p, bool fitTempo)
 {
+    if (! fitTempo)                                                            // 4.2.31: only the pitch was moved - the version at its own length, as it always went in
+    {
+        e.replaceRangeRippled (version, from, to);
+        applyPlan (e, p);
+        e.insertSample = -1;
+        return;
+    }
     const auto markers = e.markers; const auto barMarks = e.barMarks; const auto feedback = e.feedback; const auto areas = e.areas;
     const double fixIn = e.fixIn, fixOut = e.fixOut, playhead = e.playheadSeconds;
     e.replaceRangeRippled (version, from, to);
@@ -636,7 +785,7 @@ juce::String renderStream (juce::AudioFormatManager& fm, const Stream& s, double
         expect += n;
         return true;
     };
-    const auto err = stretch (C, sr, s.audio, s.outA, s.outB, read, write, cancelled, progress);
+    const auto err = stretch (C, sr, s.audio, s.outA, s.outB, read, write, cancelled, progress, &s.pitch);
     for (auto& tk : trks) { tk.d.reset(); tk.w.reset(); }                      // (closed: a file still open cannot be deleted on Windows)
     if (err.isEmpty() && expect != s.outB) return "The retimed audio came out the wrong length, so it was not used.";
     return err;

@@ -8,6 +8,16 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.60
+Built 21 December 2026 (the conversation for both programs), with fermata 4.2.31. Nothing of fermata:Live's own changed.
+
+- **Shared:** `src/core/TakeMatch.h`, `.cpp` - the pitch between two performances (`pitchPrintOf`, `pitchOffset`) and `mixRange`;
+  `src/core/Retime.h`, `.cpp` - a pitch line through the stretcher (`PitchLine`, the cents of `makeFitPlan`). For fermata's Find other
+  versions (Match pitch); fermata:Live calls none of it, and what it does with take matching and the stretcher is as before.
+- **Shared:** `src/core/Edit.h` - `EditDef::commitJoin`: a join made by an offline fix whose crossfade was moved off its mark is
+  committed like any other (the pieces' edges on the middle of the crossfade, the sound unchanged). Asked for in fermata's edit and Trim
+  windows; nothing of fermata:Live's own was changed for it.
+
 ## 0.10.59
 Built 20 December 2026 (the conversation for both programs), with fermata 4.2.30. Nothing of fermata:Live's own changed.
 
