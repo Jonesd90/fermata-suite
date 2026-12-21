@@ -81,7 +81,16 @@ inline VersionsSource versionsSourceFor (Project& p, const juce::Uuid& editId, c
     the marked part, so nothing after it in the edit moves; "Extra each side" seconds of its take (2 unless changed, up to 30) are made again with
     it, so both new edit points can still be trimmed. The fitted audio is new files in the project's Fixes folder, made on a job thread the first
     time a version is auditioned or used (kept while the window is open: a second Audition plays at once); what was made and not used is deleted
-    when the window closes. */
+    when the window closes.
+    4.2.30 (asked for on 20 December 2026: "if there is a way to make it so that fermata can look for 'alternative' versions of selections that
+    include an edit point. An edit being present, or a reharmoniser or retouch bit shouldn't mean that an alternative cant be found as the timing
+    should still basically be the same, as well as the harmonic content"): the marked part may lie over several pieces - edit points, and the
+    pieces a fix (ReTouch, ReHarmoniSer, Pitch...) made. It used to be refused before anything was searched for: what to look for was cut out of
+    the ONE take the piece came from. Such a part is now looked for as the edit plays it: its pieces (with the music either side, from the edit
+    too) are read and mixed as a take's fingerprint is made - the same main microphones, no volume changes, no overdubs (segmentsForMatching,
+    mixForMatching) - and analysed on a thread of its own; every take is searched with that, as before. The joins of a version are placed
+    against the first piece (its start) and the last (its end). A take the marked part partly comes from is listed too ("partly in the edit
+    now"); one it wholly comes from, straight on, is left out as before. A piece whose take is not in the window is looked for the same way. */
 class VersionsComponent : public juce::Component, private juce::ListBoxModel, private juce::Timer
 {
 public:
@@ -96,20 +105,30 @@ public:
         base.regions = e->regions; base.overdubs = e->overdubs; base.lanes = e->lanes; base.fixIn = e->fixIn; base.fixOut = e->fixOut; base.insertIndex = e->insertIndex;
         base.markers = e->markers; base.barMarks = e->barMarks; base.feedback = e->feedback; base.guide = e->guide; base.playheadSeconds = e->playheadSeconds;
         base.areas = e->areas;
-        // the piece the marked part lies in, and where that part is in its take
+        // the pieces the marked part lies over (4.2.30: more than one - across edit points), and where each one's share of it is in its take
         for (auto& r : e->regions)
-            if (from >= r.startSample && to <= r.endSample()) { piece = r; break; }
-        const auto src = versionsSourceFor (app.project, editId, piece);         // (3.46.0: also a piece that names no take window - an imported edit)
-        windowId = src.windowId; srcTakeId = src.takeId;
+            if (r.endSample() > from && r.startSample < to)
+            {
+                Share sh; sh.piece = r; sh.at = juce::jmax (from, r.startSample); sh.end = juce::jmin (to, r.endSample());
+                const auto src = versionsSourceFor (app.project, editId, r);     // (3.46.0: also a piece that names no take window - an imported edit)
+                sh.windowId = src.windowId; sh.takeId = src.takeId;
+                sh.takeFrom = r.srcIn + (sh.at - r.startSample) + src.shift; sh.takeTo = r.srcIn + (sh.end - r.startSample) + src.shift;
+                shares.push_back (sh);
+            }
+        if (shares.empty()) { Share sh; sh.at = from; sh.end = to; shares.push_back (sh); }      // (showVersions never opens it so)
+        acrossJoins = shares.size() > 1;
+        piece = shares.front().piece; lastPiece = shares.back().piece;
+        for (auto& sh : shares) if (! sh.windowId.isNull()) { windowId = sh.windowId; break; }
+        srcTakeId = shares.front().takeId;
         if (windowId.isNull() && app.project.findTakeWindow (chosenWindow) != nullptr) windowId = chosenWindow;
-        passageFrom = piece.srcIn + (from - piece.startSample); passageTo = piece.srcIn + (to - piece.startSample);
-        takeFrom = passageFrom + src.shift; takeTo = passageTo + src.shift;      // (the same places in the take: its own files start at its sample 0)
+        passageFrom = piece.srcIn + (from - piece.startSample); passageTo = lastPiece.srcIn + (to - lastPiece.startSample);
+        takeFrom = shares.front().takeFrom; takeTo = shares.front().takeTo;     // (the same places in the take: its own files start at its sample 0)
 
         auto cap = [this] (juce::Label& l, const juce::String& t, float size, bool bold = false)
         {
             l.setText (t, juce::dontSendNotification); l.setFont (juce::FontOptions (size, bold ? juce::Font::bold : juce::Font::plain)); addAndMakeVisible (l);
         };
-        cap (title, "Other versions of " + timefmt::minSecText ((double) from / rate, 1) + " - " + timefmt::minSecText ((double) to / rate, 1) + "  (" + piece.takeName + ")", 16.0f, true);
+        cap (title, "Other versions of " + timefmt::minSecText ((double) from / rate, 1) + " - " + timefmt::minSecText ((double) to / rate, 1) + "  (" + takesText() + ")", 16.0f, true);
         cap (what, "Every place in the takes of this take window where the marked music was played, in recording order (\"possible\": only the marked part itself matches there - a false start, "
                    "or the same notes elsewhere; check by ear). Audition puts a version into the edit in place of the marked part - everything after it moves to fit - and plays it from a little before "
                    "to a little after; it comes out again when playback stops. Use this one leaves it in (Ctrl+Z takes it out).", 12.5f);
@@ -148,10 +167,20 @@ public:
     {
         if (hold || playingNow) { app.stopPlayback(); takeOut(); }
         if (job != nullptr) job->release();                                  // (asks it to stop; it tidies itself away - and the files of a run that is cut short)
+        if (editPrint != nullptr) editPrint->cancel.store (true);            // (4.2.30: its thread stops and lets go of it)
         discardFits();
         app.undoHold -= 1;
     }
 
+    /** For tools/fit-check (4.2.30): "across" - a part marked across an edit point was looked for as the edit plays it, and searched. */
+    void checkStep (const juce::String& what)
+    {
+        if (what != "across") return;
+        const bool ok = acrossJoins && fromEdit && ! passage.empty() && ! status.getText().startsWith ("Listening");
+        juce::Logger::writeToLog ("check: find other versions across an edit point - " + juce::String ((int) shares.size()) + " pieces, " + juce::String ((int) rows.size())
+                                  + " lines (" + juce::String ((int) std::count_if (rows.begin(), rows.end(), [] (const Row& r) { return r.inEdit; })) + " partly in the edit now); title \""
+                                  + title.getText() + "\"; status \"" + status.getText() + "\"" + (ok ? " - as it should be" : " - WRONG"));
+    }
     void resized() override
     {
         auto r = getLocalBounds().reduced (12);
@@ -182,6 +211,7 @@ private:
         int pass = 1, passes = 1;
         bool pending = false;                      // the take's fingerprint is not ready yet: this row stands for the whole take
         bool possible = false;                     // only the marked part on its own matches here (a false start, or the same notes elsewhere)
+        bool inEdit = false;                       // 4.2.30: the place the marked part partly comes from (a take it was cut from, here)
         bool refined = false; juce::int64 srcIn = 0, srcOut = 0;        // the exact samples once the joins have been refined
     };
     /** A row of the list: the text, an Audition button and a Use button. */
@@ -256,7 +286,8 @@ private:
     /** What that line says after "In the edit now": the take the marked part comes from and where it is in it, as the versions' lines do. */
     juce::String nowText() const
     {
-        juce::String t = piece.takeName.isNotEmpty() ? piece.takeName + "   at " + timefmt::minSecText ((double) takeFrom / rate, 1) : juce::String ("the marked part");
+        juce::String t = acrossJoins ? takesText()
+                       : piece.takeName.isNotEmpty() ? piece.takeName + "   at " + timefmt::minSecText ((double) takeFrom / rate, 1) : juce::String ("the marked part");
         return t + "   (" + juce::String ((double) (to - from) / rate, 2) + " s)";
     }
     void auditionNow()
@@ -286,6 +317,7 @@ private:
         if (r.pending) return r.takeName + "   (analysing this take...)";
         juce::String t = r.takeName + "   at " + timefmt::minSecText (r.v.start, 1);
         if (r.possible) t += "   possible - check by ear";                // (a false start, or the same notes elsewhere: the window's text says so)
+        if (r.inEdit) t += "   (partly in the edit now)";
         else if (r.passes > 1) t += "   (" + juce::String (r.pass) + (r.pass == 1 ? "st" : r.pass == 2 ? "nd" : r.pass == 3 ? "rd" : "th") + " of " + juce::String (r.passes) + ")";
         t += "   match " + juce::String (juce::roundToInt (100.0 * juce::jlimit (0.0, 1.0, 1.0 - r.v.cost))) + " %";
         const int tempo = juce::roundToInt (100.0 * (1.0 / juce::jmax (0.01, r.v.stretch) - 1.0));
@@ -315,7 +347,7 @@ private:
     {
         if (! passage.empty()) return true;
         auto* w = app.project.findTakeWindow (windowId);
-        const TakeGroup* src = w != nullptr ? w->findGroup (srcTakeId) : nullptr;
+        const TakeGroup* src = w != nullptr && ! acrossJoins ? w->findGroup (srcTakeId) : nullptr;      // (4.2.30: over several pieces - as the edit plays it, below)
         if (src != nullptr)
         {
             auto fp = app.takeMatch.fingerprintFor (srcTakeId);
@@ -341,8 +373,81 @@ private:
                 withContext = false;                                             // (3.46.0: nothing of it there - the take's file was matched wrongly: the part on its own, below)
             }
         }
-        part = takematch::analyseRange (formats, sourcesOf (piece.files), passageFrom, passageTo);
-        passage = part; innerFrom = 0; innerTo = -1; withContext = false;
+        return makeEditPassage();
+    }
+    /** 4.2.30: the marked part (with the music either side, kContextSeconds in all) as the EDIT plays it - for a part over several pieces, or one whose
+        take is not in the window (it used to be the part on its own, read from the piece's files, with nothing either side). Read and analysed on a
+        thread of its own: false until it is ready (the timer asks again). */
+    bool makeEditPassage()
+    {
+        if (editPrint == nullptr)
+        {
+            auto* e = app.project.findEdit (editId);
+            if (e == nullptr || e->regions.empty()) { part = {}; passage = {}; return true; }       // (search() says it could not be read)
+            const juce::int64 lo = e->regions.front().startSample, hi = e->regions.back().endSample();
+            const juce::int64 need = (juce::int64) std::llround (takematch::kContextSeconds * rate);
+            juce::int64 c0 = from, c1 = to;
+            if (c1 - c0 < need)
+            {
+                const juce::int64 extra = (need - (c1 - c0)) / 2;
+                c0 = juce::jmax (lo, c0 - extra); c1 = juce::jmin (hi, c1 + extra);
+                if (c1 - c0 < need) { c0 = juce::jmax (lo, c1 - need); c1 = juce::jmin (hi, c0 + need); }
+            }
+            ctxFrom = juce::jmin (c0, from); ctxTo = juce::jmax (c1, to);
+            std::vector<int> channels;
+            auto segs = segmentsForMatching (app.project, *e, matchTracks(), channels);
+            editPrint = std::make_shared<EditPrint>();
+            auto work = [st = editPrint, segs, channels, a = ctxFrom, b = ctxTo, r = rate]
+            {
+                auto mono = mixForMatching (segs, channels, a, b, r, &st->cancel);
+                if (! st->cancel.load()) st->fp = takematch::analyseSamples (mono.data(), (juce::int64) mono.size(), r, &st->cancel);
+                st->done.store (true, std::memory_order_release);
+            };
+            if (! juce::Thread::launch (work)) work();
+        }
+        if (! editPrint->done.load (std::memory_order_acquire)) return false;
+        const auto& fp = editPrint->fp;
+        fromEdit = true;
+        const int p0 = juce::jlimit (0, fp.frames(), (int) std::lround ((double) (from - ctxFrom) / rate * fp.fps)),
+                  p1 = juce::jlimit (p0, fp.frames(), (int) std::lround ((double) (to - ctxFrom) / rate * fp.fps));
+        part = fp.slice (p0, p1); passage = fp;
+        withContext = p0 > 0 || p1 < fp.frames();
+        innerFrom = withContext ? p0 : 0; innerTo = withContext ? p1 : -1;
+        return true;
+    }
+    /** The tracks the edit is mixed from for that: those a take's fingerprint is made from (TakeMatchService::mainIndexes - its main
+        microphones), as the first piece has them; four at most, as analyseFiles reads. */
+    std::vector<juce::Uuid> matchTracks() const
+    {
+        std::vector<juce::Uuid> out;
+        for (auto i : TakeMatchService::mainIndexes (app.project, piece.files)) out.push_back (piece.files[i].trackId);
+        if (out.size() > 4) out.resize (4);
+        return out;
+    }
+    /** The takes the marked part comes from, by name ("012 + 015, across 1 edit point"). */
+    juce::String takesText() const
+    {
+        if (! acrossJoins) return piece.takeName;
+        juce::StringArray names;
+        for (auto& sh : shares) if (sh.piece.takeName.isNotEmpty()) names.addIfNotAlreadyThere (sh.piece.takeName);
+        const int joins = (int) shares.size() - 1;
+        return names.joinIntoString (" + ") + (names.isEmpty() ? "" : ", ") + "across " + juce::String (joins) + (joins == 1 ? " edit point" : " edit points");
+    }
+    /** Where the marked part would start in take 'take' if it is one the part comes from (its first share there, carried back to the part's start). */
+    bool ownStart (const juce::Uuid& take, double& seconds) const
+    {
+        if (take.isNull()) return false;
+        for (auto& sh : shares) if (sh.takeId == take) { seconds = (double) (sh.takeFrom - (sh.at - from)) / rate; return true; }
+        return false;
+    }
+    /** True when the whole marked part comes from one take, straight on (pieces cut where a fix was made, say): that take's own place IS it. */
+    bool oneTakeStraight() const
+    {
+        for (size_t k = 0; k < shares.size(); ++k)
+        {
+            if (shares[k].takeId.isNull() || shares[k].takeId != shares.front().takeId) return false;
+            if (k > 0 && std::abs ((double) (shares[k].takeFrom - shares[k - 1].takeTo)) > 0.05 * rate) return false;
+        }
         return true;
     }
     /** The bars the marked part is in, from its take's bars - spread evenly over the take's MUSIC, from where it begins to where it ends (3.16.0;
@@ -351,13 +456,16 @@ private:
     {
         lo = hi = 0;
         auto* w = app.project.findTakeWindow (windowId);
-        const TakeGroup* src = w != nullptr ? w->findGroup (srcTakeId) : nullptr;
-        if (src == nullptr || src->barIn <= 0 || src->lengthSeconds() <= 0.0) return;
-        auto fp = app.takeMatch.fingerprintFor (src->id);
-        const auto map = takematch::barMapOf (fp != nullptr ? *fp : takematch::Fingerprint(), src->barIn, src->barOut, src->lengthSeconds());
-        if (! map.valid()) return;
-        lo = map.barAt ((double) takeFrom / rate);
-        hi = juce::jmax (lo, map.barAt ((double) juce::jmax (takeFrom, takeTo - 1) / rate));
+        for (auto& sh : shares)                                              // (4.2.30: every take the marked part comes from: their bars together)
+        {
+            const TakeGroup* src = w != nullptr ? w->findGroup (sh.takeId) : nullptr;
+            if (src == nullptr || src->barIn <= 0 || src->lengthSeconds() <= 0.0) continue;
+            auto fp = app.takeMatch.fingerprintFor (src->id);
+            const auto map = takematch::barMapOf (fp != nullptr ? *fp : takematch::Fingerprint(), src->barIn, src->barOut, src->lengthSeconds());
+            if (! map.valid()) continue;
+            const int a = map.barAt ((double) sh.takeFrom / rate), b = juce::jmax (a, map.barAt ((double) juce::jmax (sh.takeFrom, sh.takeTo - 1) / rate));
+            lo = lo == 0 ? a : juce::jmin (lo, a); hi = juce::jmax (hi, b);
+        }
     }
     /** Where in a take with these bars bars lo..hi should be (seconds), with room either side for the bars not being evenly spread: two bars, plus a
         twentieth of the take's music, plus two seconds. */
@@ -375,7 +483,7 @@ private:
         if (w == nullptr) { status.setText ("There is no take window to search for this piece.", juce::dontSendNotification); return; }
         if (! makePassage())
         {
-            status.setText ("Analysing the take the marked part comes from...", juce::dontSendNotification);
+            status.setText (editPrint != nullptr ? "Listening to the marked part as the edit plays it..." : "Analysing the take the marked part comes from...", juce::dontSendNotification);
             stillWaiting = true;
             return;
         }
@@ -388,12 +496,14 @@ private:
         int barLo = 0, barHi = 0; passageBars (barLo, barHi);
         rows.clear();
         int waiting = 0, leftOut = 0, noBars = 0;
-        const double own = (double) takeFrom / rate;
+        const bool straight = oneTakeStraight();                              // (4.2.30: see ownStart)
         for (auto& g : w->groups)
         {
             // 3.16.0: when the marked part's bars are known, only the takes that have at least one of them are searched - a take with no bars entered
             // is left out too - and each only around where those bars are in it
-            if (barLo > 0 && g.id != srcTakeId)
+            double ownAt = 0.0;
+            const bool ownTake = ownStart (g.id, ownAt);
+            if (barLo > 0 && ! ownTake)
             {
                 if (g.barIn <= 0) { ++noBars; continue; }
                 if (! takematch::BarMap { g.barIn, juce::jmax (g.barIn, g.barOut), 0.0, 1.0 }.hasAny (barLo, barHi)) { ++leftOut; continue; }
@@ -427,7 +537,10 @@ private:
                 if (f0 > 0 || f1 < full->frames()) { window = full->slice (f0, f1); fp = &window; offset = (double) f0 / full->fps; }
             }
             auto shifted = [offset] (takematch::Version v) { v.start += offset; v.end += offset; return v; };
-            auto notOwn = [&] (const takematch::Version& v) { return g.id != srcTakeId || std::abs (v.start - own) >= 1.0; };
+            // the place the marked part comes from is not another version of it - unless the part was cut from more than this one stretch: then it is
+            // listed, marked as partly in the edit now (4.2.30)
+            auto notOwn = [&] (const takematch::Version& v) { return ! ownTake || ! straight || std::abs (v.start - ownAt) >= 1.0; };
+            auto inEdit = [&] (const takematch::Version& v) { return ownTake && ! straight && std::abs (v.start - ownAt) < 1.0; };
             std::vector<takematch::Version> sure, maybe;
             for (auto v : takematch::findVersions (passage, *fp, takematch::kVersionCost, innerFrom, innerTo))
             {
@@ -447,8 +560,8 @@ private:
             std::sort (sure.begin(), sure.end(), byStart);
             int k = 0;
             std::vector<Row> mine;
-            for (auto& v : sure) { Row r; r.takeId = g.id; r.takeName = name; r.dud = g.dud; r.v = v; r.pass = ++k; r.passes = (int) sure.size(); mine.push_back (r); }
-            for (auto& v : maybe) { Row r; r.takeId = g.id; r.takeName = name; r.dud = g.dud; r.v = v; r.possible = true; mine.push_back (r); }
+            for (auto& v : sure) { Row r; r.takeId = g.id; r.takeName = name; r.dud = g.dud; r.v = v; r.pass = ++k; r.passes = (int) sure.size(); r.inEdit = inEdit (v); mine.push_back (r); }
+            for (auto& v : maybe) { Row r; r.takeId = g.id; r.takeName = name; r.dud = g.dud; r.v = v; r.possible = true; r.inEdit = inEdit (v); mine.push_back (r); }
             std::sort (mine.begin(), mine.end(), [] (const Row& a, const Row& b) { return a.v.start < b.v.start; });
             for (auto& r : mine) rows.push_back (r);
             searched[g.id] = { full, mine };
@@ -463,9 +576,11 @@ private:
         if (leftOut > 0) s += "; " + juce::String (leftOut) + (leftOut == 1 ? " take does" : " takes do") + " not have those bars";
         if (noBars > 0) s += "; " + juce::String (noBars) + (noBars == 1 ? " take has" : " takes have") + " no bars entered (left out)";
         if (barLo == 0) s += " (enter the bars of this piece's take - B in the take window - to search only the takes with those bars)";
-        if (! withContext) s += " (the marked part's own take was not found in \"" + w->name + "\": searched without the music either side - check by ear)";
+        if (fromEdit && ! acrossJoins) s += " (the marked part's own take was not found in \"" + w->name + "\": looked for as the edit plays it)";     // (across edit points: the title says so)
+        if (! withContext) s += " (searched without the music either side - check by ear)";
         s += ".";
         status.setText (s, juce::dontSendNotification);
+        status.setTooltip (s);                                               // (4.2.30: the whole of it, when the line is too long for the window)
         stillWaiting = waiting > 0;
     }
 
@@ -477,16 +592,24 @@ private:
         auto* w = app.project.findTakeWindow (windowId);
         auto* g = w != nullptr ? w->findGroup (r.takeId) : nullptr;
         if (g == nullptr) return false;
-        const auto mine = sourcesOf (piece.files), theirs = sourcesOf (*g);
-        if (mine.empty() || theirs.empty()) return false;
-        takematch::Source a = mine[0], b = theirs[0];
-        for (auto& f : piece.files)
-            if (f.file == a.file)
-                for (auto& f2 : g->files) if (f2.trackId == f.trackId && f2.file != juce::File()) { b = { f2.file, 0 }; break; }
+        // the start is placed against the first piece's own audio, the end against the last one's (4.2.30: the same piece, unless the marked part
+        // runs across edit points)
+        auto sourcesFor = [&] (const EditRegion& pc, takematch::Source& a, takematch::Source& b)
+        {
+            const auto mine = sourcesOf (pc.files), theirs = sourcesOf (*g);
+            if (mine.empty() || theirs.empty()) return false;
+            a = mine[0]; b = theirs[0];
+            for (auto& f : pc.files)
+                if (f.file == a.file)
+                    for (auto& f2 : g->files) if (f2.trackId == f.trackId && f2.file != juce::File()) { b = { f2.file, 0 }; break; }
+            return true;
+        };
+        takematch::Source aIn, bIn, aOut, bOut;
+        if (! sourcesFor (piece, aIn, bIn) || ! sourcesFor (lastPiece, aOut, bOut)) return false;
         const juce::int64 guessIn = (juce::int64) std::llround (r.v.start * rate), guessOut = (juce::int64) std::llround (r.v.end * rate);
         // the fingerprint places a join to its frame; the shape of the sound narrows it to the sample (searching 0.15 s either way: a frame and a half)
-        r.srcIn = takematch::refineJoin (formats, a, passageFrom, b, guessIn, 0.2, 0.15);
-        r.srcOut = takematch::refineJoin (formats, a, passageTo, b, guessOut, 0.2, 0.15);
+        r.srcIn = takematch::refineJoin (formats, aIn, passageFrom, bIn, guessIn, 0.2, 0.15);
+        r.srcOut = takematch::refineJoin (formats, aOut, passageTo, bOut, guessOut, 0.2, 0.15);
         r.srcIn = juce::jlimit ((juce::int64) 0, g->lengthSamples, r.srcIn); r.srcOut = juce::jlimit (r.srcIn, g->lengthSamples, r.srcOut);
         r.refined = r.srcOut > r.srcIn + (juce::int64) (0.05 * rate);
         return r.refined;
@@ -722,6 +845,7 @@ private:
             status.setText ("Making the version fit: the audio of every track... " + juce::String (juce::roundToInt (100.0f * job->progress())) + " %   (Stop cancels)", juce::dontSendNotification);
         if (playingNow && ! app.isPlaying()) { playingNow = false; nowRow.setPlaying (false); }
         if (stillWaiting && ! hold && ++ticks % 10 == 0) search();           // every two seconds, while takes are still being analysed
+        else if (stillWaiting && ! hold && passage.empty() && editPrint != nullptr && editPrint->done.load()) search();      // (4.2.30: at once, when the edit has been listened to)
     }
 
     struct Base
@@ -738,7 +862,14 @@ private:
     juce::int64 from = 0, to = 0, passageFrom = 0, passageTo = 0;
     juce::Uuid srcTakeId = juce::Uuid::null();                               // the take of the window the marked part comes from (3.46.0: versionsSourceFor; null = not there)
     juce::int64 takeFrom = 0, takeTo = 0;                                    // the marked part in that take's own samples (= passageFrom / To for a piece cut in fermata)
-    EditRegion piece;
+    EditRegion piece, lastPiece;                                             // the piece the marked part starts in, and the one it ends in (4.2.30: the same, unless it runs across edit points)
+    /** 4.2.30: one piece's share of the marked part: [at, end) of the edit, [takeFrom, takeTo) of its take. */
+    struct Share { EditRegion piece; juce::int64 at = 0, end = 0, takeFrom = 0, takeTo = 0; juce::Uuid windowId = juce::Uuid::null(), takeId = juce::Uuid::null(); };
+    std::vector<Share> shares;
+    bool acrossJoins = false, fromEdit = false;                              // the marked part is over several pieces; it was looked for as the edit plays it
+    struct EditPrint { std::atomic<bool> done { false }, cancel { false }; takematch::Fingerprint fp; };
+    std::shared_ptr<EditPrint> editPrint;                                    // (made on a thread of its own: see makeEditPassage)
+    juce::int64 ctxFrom = 0, ctxTo = 0;
     takematch::Fingerprint passage, part;                                    // the marked part with the music either side, and on its own
     int innerFrom = 0, innerTo = -1;                                         // where the marked part is in 'passage' (frames)
     bool withContext = false;
@@ -771,9 +902,18 @@ inline void showVersions (AppContext& app, const juce::Uuid& editId, juce::Compo
     if (e == nullptr) return;
     if (! (e->fixIn >= 0.0 && e->fixOut > e->fixIn)) { fixtools::say ("Find other versions", "Mark the part to replace first: key 1 at its start and key 2 at its end."); return; }
     const juce::int64 from = (juce::int64) std::llround (e->fixIn * e->sampleRate), to = (juce::int64) std::llround (e->fixOut * e->sampleRate);
-    const EditRegion* piece = nullptr;
-    for (auto& r : e->regions) if (from >= r.startSample && to <= r.endSample()) { piece = &r; break; }
-    if (piece == nullptr) { fixtools::say ("Find other versions", "The marked part must lie within one piece of the main track (it runs across an edit point, or over a gap). Mark the part inside one piece."); return; }
+    // 4.2.30: the marked part may run across edit points (several pieces, each carrying on where the one before stops) - not over a gap with no music
+    std::vector<const EditRegion*> over;
+    for (auto& r : e->regions) if (r.endSample() > from && r.startSample < to) over.push_back (&r);
+    juce::int64 reached = from;
+    const juce::int64 slack = (juce::int64) (0.01 * e->sampleRate);
+    for (auto* r : over) { if (r->startSample > reached + slack) break; reached = juce::jmax (reached, r->endSample()); }
+    if (over.empty() || reached + slack < to)
+    {
+        fixtools::say ("Find other versions", "The marked part runs over a gap in the edit, where there is no music to look for. Mark music on one side of the gap.");
+        return;
+    }
+    const EditRegion* piece = over.front();
     if (to - from < (juce::int64) (0.5 * e->sampleRate)) { fixtools::say ("Find other versions", "The marked part is too short to search for (half a second at least)."); return; }
     if (to - from > (juce::int64) (120.0 * e->sampleRate)) { fixtools::say ("Find other versions", "The marked part is too long to search for (two minutes at most)."); return; }
     // 3.18.0: take matching is switched on per take window - the take window that is searched needs it. 3.46.0: that window is also found for a
@@ -788,7 +928,8 @@ inline void showVersions (AppContext& app, const juce::Uuid& editId, juce::Compo
         if (a.isPlaying()) a.stopPlayback();
         fixtools::launchDialog (std::make_unique<VersionsComponent> (a, editId, chosen), "Find other versions", parentSafe.getComponent());
     };
-    const auto src = versionsSourceFor (app.project, editId, *piece);
+    auto src = versionsSourceFor (app.project, editId, *piece);
+    for (size_t k = 1; k < over.size() && src.windowId.isNull(); ++k) src = versionsSourceFor (app.project, editId, *over[k]);      // (4.2.30: any of its pieces)
     if (! src.windowId.isNull())
     {
         if (app.takeMatchingUnavailable (src.windowId, "Find other versions")) return;

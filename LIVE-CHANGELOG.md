@@ -8,6 +8,12 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.59
+Built 20 December 2026 (the conversation for both programs), with fermata 4.2.30. Nothing of fermata:Live's own changed.
+
+- **Shared:** `src/core/Playback.h`, `.cpp` - `segmentsForMatching`, `mixForMatching`: an edit's pieces mixed to one channel for take
+  matching (fermata's Find other versions across edit points). New functions only; fermata:Live never calls them. Nothing new is saved.
+
 ## 0.10.58
 Built 20 December 2026 (the conversation for both programs), with fermata 4.2.29. Nothing of fermata:Live's own changed.
 

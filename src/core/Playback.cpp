@@ -988,6 +988,57 @@ std::vector<PlaySegment> segmentsForEdit (const Project& p, const EditDef& e)
     return v;
 }
 
+std::vector<PlaySegment> segmentsForMatching (const Project& p, const EditDef& e, const std::vector<juce::Uuid>& tracks, std::vector<int>& channels)
+{
+    channels.clear();
+    std::vector<int> slot (p.tracks.size(), -1);                              // project track index -> its place in 'tracks'
+    for (size_t k = 0; k < tracks.size(); ++k)
+    {
+        const int ti = trackIndexOf (p, tracks[k]);
+        if (ti < 0) continue;
+        slot[(size_t) ti] = (int) channels.size();
+        channels.push_back (juce::jlimit (1, kMaxTrackChannels, p.tracks[(size_t) ti].channelCount()));
+    }
+    std::vector<PlaySegment> all, v;
+    for (size_t i = 0; i < e.regions.size(); ++i) addRegionSegments (p, e.regions[i], all, i + 1 < e.regions.size() ? &e.regions[i + 1] : nullptr, false);
+    for (auto& s : all)
+    {
+        if (! juce::isPositiveAndBelow (s.trackIndex, (int) slot.size()) || slot[(size_t) s.trackIndex] < 0) continue;
+        s.trackIndex = slot[(size_t) s.trackIndex];
+        s.gainSteps.clear(); s.areaGains.clear();                             // (the takes have no volume changes)
+        v.push_back (std::move (s));
+    }
+    return v;
+}
+
+std::vector<float> mixForMatching (const std::vector<PlaySegment>& segs, const std::vector<int>& channels, juce::int64 from, juce::int64 to, double rate,
+                                   const std::atomic<bool>* cancel)
+{
+    std::vector<float> mono ((size_t) juce::jmax ((juce::int64) 0, to - from), 0.0f);
+    if (mono.empty() || channels.empty()) return mono;
+    int total = 0; for (int c : channels) total += c;
+    const float gain = 1.0f / (float) juce::jmax (1, total);
+    constexpr int kBlock = 16384;
+    std::vector<juce::AudioBuffer<float>> out;
+    for (int c : channels) out.emplace_back (c, kBlock);
+    juce::AudioBuffer<float> scratch (kMaxTrackChannels, kBlock);
+    std::vector<std::unique_ptr<juce::AudioFormatReader>> readers (segs.size());
+    juce::AudioFormatManager fm; td::registerAudioFormats (fm);
+    const auto opener = PlaybackSession::makeOpener (fm, PlaybackSession::bufferBytesFor (channels.size() * 3), rate, nullptr);
+    for (juce::int64 pos = from; pos < to; pos += kBlock)
+    {
+        if (cancel != nullptr && cancel->load()) break;
+        const int n = (int) juce::jmin ((juce::int64) kBlock, to - pos);
+        PlaybackSession::renderSegments (readers, segs, pos, n, out, scratch, &opener);
+        float* dst = mono.data() + (pos - from);
+        for (auto& b : out)
+            for (int c = 0; c < b.getNumChannels(); ++c)
+                juce::FloatVectorOperations::addWithMultiply (dst, b.getReadPointer (c), gain, n);
+        PlaybackSession::releaseReadersBefore (readers, segs, pos + n);
+    }
+    return mono;
+}
+
 std::vector<PlaySegment> segmentsForRegionOriginal (const Project& p, const EditRegion& r)
 {
     std::vector<PlaySegment> v;

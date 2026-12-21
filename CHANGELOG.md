@@ -6,6 +6,57 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.2.30
+Built 20 December 2026 (the conversation for both programs). Find other versions works on a marked part that runs across edit points, or over
+a ReTouch, ReHarmoniSer or other fix.
+
+Asked for on 20 December 2026: "I'm wondering, also, if there is a way to make it so that fermata can look for 'alternative' versions of
+selections that include an edit point. An edit being present, or a reharmoniser or retouch bit shouldn't mean that an alternative cant be
+found as the timing should still basically be the same, as well as the harmonic content. I belive, for some reason fermata just isn't
+looking, or isn't building the sensing to match it, but it should be able to" - "build it".
+
+**How it was.**
+- Find other versions was greyed out in the right-click menu unless the marked part lay inside the piece clicked, and refused with "The
+  marked part must lie within one piece of the main track (it runs across an edit point, or over a gap)" before anything was searched. A
+  fix (ReTouch, ReHarmoniSer, Pitch and the rest) makes a piece of its own, with joins either side, so a part marked over a fix was
+  refused the same way. The reason: what to look for was cut from the ready-made analysis of the ONE take the piece came from.
+- A piece whose take was not in the take window was looked for on its own, with none of the music either side (the weaker search).
+
+- **The marked part may run across edit points**, and over the pieces fixes made. It is then looked for as the edit plays it: its
+  pieces are read with their crossfades and the fixed audio, the main microphones mixed as a take's analysis mixes them (the tracks
+  given the role Main, else those named as a main pair, else the first four), without the volume changes or the overdubs - the takes
+  have none - and with the edit's own music either side, as before. That takes a moment, on a thread of its own: the window says
+  "Listening to the marked part as the edit plays it...", then searches every take as before. The title says "across N edit points";
+  the line at the bottom shows all of what it says when the mouse rests on it (it is often longer than the window).
+- **The menu offers it on any piece the marks cover.** A marked part over a gap in the edit, where there is no music, is still refused,
+  with a message that says so.
+- **The takes it was cut from:** a take the marked part comes from in part is searched like any other, and its version of the whole part
+  is listed with "(partly in the edit now)". A part that comes wholly from one take, straight on (pieces cut where a fix was made), leaves
+  that take's own place out of the list, as a single piece always did.
+- **The new joins** of a version are placed against the first piece's audio (where the marked part starts) and the last piece's
+  (where it ends). Using a version replaces everything between the marks - the fixes in it too: the version's audio is its take's own.
+  Volume changes stay on the timeline.
+- **Bars:** when the takes have their bars entered, the bars of every take the marked part comes from count.
+- **A piece whose take is not in the take window** is looked for the same way - as the edit plays it, now with the music either side.
+- **The help page** of the edit window says so.
+- **Shared:** `src/core/Playback.h`, `.cpp` - `segmentsForMatching` and `mixForMatching`: an edit's pieces on chosen tracks, mixed to one
+  channel the way a take's files are mixed for take matching. Nothing calls them but fermata's Find other versions.
+
+### Checked here
+- The core tests, all of them (ALL TESTS PASSED), with one new part - **a marked part across an edit point**: two made-up takes of the
+  same 24 chords (one quieter, starting a second later), and an edit of the first 6 seconds from one and the next 6 from the other. A
+  stretch of one piece, mixed as the edit plays it, gives exactly the analysis its take's own files give; a part marked across the edit
+  point, with the music either side, is found once in each take, at the right place in each (within a tenth of a second).
+- The window, built and opened off screen at 1920 x 1040 and 1280 x 720 on the check project, marked 1.5 s either side of its first edit
+  point: it opened (it used to refuse), listened to the edit and searched every take, checking itself in the log; the picture was looked
+  at. (The check project's takes are short made-up recordings, so what it found says nothing about real music.) The line at the bottom
+  was cut short there, as it has been whenever it says a lot: it now shows all of it when the mouse rests on it - changed after the
+  pictures were taken, and compiled.
+- Every window file compiling (the finder and the edit window), the Windows code check, the key map check, compatibility and
+  fermata:Live's recorder tests: all passed.
+- **Not checked here:** your real takes. Mark across an edit point, and over a ReTouch fix, in a piece with several takes of the same
+  music, and see what it finds.
+
 ## 4.2.29
 Built 20 December 2026 (the conversation for both programs). The figures along a level line say only levels that hold; every point of a
 volume change says its amount; a right-click inside a change opens its box; and a change made in that box while it plays is heard at once.

@@ -229,21 +229,33 @@ private:
         four tracks. Never the LTC track. */
     std::vector<juce::File> filesOf (const juce::Uuid& takeId) const
     {
-        std::vector<juce::File> all, byRole, byName;
+        std::vector<juce::File> out;
         for (auto& w : project.takeWindows)
             if (auto* g = w->findGroup (takeId))
             {
-                for (auto& f : g->files)
-                {
-                    if (f.file == juce::File()) continue;
-                    const auto* t = trackOf (f.trackId);
-                    if (t != nullptr && t->isLtc) continue;
-                    all.push_back (f.file);
-                    if (t != nullptr && t->alignRole == 1) byRole.push_back (f.file);
-                    if (soundsLikeMain (t != nullptr ? t->name : f.trackName)) byName.push_back (f.file);
-                }
+                for (auto i : mainIndexes (project, g->files)) out.push_back (g->files[i].file);
                 break;
             }
+        return out;
+    }
+public:
+    /** 4.2.30: which of 'files' (a take's, or a piece's: each with file, trackId and trackName) a fingerprint is made from, by the rule above - their
+        indexes, in order (the first four only when it falls back to the first tracks). Also Find other versions, to mix an edit the same way. */
+    template <typename Files>
+    static std::vector<size_t> mainIndexes (const Project& p, const Files& files)
+    {
+        std::vector<size_t> all, byRole, byName;
+        for (size_t i = 0; i < files.size(); ++i)
+        {
+            const auto& f = files[i];
+            if (f.file == juce::File()) continue;
+            const TrackDef* t = nullptr;
+            for (auto& tr : p.tracks) if (tr.id == f.trackId) { t = &tr; break; }
+            if (t != nullptr && t->isLtc) continue;
+            all.push_back (i);
+            if (t != nullptr && t->alignRole == 1) byRole.push_back (i);
+            if (soundsLikeMain (t != nullptr ? t->name : f.trackName)) byName.push_back (i);
+        }
         if (! byRole.empty()) return byRole;
         if (! byName.empty()) return byName;
         if (all.size() > 4) all.resize (4);
@@ -259,7 +271,7 @@ private:
                 if (w == key) return true;
         return joined.contains ("MAINPRINT") || joined.contains ("DECCATREE");
     }
-    const TrackDef* trackOf (const juce::Uuid& id) const { for (auto& t : project.tracks) if (t.id == id) return &t; return nullptr; }
+private:
     juce::File cacheFileFor (const juce::Uuid& takeId) const
     {
         if (project.projectFile == juce::File()) return {};

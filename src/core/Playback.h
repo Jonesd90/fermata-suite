@@ -372,6 +372,17 @@ private:
 std::vector<PlaySegment> segmentsForTake (const Project&, const TakeGroup&, juce::int64 timelineShift = 0);
 /** Plays the whole edit with its crossfades. */
 std::vector<PlaySegment> segmentsForEdit (const Project&, const EditDef&);
+/** fermata 4.2.30 (Find other versions across edit points, asked for on 20 December 2026: "An edit being present, or a reharmoniser or retouch bit
+    shouldn't mean that an alternative cant be found as the timing should still basically be the same, as well as the harmonic content"): what the
+    search listens to when the marked part is more than one piece. The edit's pieces (not its overdubs: the takes have none) on 'tracks' only, with
+    their crossfades and whatever audio a fix swapped in, but none of the volume changes - the takes it is compared with have none either. Each
+    segment's trackIndex is the place of its track in 'tracks'; 'channels' gets each one's channel count. Message thread (it reads the project). */
+std::vector<PlaySegment> segmentsForMatching (const Project&, const EditDef&, const std::vector<juce::Uuid>& tracks, std::vector<int>& channels);
+/** Timeline [from, to) of those segments mixed to one channel the way takematch::analyseRange mixes a take's files: every channel of every track
+    added, at 1 / the number of channels (so the fingerprint made from it is comparable with a take's). Reads the files itself: any thread. Stops
+    early (what is done so far) when 'cancel' is set. */
+std::vector<float> mixForMatching (const std::vector<PlaySegment>&, const std::vector<int>& channels, juce::int64 from, juce::int64 to, double rate,
+                                   const std::atomic<bool>* cancel = nullptr);
 /** Where a piece's LTC stops (exclusive): see addRegionSegments. 'next' is the following piece of the edit (or nullptr). */
 juce::int64 ltcEndOf (const EditRegion&, const EditRegion* next) noexcept;
 /** Plays the edit's visual guide on its own, where it stands on the edit's timeline (2.102: its S button). Nothing when there is no guide. */

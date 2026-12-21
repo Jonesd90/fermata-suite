@@ -888,6 +888,81 @@ int main()
         CHECK (ps.getUnderruns() == 0);
     }
 
+    SECTION ("4.2.30: other versions of a marked part that runs across an edit point (the edit as it plays, as a take's fingerprint)");
+    {
+        auto dir = tmp.getChildFile ("acrossjoin"); dir.createDirectory();
+        const double R = 48000.0; const juce::int64 S = 48000;
+        // made-up music: 24 chords of half a second, three notes each, the same in both takes; take A has it from 1 s, take B from 2 s (and quieter)
+        auto writeTake = [&] (const juce::File& f, double startSec, float level, int seconds)
+        {
+            juce::AudioBuffer<float> b (1, (int) (seconds * S)); b.clear();
+            juce::Random rnd (1234);
+            std::vector<std::array<int, 3>> chords;
+            for (int c = 0; c < 24; ++c) chords.push_back ({ 48 + rnd.nextInt (12), 60 + rnd.nextInt (12), 72 + rnd.nextInt (12) });
+            for (int c = 0; c < 24; ++c)
+                for (int note : chords[(size_t) c])
+                {
+                    const double hz = 440.0 * std::pow (2.0, (note - 69) / 12.0);
+                    const int s0 = (int) ((startSec + 0.5 * c) * R), n = (int) (0.5 * R);
+                    for (int i = 0; i < n && s0 + i < b.getNumSamples(); ++i)
+                    {
+                        const float env = (float) juce::jmin (1.0, juce::jmin (i, n - i) / (0.01 * R));
+                        b.addSample (0, s0 + i, level * env * 0.2f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * hz * i / R));
+                    }
+                }
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+            auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (R).withNumChannels (1).withBitsPerSample (24));
+            w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+        };
+        auto fa = dir.getChildFile ("A.wav"), fb = dir.getChildFile ("B.wav");
+        writeTake (fa, 1.0, 1.0f, 15); writeTake (fb, 2.0, 0.5f, 16);
+        Project xp;
+        xp.tracks.clear();
+        auto tid = xp.addTrack ("t", TrackFormat::Mono, 0).id;
+        auto& ed = xp.addEdit ("Edit", juce::Uuid::null());
+        auto region = [&] (const juce::File& f, juce::int64 in, juce::int64 out, juce::int64 len)
+        {
+            EditRegion r; r.srcIn = in; r.srcOut = out; r.sampleRate = R; r.sourceLength = len;
+            RegionFile rf; rf.trackId = tid; rf.trackName = "t"; rf.file = f; r.files.push_back (rf);
+            return r;
+        };
+        ed.insertRegion (region (fa, 1 * S, 7 * S, 15 * S));      // the music's 0 - 6 s, from take A  -> timeline 0 - 6 s
+        ed.insertRegion (region (fb, 8 * S, 14 * S, 16 * S));     // its 6 - 12 s, from take B          -> timeline 6 - 12 s (an edit point at 6 s)
+        CHECK (ed.regions.size() == 2 && ed.regions[1].startSample == 6 * S);
+        std::vector<int> ch;
+        auto segs = segmentsForMatching (xp, ed, { tid }, ch);
+        CHECK (ch.size() == 1 && ch[0] == 1 && segs.size() == 2 && segs[0].trackIndex == 0 && ! segs[0].hasGain());
+        // one piece on its own: the same fingerprint as its take's files give (analyseRange), away from the piece's ends
+        {
+            juce::AudioFormatManager fm; registerAudioFormats (fm);
+            auto own = takematch::analyseRange (fm, { { fa, 0 } }, 2 * S, 5 * S);
+            auto mono = mixForMatching (segs, ch, 1 * S, 4 * S, R);
+            auto mine = takematch::analyseSamples (mono.data(), (juce::int64) mono.size(), R);
+            CHECK (own.frames() == mine.frames() && own.frames() > 40);
+            double most = 0.0;
+            for (int f = 5; f < juce::jmin (own.frames(), mine.frames()) - 5; ++f)
+                for (int k = 0; k < own.bins; ++k) most = juce::jmax (most, (double) std::abs (own.frame (f)[k] - mine.frame (f)[k]));
+            CHECK (most < 1.0e-3);
+        }
+        // marked 4.5 - 7.5 s, across the edit point, with the music either side (8 s in all): found in both takes, where that music is in each
+        {
+            const juce::int64 from = (juce::int64) (4.5 * R), to = (juce::int64) (7.5 * R), c0 = 2 * S, c1 = 10 * S;
+            auto mono = mixForMatching (segs, ch, c0, c1, R);
+            auto passage = takematch::analyseSamples (mono.data(), (juce::int64) mono.size(), R);
+            const int p0 = (int) std::lround ((double) (from - c0) / R * passage.fps), p1 = (int) std::lround ((double) (to - c0) / R * passage.fps);
+            juce::AudioFormatManager fm; registerAudioFormats (fm);
+            auto takeA = takematch::analyseFiles (fm, { fa }), takeB = takematch::analyseFiles (fm, { fb });
+            auto inA = takematch::findVersions (passage, takeA, takematch::kVersionCost, p0, p1);
+            auto inB = takematch::findVersions (passage, takeB, takematch::kVersionCost, p0, p1);
+            CHECK (inA.size() == 1 && inB.size() == 1);
+            if (! inA.empty()) CHECK (std::abs (inA[0].start - 5.5) < 0.1 && std::abs (inA[0].end - 8.5) < 0.1);       // take A: the music's 4.5 s is at 5.5 s
+            if (! inB.empty()) CHECK (std::abs (inB[0].start - 6.5) < 0.1 && std::abs (inB[0].end - 9.5) < 0.1);       // take B: at 6.5 s
+        }
+        // a cancelled mix stops (what was done so far)
+        { std::atomic<bool> stop { true }; auto mono = mixForMatching (segs, ch, 0, 12 * S, R, &stop); CHECK (mono.size() == (size_t) (12 * S)); }
+    }
+
     SECTION ("strip outputs: main Ext Bus, a chosen bus, off");
     {
         Project q;

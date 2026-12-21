@@ -149,6 +149,18 @@ public:
                 for (auto& w : app.project.takeWindows) w->takeMatching = true;
                 mark (edit); if (app.showVersions) app.showVersions (edit, M);
             });
+            // 4.2.30: marked across the first edit point: the window opens (it used to refuse), listens to the edit and searches
+            add ("versions-across", [this, edit, M]
+            {
+                for (auto& w : app.project.takeWindows) w->takeMatching = true;
+                if (auto* e = app.project.findEdit (edit); e != nullptr && e->regions.size() > 1 && e->sampleRate > 0.0)
+                {
+                    const double j = (double) e->regions[1].startSample / e->sampleRate;
+                    e->fixIn = juce::jmax (0.0, j - 1.5); e->fixOut = j + 1.5;
+                }
+                if (app.showVersions) app.showVersions (edit, M);
+                juce::Timer::callAfterDelay (8000, [] { if (auto* v = findVersionsWindow()) v->checkStep ("across"); else juce::Logger::writeToLog ("check: find other versions across an edit point - the window did not open - WRONG"); });
+            }, {}, false, 9000);
             add ("retouch", [this, edit, M] { mark (edit); fixtools::repairEdit (app, edit, M); });
             add ("retouch-dehum", [this, edit, M] { mark (edit); fixtools::repairEdit (app, edit, M); }, { "De-hum [H]", "Gain [G]" });      // (4.2.28: De-hum as tall as Gain)
             // 4.2.18: ... and with a fix made in it (RepairDialog::checkStep): the mend on every track, the changed part of the overview picture made
@@ -688,6 +700,17 @@ private:
         std::function<TakeWindowComponent* (juce::Component&)> in = [&] (juce::Component& c) -> TakeWindowComponent*
         {
             if (auto* e = dynamic_cast<TakeWindowComponent*> (&c)) return e;
+            for (auto* k : c.getChildren()) if (auto* e = in (*k)) return e;
+            return nullptr;
+        };
+        for (auto* w : windowsNow()) if (auto* e = in (*w)) return e;
+        return nullptr;
+    }
+    static VersionsComponent* findVersionsWindow()
+    {
+        std::function<VersionsComponent* (juce::Component&)> in = [&] (juce::Component& c) -> VersionsComponent*
+        {
+            if (auto* e = dynamic_cast<VersionsComponent*> (&c)) return e;
             for (auto* k : c.getChildren()) if (auto* e = in (*k)) return e;
             return nullptr;
         };

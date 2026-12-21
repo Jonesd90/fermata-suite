@@ -5007,7 +5007,8 @@ private:
                 break;
             }
         m.addSeparator();
-        m.addItem (9, "Find other versions of the part between the 1/2 marks...", haveRange && rangeFrom >= piece->startSample && rangeTo <= piece->endSample());
+        // (4.2.30: the marked part may run across edit points - offered on any piece it covers; showVersions says if it runs over a gap)
+        m.addItem (9, "Find other versions of the part between the 1/2 marks...", haveRange && rangeFrom < piece->endSample() && rangeTo > piece->startSample);
         if (isOver) { m.addSeparator(); m.addItem (4, "Delete this overdub"); }
         {   // 3.76.0: an fx clip - a piece whose audio an offline change swapped in (ReTouch, Noise mode, a pitch correction, a gain box of the Mastering
             // window, audio back from RX or another program, a re-linked export): back to the recording itself. Offered when at least one of its tracks

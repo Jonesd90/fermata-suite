@@ -437,3 +437,6 @@ copies it like everything else, which is fine.
     hands over (`pull`, after the ring is read; not the shuttle); `src/core/AudioEngine.h`: `AudioEngine::setAreaFix`. A session no
     program gives a fix plays exactly as before (one pointer looked at per block). fermata's Volume adjustment box calls it; fermata:Live
     does not.
+  - Still contract 3 (fermata 4.2.30, fermata:Live 0.10.59): nothing new is saved or read. `src/core/Playback.h`, `.cpp`:
+    `segmentsForMatching` and `mixForMatching` - an Edit's pieces on chosen tracks mixed to one channel for take matching (fermata's Find
+    other versions). New functions only; nothing that plays or records changed.

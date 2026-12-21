@@ -2620,6 +2620,35 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.2.30 - Find other versions across edit points and fixes (20 December 2026)
+
+- **Why it refused.** `showVersions` and the piece menu demanded one piece holding [from, to): `VersionsComponent` takes `passage` / `part`
+  from the take's own fingerprint (`TakeMatchService`, made in the background, cached in Analysis/*.fpr) at the take positions of the
+  marked part - one take, one place. A fix's audio lives in its own piece (snips either side), so a part over a fix crossed joins too.
+- **Shares.** The window now collects every region overlapping [from, to) as a `Share` (edit span, take span via `versionsSourceFor` per
+  piece, so an imported piece's `shift` still applies). One share: exactly the old path (take fingerprint with 8 s context). More than
+  one (`acrossJoins`), or a single one whose take fingerprint is not available: `makeEditPassage` - `segmentsForMatching` (message thread:
+  regions only, no overdubs, gains and areas cleared, tracks renumbered) then on a `juce::Thread::launch` job `mixForMatching` (renders with
+  `renderSegments`, sums every channel of the chosen tracks at 1/total channels - analyseRange's mix) and `analyseSamples`. Context:
+  kContextSeconds, centred and clipped to the edit's pieces. `EditPrint` (shared_ptr, atomic done / cancel) outlives the window; the
+  destructor sets cancel. The timer searches at once when it is done.
+- **Which tracks:** `TakeMatchService::mainIndexes` (new, public, templated over take files or region files) - the rule `filesOf` used
+  (Main role, else main-pair names, else first four), now shared by both; `matchTracks` takes the first piece's files, four at most
+  (`analyseFiles`'s maxFiles).
+- **Own places.** `ownStart (take)`: where the marked part would begin in a take it comes from (its first share there, carried back to
+  `from`). `oneTakeStraight`: every share of one take, each starting within 50 ms of where the last ended - then that place is excluded,
+  as before; otherwise rows within 1 s of it are kept and marked `inEdit` ("partly in the edit now"). Bars: the union of each share's
+  take's bar range; the bars filter exempts every own take.
+- **Joins:** `refine` places srcIn against the first piece's files at `passageFrom` and srcOut against the last piece's at `passageTo`
+  (`lastPiece`). `replaceRangeRippled` already trims the pieces at the ends and drops those inside, so Audition / Use / Make it fit were
+  unchanged.
+- **Gaps:** `showVersions` walks the overlapping regions; a hole of more than 10 ms before `to` is refused ("runs over a gap").
+- Core test "4.2.30: other versions of a marked part that runs across an edit point": two made-up takes of the same 24 chords (one at
+  half the level, starting a second later), an edit of the first 6 s from one and the next 6 s from the other. One piece on its own mixes
+  to the same fingerprint `analyseRange` gives (every note of every frame within 0.001); a part marked 4.5 - 7.5 s, across the join, with
+  8 s of context, is found once in each take, at the right place (5.5 s and 6.5 s, within 0.1 s); a cancelled mix stops. Off-screen scene
+  `versions-across` (`VersionsComponent::checkStep ("across")`).
+
 ## 4.2.29 - level figures that hold; point amounts; a volume change heard live from its box (20 December 2026)
 
 - **The +6.8 dB figure.** `paintLevelLines` writes a figure at a piece's start (its level at sample 0) and where its level settles, and
