@@ -8,6 +8,22 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.62
+Built 22 December 2026 (the conversation for both programs), with fermata 4.2.33: the second part of the check of the whole of both
+programs (recording and saving in fermata). Nothing of fermata:Live's own code was changed; its recorder is an area of its own, later
+in the plan.
+
+- **Shared:** `src/core/FileSync.h` - a file that is there and not empty but reads as nothing (held for a moment by a virus scanner
+  or a cloud folder's program) is asked for again, twice, before it is taken as damaged and the save before it is used
+  (`filesync::readTextPatiently`, in `readJsonWithBackup`).
+- **Shared:** `src/core/WavRepair.h` - `wavrepair::checkFinished`: a sound file that has just been finished is looked at once more
+  (whole, header put right, cut short, unreadable). fermata's engine uses it at the end of every take; fermata:Live's writer checks
+  each of its chunks itself, as before.
+- **Shared:** `src/core/AudioEngine.cpp/.h`, `src/core/Project.cpp` - fermata's take finisher and its "Open the backup"; not used by
+  fermata:Live.
+- **Shared:** `tests/core_test.cpp` is split into 265 functions so the memory and thread checks can compile it again;
+  `tools/tool-checks.sh` is as it was before 0.10.61.
+
 ## 0.10.61
 Built 21 December 2026 (the conversation for both programs), with fermata 4.2.32: the first part of a check of the whole of both
 programs. In fermata:Live's own code one small function nothing called was taken out (SecondSeat.cpp); nothing it does has changed.

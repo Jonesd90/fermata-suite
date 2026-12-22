@@ -2620,6 +2620,71 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.2.33 - the fifth sweep, part 2: recording and saving (22 December 2026, built with Fable)
+
+- **`tests/core_test.cpp` is split.** `main()` was one function of 20,000 lines; g++ with `-fsanitize=address,undefined` (or `thread`) at
+  `-O1 -g` did not get through it in an hour (4.2.32 shipped `tools/tool-checks.sh` building the test programs at `-O0 -g1`, at which a
+  brute-force convolution in the take-matching tests then ran for hours). Every top-level `{ ... }` block of `main()` (265) is now
+  `TEST_PART { ... } ();` - a lambda capturing by reference, called at once, `__attribute__ ((noinline))` under GCC/Clang so the compiler
+  keeps them as 265 functions. The blocks shared nothing but `main()`'s outer variables (`p`, `tracks`, `failures` ...), which the
+  capture still gives them; one `return 1;` inside a block became `return;` (its `CHECK (false)` has already counted the failure).
+  The asan+ubsan compile of the file: 528 s at `-O1 -g`. `tools/tool-checks.sh` is byte for byte origin's again. Write new tests as
+  `TEST_PART { ... } ();` blocks.
+  `TEST_UNWATCHED` (`no_sanitize ("thread", "address", "undefined")`) is on one lambda, `roomed` in the take-matching tests: its
+  convolution runs 1.5e11 inner iterations, which cost about 80 minutes under tsan (three watched accesses each) and 10-20 under asan;
+  unwatched and by pointer it is two minutes, bit-identical. Use it only for a generator of test sound, never round code under test.
+  With it the full runs take: asan about 45 minutes, tsan about 50 (compile included, two cores).
+  The asan+ubsan run's one report was in the test file (`(int) (int8) x << 16` with x negative; now `* 65536`).
+- **`wavrepair::checkFinished (file, framesWritten, tries = 3, msBetween = 150)`** (`src/core/WavRepair.h`) -> `{ held, frames }`,
+  `held` one of `whole` (the header's frames equal what was written and nothing is broken; also `framesWritten <= 0`), `mended`
+  (`inspect (f, true, true)` put the header right and the frames are all there), `cutShort` (after the repair the file holds fewer
+  frames: `frames` says how many), `unreadable` (`inspect (f, false)` not ok after the tries). Called by `AudioEngine::Finisher::run()`
+  (`src/core/AudioEngine.cpp`) for each track after `writer->finish()`, with `writer->samplesWritten()`, before
+  `BackupCopier::finish` (so the second drive's copy is judged against a main file whose header is right). `cutShort` / `unreadable`
+  set `ok = false`, which is the existing `failedAtEnd` path: `reapFinishedTakes` -> `finishFailures` -> `AppContext` marks the take
+  cut short and tells the person. `Finishing::endNote` carries the detail into the finisher's log line; `Finishing::rate` is the rate
+  at the stop (the finisher must not read the engine's). `JUCE`'s `FileOutputStream` destructor flushes and ignores the result, and
+  `WavAudioFormatWriter`'s destructor writes the final header through it - that is the step that was on trust.
+- **The backup question's hold** (`src/ui/AppContext.cpp/.h`). `backupQuestionOpen` used to be looked at only by the one-minute timer
+  (`backupDirty` branch), and was set when the box was drawn - in a `callAsync` after `openProject` had returned. Every
+  `saveNow (true)` elsewhere (after a take, `askProjectRate`'s answer, a new window, the background saver's follow-up) went through.
+  `Project::prepareBackupSave` deletes the earlier session's backup on the first backup save of a session, so the answers "Open the
+  backup" / "Last save + new recordings" could find an empty folder. And `Project::recoverTakeNotes()` calls `markDirty()` during
+  `load` - `backupDirty` is true before the box is up in exactly the stopped-while-recording case. Now: `openProject` sets
+  `backupQuestionFor = project.projectFile; backupQuestionOpen = project.backupIsNewer()` straight after `project.load`;
+  `backupAwaitsAnswer()` = open && same project file && `backupIsNewer()` (so it lets go by itself after a save the person made:
+  `forgetBackup`); `saveNow (quick)` returns true without writing while it holds (one log line, `backupHoldLogged`); the timer uses the
+  same test. `offerNewerBackup()` clears the flag when there is nothing to ask. When `putBackupInPlace` fails, the flag is set again
+  and `offerNewerBackup (err)` is called (async): the same box with the reason at its head. The answers themselves are unchanged.
+- **`Project::putBackupInPlace`** (`src/core/Project.cpp`): two passes. Pass 1 reads every file of the backup folder
+  (`filesync::readTextPatiently`) and, for `.fmtake` / `.fmedit` / `.fmmix` / `.fermata` / `.takedaw`, requires non-blank text that
+  parses to a `DynamicObject` (NOT `var::isObject()`: that is true for an array too); any failure returns false with "... could not
+  be read, so nothing was changed" before a single write. Pass 2 writes as before (window files first, the project file last, each
+  through `replaceTextSafely (..., keepBackup = true)`).
+- **`filesync::readTextPatiently (file[, read, tries = 3, msBetween = 150])`** (`src/core/FileSync.h`): `loadFileAsString()` returns ""
+  for a file it cannot open; with `getSize() > 0` that means held, not damaged, so it is asked for again. Used by
+  `readJsonWithBackup` for the file itself (not for the .bak) and by `putBackupInPlace`. The `read` parameter exists for the test.
+  Worst case for a file that really is unreadable: 300 ms, once per file.
+- **The generic save test** (tests, in the "2.69 undo hash" part): the take window's and the edit's saved JSON is walked leaf by leaf;
+  each leaf is changed (numbers +0.37 - a multiply-and-add has a fixed point -, booleans flipped, strings given a suffix), the project
+  is read back from the changed text, and either the read-back value is what loading normalises it to, or `takeFileHash` /
+  `editFileHash` differs from the unchanged project's. 159 leaves, 13 normalised, 0 missed. A new saved field that `saveHash` forgets
+  fails this test.
+- **Audits with nothing to change:** every JSON key written by `src/core` project code is read somewhere (the written-never-read keys
+  are all outputs for others: the remote protocol, the review page, the desk description); every field of the structs in `Project.h`
+  and `Mixer.h` is either saved or run-time state (meters, smoothing, latency, `monoCheck`, `trail`, `lastLiveSend`); load + save of
+  the off-screen check's project is idempotent. `TakeWriter.h`, `BackupCopier.h`, `stopRecording` / `Finisher` /
+  `reapFinishedTakes`, `deviceRestartedWhileRecording` / `audioDeviceStopped`, `Project::save` / `writeSave` / `saveFailed` /
+  `tidyWindowFiles` / the backup functions / `mergeWindowFiles`, `repairInterruptedRecordings`, `saveTakeNotes` / `recoverTakeNotes`,
+  `ProjectCopy.h`, `AudioRelink.h` were read whole.
+- **Known and left:** a take whose file is cut short keeps `lengthSamples` as written (so its place on the line does not move); the
+  missing end plays as silence and `repairInterruptedRecordings` looks at that take again at every open (one header read).
+  `replaceTextSafely` deletes the old .bak before it moves the current file onto it: a stop between the two leaves the current file
+  in place and no .bak, which loses nothing.
+- **The off-screen check** has the scene `backup-held` (`tools/fit-check/FitCheckDriver.h`): it works on a COPY of the check project
+  (opening a project saves the open one first, and that save clears the open project's own backup - a backup planted in the open
+  project is gone before the load). The check project's rate question is open at the same time, so boxes are told apart by name.
+
 ## 4.2.32 - an fx join between two takes is an edit; the fifth sweep, part 1 (21 December 2026, built with Fable)
 
 - **The fx join rule** (`src/core/Edit.h`). `isFixJoin (k)` used to be `regions[k].fixIn || regions[k - 1].fixOut`; every maker of a fix

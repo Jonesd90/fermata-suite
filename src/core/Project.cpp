@@ -4648,16 +4648,35 @@ bool Project::putBackupInPlace (const juce::File& projectFile, juce::String& err
     const auto folder = projectFile.getParentDirectory(), from = folder.getChildFile (kBackupFolderName);
     const auto top = from.getChildFile (projectFile.getFileName());
     if (! top.existsAsFile()) { error = "There is no backup of this project."; return false; }
-    // the window files first, the project file last (as a save writes them): stopped half way, the project still opens as it was saved
+    // 4.2.33 (the whole-program check, saving): everything is READ first, and nothing is put in place unless all of it read properly. Each
+    // file used to be read and written in one go, with no look at what had been read - a backup file that could not be read (held by another
+    // program, a drive that had gone, a file cut off by the stop that made the backup necessary) came back as an empty text, and that was
+    // written over the project's good file. (The file it replaced was kept as its .bak, and a load falls back to that, so nothing was lost;
+    // but the person had asked for the backup and got a patchwork.) The project's own kinds of file must be whole: text that reads as an
+    // object. Anything else in the folder is copied as it is, as before.
+    auto whole = [] (const juce::File& f, const juce::String& text)
+    {
+        const auto nm = f.getFileName().toLowerCase();
+        if (! (nm.endsWith (".fmtake") || nm.endsWith (".fmedit") || nm.endsWith (".fmmix") || nm.endsWith (".fermata") || nm.endsWith (".takedaw"))) return true;
+        var v;
+        return text.trim().isNotEmpty() && juce::JSON::parse (text, v).wasOk() && v.getDynamicObject() != nullptr;      // (a list is an "object" to var::isObject)
+    };
+    std::vector<std::pair<juce::File, juce::String>> put;
     for (const auto& entry : juce::RangedDirectoryIterator (from, true, "*", juce::File::findFiles))
     {
         const auto f = entry.getFile();
         if (f == top || f.getFileName().endsWithIgnoreCase (".bak") || f.getFileName().endsWithIgnoreCase (".tmp")) continue;
         const auto rel = f.getRelativePathFrom (from);
         if (rel.startsWith ("_removed")) continue;
-        if (! filesync::replaceTextSafely (folder.getChildFile (rel), f.loadFileAsString(), true, &error)) return false;
+        const auto text = filesync::readTextPatiently (f);
+        if (! whole (f, text)) { error = "The backup's file \"" + rel + "\" could not be read, so nothing was changed."; return false; }
+        put.push_back ({ folder.getChildFile (rel), text });
     }
-    if (! filesync::replaceTextSafely (projectFile, top.loadFileAsString(), true, &error)) return false;
+    const auto topText = filesync::readTextPatiently (top);
+    if (! whole (top, topText)) { error = "The backup's project file could not be read, so nothing was changed."; return false; }
+    // the window files first, the project file last (as a save writes them): stopped half way, the project still opens as it was saved
+    for (auto& p : put) if (! filesync::replaceTextSafely (p.first, p.second, true, &error)) return false;
+    if (! filesync::replaceTextSafely (projectFile, topText, true, &error)) return false;
     filesync::backupOf (top).deleteFile(); top.deleteFile();
     return true;
 }

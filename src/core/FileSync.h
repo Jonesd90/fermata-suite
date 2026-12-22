@@ -129,11 +129,28 @@ inline bool restoreBackupText (const juce::File& target, const juce::String& tex
     read, 2 when the backup had to be used. 'accept' says whether the parsed value is what the file should hold (the right format, say).
     'repair' false (a program that only reads a project another program writes - fermata:Live's Fixer): the .bak is read but nothing is moved or
     copied - a read that fell between the writer's two renames would otherwise put the previous save back over the new one. */
+/** 4.2.33 (the whole-program check, saving): the text of a file that is about to be judged whole or damaged. A file that is there and is not
+    empty, but reads as nothing, is HELD by another program at this moment (a virus scanner, a cloud folder's own program looking at it) - it
+    is not damaged. It used to be taken as damaged at once: the save before it was loaded in its place and the good file was put aside as
+    ".damaged" (nothing lost, and a note said so, but the person was working from the older save). Now it is asked for again a moment later,
+    twice, before the answer is believed. An empty or missing file is not waited for. */
+template <typename Read>
+inline juce::String readTextPatiently (const juce::File& f, Read&& read, int tries = 3, int msBetweenTries = 150)
+{
+    for (int i = 1;; ++i)
+    {
+        auto text = read (f);
+        if (text.isNotEmpty() || i >= tries || f.getSize() <= 0) return text;
+        juce::Thread::sleep (msBetweenTries);
+    }
+}
+inline juce::String readTextPatiently (const juce::File& f) { return readTextPatiently (f, [] (const juce::File& x) { return x.loadFileAsString(); }); }
+
 template <typename Accept>
 inline int readJsonWithBackup (const juce::File& f, juce::var& v, Accept&& accept, bool repair = true)
 {
     v = juce::var();
-    if (f.existsAsFile() && ! juce::JSON::parse (f.loadFileAsString(), v).failed() && accept (v)) return 1;
+    if (f.existsAsFile() && ! juce::JSON::parse (readTextPatiently (f), v).failed() && accept (v)) return 1;
     const auto bak = backupOf (f);
     v = juce::var();
     if (! bak.existsAsFile() || juce::JSON::parse (bak.loadFileAsString(), v).failed() || ! accept (v)) { v = juce::var(); return 0; }

@@ -126,5 +126,35 @@ inline Result inspect (const juce::File& f, bool repair, bool extendToFileEnd = 
     }
     return r;
 }
+
+/** 4.2.33 (the whole-program check, recording): a take's file is looked at once more when it has been finished - as every file fermata makes by
+    exporting has been since 3.1.3, and as a recording never was. The writer says how many frames it handed to the file; whether the last of
+    them and the final header really reached the disk nothing reported (a stream that fails while it is being closed fails silently). So:
+      - the file holds exactly what was written, header and bytes: 'whole';
+      - the bytes are all there but the header is behind (the final header did not get written): the header is put right, as after a crash -
+        'mended', nothing is missing;
+      - the file holds less than was written: 'cutShort' ('frames' is what it does hold; its header is made to say so, so that it plays);
+      - it cannot be opened, or is no WAV at all, after three tries (another program may hold a new file for a moment): 'unreadable'.
+    'framesWritten' 0 (nothing recorded): 'whole' without looking. Any thread but the audio thread. */
+enum class Finished { whole, mended, cutShort, unreadable };
+struct FinishedCheck { Finished held = Finished::whole; juce::int64 frames = 0; };
+inline FinishedCheck checkFinished (const juce::File& f, juce::int64 framesWritten, int triesIfUnreadable = 3, int msBetweenTries = 150)
+{
+    FinishedCheck c; c.frames = framesWritten;
+    if (framesWritten <= 0) return c;
+    Result r;
+    for (int t = 0; t < juce::jmax (1, triesIfUnreadable); ++t)
+    {
+        if (t > 0) juce::Thread::sleep (msBetweenTries);
+        r = inspect (f, false);
+        if (r.ok) break;
+    }
+    if (! r.ok) { c.held = Finished::unreadable; c.frames = 0; return c; }
+    if (r.frames == framesWritten && ! r.wasBroken) return c;
+    const auto mended = inspect (f, true, true);                         // (the bytes decide, as for a file left by a crash)
+    if (mended.ok && mended.frames >= framesWritten) { c.held = Finished::mended; return c; }
+    c.held = Finished::cutShort; c.frames = mended.ok ? mended.frames : r.frames;
+    return c;
+}
 } // namespace wavrepair
 } // namespace td

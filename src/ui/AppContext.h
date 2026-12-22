@@ -793,9 +793,14 @@ public:
     /** 4.1.0: "Bounced Media" -> "_Bounced Media" for a project from before 4.1.0, asked when it is opened (see AppContext.cpp). */
     bool askBouncedName (const juce::File& projectFile);
     juce::String bouncedAnsweredFor, bouncedRenamedFor;
-    bool backupQuestionOpen = false;
+    bool backupQuestionOpen = false, backupHoldLogged = false;
+    juce::File backupQuestionFor;
+    /** 4.2.33: a backup newer than this project is waiting for the person's answer (from the moment the project is read until the question is
+        answered): no automatic save may write into the backup folder meanwhile - the first one of a session clears it. Lets go by itself when
+        the backup is no longer newer (a save the person asked for, another project). */
+    bool backupAwaitsAnswer() const { return backupQuestionOpen && backupQuestionFor == project.projectFile && project.backupIsNewer(); }
     /** After a project has been opened: an automatic backup newer than the project itself (the program ended without a save) is offered. */
-    void offerNewerBackup();
+    void offerNewerBackup (const juce::String& couldNot = {});       // (4.2.33: couldNot - why "Open the backup" failed a moment ago; the question is asked again)
 private:
     OnceSavedBin onceSaved;                          // 3.46.1: files to delete once a save without them is on the disk
     void savedWithout (int snapshot);                // the save made from that snapshot is on the disk

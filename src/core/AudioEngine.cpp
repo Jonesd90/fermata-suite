@@ -2270,6 +2270,7 @@ juce::Uuid AudioEngine::stopRecording()
     const auto length = session->samples.load();
     const auto gid = session->groupId;
     auto fin = std::make_unique<Finishing>();
+    fin->rate = sampleRate;
     int overrunTotal = session->overruns.load(); juce::int64 lost = 0; bool anyFailed = false;
     double longestWriteMs = 0.0, firstOverrunAt = -1.0; float bufPeak = 0.0f;
     for (auto& rt : session->tracks)
@@ -2322,9 +2323,24 @@ void AudioEngine::Finisher::run()
         const auto t0 = juce::Time::getMillisecondCounterHiRes();
         for (auto& rt : f->rs->tracks)                              // writes what is left in the buffer, then the header (the length)
         {
-            const bool ok = rt.writer == nullptr || rt.writer->finish();
-            if (! ok) f->failedAtEnd.store (true, std::memory_order_relaxed);
+            bool ok = rt.writer == nullptr || rt.writer->finish();
+            const juce::int64 wrote = rt.writer != nullptr ? rt.writer->samplesWritten() : 0;
             rt.writer.reset();
+            // 4.2.33: the file is closed - is what was written really in it? (wavrepair::checkFinished: a stream that fails while it is closed
+            // says nothing, so until now the last of a take and its final header were taken on trust.) Before the second drive's copy is
+            // told to finish, so that a header mended here is the one it copies.
+            if (ok && wrote > 0)
+            {
+                const auto c = wavrepair::checkFinished (rt.info.file, wrote);
+                const auto secs = [f] (juce::int64 n) { return juce::String (f->rate > 0 ? (double) n / f->rate : 0.0, 2) + " s"; };
+                if (c.held == wavrepair::Finished::mended)
+                    f->endNote << "; " << rt.info.file.getFileName() << ": its final header had not reached the disk and was put right (nothing is missing)";
+                else if (c.held == wavrepair::Finished::cutShort)
+                    { ok = false; f->endNote << "; " << rt.info.file.getFileName() << " HOLDS " << secs (c.frames) << " OF THE " << secs (wrote) << " THAT WERE WRITTEN"; }
+                else if (c.held == wavrepair::Finished::unreadable)
+                    { ok = false; f->endNote << "; " << rt.info.file.getFileName() << " COULD NOT BE READ BACK when it was finished (has the drive gone?)"; }
+            }
+            if (! ok) f->failedAtEnd.store (true, std::memory_order_relaxed);
             if (rt.feed != nullptr)                                     // 3.59.0: its colours may now be handed to the file - not when the file lost its end
             {
                 if (! ok) { const std::lock_guard<std::mutex> g (rt.feed->lock); rt.feed->gap = true; }
@@ -2333,7 +2349,7 @@ void AudioEngine::Finisher::run()
         }
         for (auto& c : f->copies) BackupCopier::finish (c);         // now the second drive's copies can take the finished files
         juce::Logger::writeToLog (f->report + "; files finished " + juce::String (juce::roundToInt (juce::Time::getMillisecondCounterHiRes() - t0)) + " ms after Stop"
-                                  + (f->failedAtEnd.load() ? "; A FILE STOPPED TAKING DATA WHILE IT WAS FINISHED (the end of that track is missing)" : ""));
+                                  + (f->failedAtEnd.load() ? "; A FILE STOPPED TAKING DATA WHILE IT WAS FINISHED (the end of that track is missing)" : "") + f->endNote);
         f->done.store (true, std::memory_order_release);
     }
 }

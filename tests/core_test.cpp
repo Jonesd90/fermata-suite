@@ -82,6 +82,16 @@ using namespace td;
 static int failures = 0;
 #define CHECK(cond) do { if (! (cond)) { ++failures; std::printf ("  FAIL line %d: %s\n", __LINE__, #cond); } } while (0)
 #define SECTION(name) std::printf ("-- %s\n", name)
+// 4.2.33: main() had grown to 20,000 lines in one function, and the address and thread checks (tools/tool-checks.sh asan / tsan) could no longer
+// compile it: an hour was not enough. Every top-level block of main() is now a function of its own - a lambda that sees main()'s variables,
+// called on the spot - which is all the checks need. Nothing a test does has changed. A new block of tests: TEST_PART { ... } ();
+#if defined (__GNUC__)
+ #define TEST_PART [&] () __attribute__ ((noinline))
+ #define TEST_UNWATCHED __attribute__ ((no_sanitize ("thread", "address", "undefined")))       // (for a lambda that only makes test sound: see 'roomed')
+#else
+ #define TEST_PART [&] ()
+ #define TEST_UNWATCHED
+#endif
 
 /** The tests have no message loop of their own; this runs the messages posted so far (callAsync) for 'ms' milliseconds, through JUCE's own
     dispatcher (an internal function, declared here because the public loop needs JUCE_MODAL_LOOPS_PERMITTED, which Fermata turns off). */
@@ -219,7 +229,7 @@ int main()
     mixA.busFor (outBus)->outFirst.store (0); mixB.busFor (outBus)->outFirst.store (2);
 
     SECTION ("a new project starts completely empty: one mixer, no tracks, no buses (so no Main, no effects channel)");
-    {
+    TEST_PART {
         Project fresh;
         CHECK (fresh.tracks.empty() && fresh.buses.empty() && fresh.mixers.size() == 1);
         CHECK (fresh.mixers[0]->name == "Processing mixer");
@@ -236,7 +246,7 @@ int main()
         auto* em = fresh.mixerOfEdit (ed.id);
         CHECK (em != nullptr && em->busFor (mb.id)->isMain.get() && em->busFor (mb.id)->outFirst.load() == 0);
         Project back; CHECK (back.fromVar (fresh.toVar()) && back.buses.size() == 1 && back.mixers[0]->busFor (mb.id)->outFirst.load() == 0);
-    }
+    } ();
 
     SECTION ("recording refuses with nothing armed");
     CHECK (eng.startRecording (tw).isNotEmpty());
@@ -250,6 +260,7 @@ int main()
     CHECK (eng.recordedSeconds() > 1.0);
     auto gid1 = eng.stopRecording();
     CHECK (eng.waitForFinishedTakes (10000)); eng.reapFinishedTakes();          // (the files are finished in the background since 2.67.1)
+    CHECK (eng.takeFinishFailures().empty());                                   // (4.2.33: each file was looked at again when it was finished, and holds what was written)
     CHECK (! eng.isRecording());
     CHECK (tw.groups.size() == 1);
     auto* g1 = tw.findGroup (gid1);
@@ -257,7 +268,7 @@ int main()
     auto folder = p.takeFolder (tw);
     CHECK (folder.getChildFile ("001 - Symphony - violin.wav").existsAsFile());
     CHECK (folder.getChildFile ("001 - Symphony - Main.wav").existsAsFile());
-    {
+    TEST_PART {
         juce::AudioFormatManager fm; fm.registerBasicFormats();
         std::unique_ptr<juce::AudioFormatReader> r (fm.createReaderFor (folder.getChildFile ("001 - Symphony - violin.wav")));
         CHECK (r != nullptr && r->bitsPerSample == 24 && r->numChannels == 1 && r->lengthInSamples == 100 * Rig::block && r->sampleRate == 48000.0);
@@ -284,7 +295,7 @@ int main()
             }
             CHECK (e0 < 1e-5 && e1 < 1e-5);        // stereo track = inputs 3 and 4 (1-based) in the right order
         }
-    }
+    } ();
 
     SECTION ("take 2 numbers on, surround track, missing inputs");
     p.findTrack (violaId)->setArmed (true);
@@ -298,11 +309,11 @@ int main()
     CHECK (folder.getChildFile ("002 - Symphony - Atmos.wav").existsAsFile());
     g1 = tw.findGroup (gid1);
     CHECK (g2 != nullptr && g1 != nullptr && g2->startSeconds > g1->startSeconds + g1->lengthSeconds());
-    {
+    TEST_PART {
         juce::AudioFormatManager fm; fm.registerBasicFormats();
         std::unique_ptr<juce::AudioFormatReader> r (fm.createReaderFor (folder.getChildFile ("002 - Symphony - Atmos.wav")));
         CHECK (r != nullptr && r->numChannels == 6 && r->bitsPerSample == 24);
-    }
+    } ();
 
     SECTION ("renaming a take renames every file");
     CHECK (tw.setLabel (gid1, "Symphony 2"));
@@ -340,7 +351,7 @@ int main()
     mixB.stripFor (violaId)->mute.set (false);
 
     SECTION ("2.78: a track hidden from one mixer reaches nothing in it (its levels are kept); the other mixer is untouched; saved and loaded");
-    {
+    TEST_PART {
         mixB.hiddenStrips.push_back (violaId); eng.rebuildPlan();
         auto hid = rig.measure (eng);
         CHECK (hid[2] < base[2] * 0.95 && std::abs (hid[2] - muteB[2]) < 1e-5);     // as if muted in B
@@ -351,7 +362,7 @@ int main()
         mixB.hiddenStrips.clear(); eng.rebuildPlan();
         auto back = rig.measure (eng);
         CHECK (std::abs (back[2] - base[2]) < 1e-6);
-    }
+    } ();
 
     SECTION ("insert slot processes audio and survives swapping");
     auto before = rig.measure (eng);
@@ -361,7 +372,7 @@ int main()
     CHECK (std::abs (after[0] - before[0]) < 1e-6);            // mixer A unaffected by B's insert
 
     SECTION ("a bypassed insert still hears the music (it runs on a copy), so switching it back in is clean");
-    {
+    TEST_PART {
         struct Counting : InsertProcessor
         {
             explicit Counting (std::atomic<int>& c) : n (c) {}
@@ -382,10 +393,10 @@ int main()
         auto live = rig.measure (eng);
         CHECK (live[2] < before[2] * 0.98 && std::abs (live[2] - after[2]) < 1e-6);   // switched in: half, like the HalfGain before it
         CHECK (InsertSlot::stuckCount().load() == 0);
-    }
+    } ();
 
     SECTION ("a plug-in stuck in its process call cannot hang the program: the slot's locks give up after two seconds");
-    {
+    TEST_PART {
         struct Sleeper : InsertProcessor
         {
             explicit Sleeper (int ms) : sleepMs (ms) {}
@@ -422,7 +433,7 @@ int main()
         CHECK (freed != nullptr && freed->getName() == "Sleeper" && ! slot.isLoaded() && slot.getName().isEmpty());
         CHECK (slot.clear (48000.0, 64, 1) && InsertSlot::stuckCount().load() == 1);
         InsertSlot::stuckCount().store (0);
-    }
+    } ();
 
     SECTION ("effects send reaches the effects return, per mixer");
     mixB.stripFor (violaId)->slots[0].clear (48000.0, Rig::block, 1);
@@ -458,7 +469,7 @@ int main()
     CHECK (q.takeWindows[0]->groups[0].lengthSamples == 100 * Rig::block);
 
     SECTION ("edit tracks: own list, order, missing strips");
-    {
+    TEST_PART {
         EditDef e;
         CHECK (p.editTracks (e).size() == p.tracks.size());                       // no list of its own: every project track
         p.materialiseEditTracks (e);
@@ -478,10 +489,10 @@ int main()
         CHECK (mixA.stripFor (miss[0].first) != nullptr);
         auto v = p.toVar();
         (void) v;
-    }
+    } ();
 
     SECTION ("edit list: layout, ripple insert, default fades");
-    {
+    TEST_PART {
         EditDef e;
         auto mk = [] (juce::int64 len) { EditRegion r; r.srcIn = 1000; r.srcOut = 1000 + len; r.sourceLength = 1000000; r.sampleRate = 48000.0; return r; };
         e.insertRegion (mk (48000)); e.insertRegion (mk (96000)); e.insertRegion (mk (48000));
@@ -519,10 +530,10 @@ int main()
         auto firstId = e.regions[0].id;
         e.moveRegion (0, 2);
         CHECK (e.regions[2].id == firstId && e.regions[0].startSample == 0);
-    }
+    } ();
 
     SECTION ("slide / slip: the audio next to a join moves exactly as asked");
-    {
+    TEST_PART {
         auto three = [] ()
         {
             EditDef e;
@@ -560,10 +571,10 @@ int main()
           e.regions[1].inStart = -0.02; e.regions[1].inEnd = 0.03;
           e.copyInToOut (1);
           CHECK (std::abs (e.regions[0].outStart + 0.02) < 1e-9 && std::abs (e.regions[0].outEnd - 0.03) < 1e-9); }
-    }
+    } ();
 
     SECTION ("crossfade maths (independent fades, equal-power, hard cut, handles beyond the take)");
-    {
+    TEST_PART {
         auto dir = tmp.getChildFile ("xf"); dir.createDirectory();
         auto fa = makeConstWav (dir.getChildFile ("A.wav"), 0.5, 5);
         auto fb = makeConstWav (dir.getChildFile ("B.wav"), 0.25, 5);
@@ -632,10 +643,10 @@ int main()
         CHECK (ed.regions[0].outEnd == 0.0);
         auto b5 = render (ed.regions[1].startSample, L);
         CHECK (std::isfinite (at (b5, 10)) && std::abs (at (b5, 10)) < 0.6);
-    }
+    } ();
 
     SECTION ("playback opens each file as it reaches it and closes it behind it; what is checked up front is checked without reading audio");
-    {
+    TEST_PART {
         auto dir = tmp.getChildFile ("lazy"); dir.createDirectory();
         auto fa = makeConstWav (dir.getChildFile ("A.wav"), 0.5, 3);
         auto fb = makeConstWav (dir.getChildFile ("B.wav"), 0.25, 3);
@@ -703,10 +714,10 @@ int main()
         // the read buffer of each open file: 1 MB each for a few, shared out (never under 32 KB) for many
         CHECK (PlaybackSession::bufferBytesFor (3) == (1 << 20) && PlaybackSession::bufferBytesFor (0) == (1 << 20));
         CHECK (PlaybackSession::bufferBytesFor (192) == (96 << 20) / 192 && PlaybackSession::bufferBytesFor (100000) == (32 << 10));
-    }
+    } ();
 
     SECTION ("2.72: Loop switched off while it plays goes straight on past mark 2, without a gap or a jump back");
-    {
+    TEST_PART {
         // a file whose every sample says where it is (sample i = i / 1,000,000), played round a loop
         const auto ramp = tmp.getChildFile ("ramp.wav");
         {
@@ -784,10 +795,10 @@ int main()
             int top = 0; for (auto v : idx) top = juce::jmax (top, v);
             CHECK (top < (int) b && passes (idx) >= 3);                           // never past mark 2
         }
-    }
+    } ();
 
     SECTION ("a fade that reaches outside its piece is part of what the edit plays, bounces and masters");
-    {
+    TEST_PART {
         auto dir = tmp.getChildFile ("span"); dir.createDirectory();
         auto fa = makeConstWav (dir.getChildFile ("A.wav"), 0.5, 4);
         Project xp;
@@ -816,10 +827,10 @@ int main()
         CHECK (std::abs (out[0].getSample (0, 0)) < 1e-3 && out[0].getSample (0, 1200) > 0.3 && out[0].getSample (0, 1200) < 0.4 && out[0].getSample (0, 2399) > 0.49);
         ps.renderNow (2 * S, 4800, out, scratch);                                           // the late fade-out, from the piece's level down to nothing
         CHECK (out[0].getSample (0, 0) > 0.49 && out[0].getSample (0, 2400) > 0.3 && out[0].getSample (0, 2400) < 0.4 && std::abs (out[0].getSample (0, 4799)) < 1e-3);
-    }
+    } ();
 
     SECTION ("4.2.29: a volume change altered while it plays is heard at once (AreaFix)");
-    {
+    TEST_PART {
         auto dir = tmp.getChildFile ("livearea"); dir.createDirectory();
         auto fa = makeConstWav (dir.getChildFile ("A.wav"), 0.5, 6);
         Project xp;
@@ -887,10 +898,10 @@ int main()
         auto w = areaFixFor (xp, &was, &wide, 48000.0, again);
         CHECK (w != nullptr && ! again && ! w->touches (0) && w->touches (1) && std::abs (w->factor (1, 2 * S) - juce::Decibels::decibelsToGain (-3.0f)) < 1e-4f);
         CHECK (ps.getUnderruns() == 0);
-    }
+    } ();
 
     SECTION ("4.2.30: other versions of a marked part that runs across an edit point (the edit as it plays, as a take's fingerprint)");
-    {
+    TEST_PART {
         auto dir = tmp.getChildFile ("acrossjoin"); dir.createDirectory();
         const double R = 48000.0; const juce::int64 S = 48000;
         // made-up music: 24 chords of half a second, three notes each, the same in both takes; take A has it from 1 s, take B from 2 s (and quieter)
@@ -962,10 +973,10 @@ int main()
         }
         // a cancelled mix stops (what was done so far)
         { std::atomic<bool> stop { true }; auto mono = mixForMatching (segs, ch, 0, 12 * S, R, &stop); CHECK (mono.size() == (size_t) (12 * S)); }
-    }
+    } ();
 
     SECTION ("4.2.31: the pitch between two performances of the same music (pitchPrintOf, pitchOffset), and a pitch line through the stretcher");
-    {
+    TEST_PART {
         // a made-up choir: four voices of three singers, each singer with their own tuning and vibrato on every note; 'cents0' to 'cents1' is the
         // whole choir's pitch from its start to its end, 'slow' its tempo (1.06: 6 % slower)
         struct Chord { double at, len; int notes[4]; };
@@ -1136,10 +1147,10 @@ int main()
             if (m.size() == 48000) CHECK (std::abs (m[100] - 0.25f) < 1.0e-4f && std::abs (m[30000] - 0.375f) < 1.0e-4f);      // (the second file starts at take sample 24000)
             CHECK (takematch::mixRange (fm, { { dir.getChildFile ("none.wav"), 0 } }, 0, 100, &rate).empty() && rate == 0.0);
         }
-    }
+    } ();
 
     SECTION ("strip outputs: main Ext Bus, a chosen bus, off");
-    {
+    TEST_PART {
         Project q;
         q.setInputCount (4); q.setOutputCount (4);
         q.tracks.clear();
@@ -1183,19 +1194,19 @@ int main()
         MixerState* bm = back.mixers.empty() ? nullptr : back.mixers.front().get();
         CHECK (bm != nullptr && bm->busFor (fold)->isMain.get() && ! bm->busFor (outB)->isMain.get() && bm->stripFor (vId)->outDest == via && bm->stripFor (vId)->outOn.get() && ! bm->stripFor (wId)->outOn.get());
         CHECK (bm != nullptr && bm->busFor (via)->outDest == outB);
-    }
+    } ();
 
     SECTION ("preamp device list is saved");
-    {
+    TEST_PART {
         Project a; a.preampDevices = { { "Anubis", "165.165.1.20", 0 }, { "THAP", "165.165.1.40", 8 } };
         Project b; CHECK (b.fromVar (a.toVar()));
         CHECK (b.preampDevices.size() == 2 && b.preampDevices[1].name == "THAP" && b.preampDevices[1].host == "165.165.1.40" && b.preampDevices[1].firstInput == 8);
         PreampSettings s; s.gainDb = 12.0f; b.inputs.resize (2); b.adoptPreamp (1, s);
         CHECK (b.inputs[1].preamp.gainDb == 12.0f);
-    }
+    } ();
 
     SECTION ("volume changes inside a piece, overdubs, and placing a piece at a point");
-    {
+    TEST_PART {
         auto dir = tmp.getChildFile ("vol"); dir.createDirectory();
         auto fa = makeConstWav (dir.getChildFile ("A.wav"), 0.5, 10);
         auto fb = makeConstWav (dir.getChildFile ("B.wav"), 0.25, 10);
@@ -1343,10 +1354,10 @@ int main()
                && std::abs (q3->overdubs[0].gains[0].db[0] + 9.0f) < 1e-4f);
         EditDef* q1 = nullptr; for (auto& ee : qq.edits) if (ee->id == ed.id) q1 = ee.get();
         CHECK (q1 != nullptr && q1->regions.size() == 2 && q1->regions[0].gains.size() == 2 && q1->regions[0].gains[1].db.size() == 2 && std::abs (q1->regions[0].gains[1].ramp - 0.5) < 1e-9);
-    }
+    } ();
 
     SECTION ("monitor modes: E / S / S-L / T");
-    {
+    TEST_PART {
         p.findTrack (mainId)->setMonitor (Monitor::Session); p.findTrack (violaId)->setMonitor (Monitor::Session);
         for (auto& t : p.tracks) { t.setArmed (false); t.setMonitor (Monitor::Session); }
         eng.rebuildPlan();
@@ -1394,10 +1405,10 @@ int main()
         }
         for (auto& t : p.tracks) { mixA.stripFor (t.id)->mute.set (false); t.setMonitor (Monitor::Session); }
         eng.rebuildPlan();
-    }
+    } ();
 
     SECTION ("stereo track: each channel has its own pan");
-    {
+    TEST_PART {
         for (auto& t : p.tracks) { t.setArmed (false); t.setMonitor (Monitor::Session); mixA.stripFor (t.id)->mute.set (t.id != mainId); }
         eng.rebuildPlan();
         auto* st = mixA.stripFor (mainId);
@@ -1434,10 +1445,10 @@ int main()
         CHECK (q3.inputs[2].name == "ORTF L" && q3.inputLabel (2) == "3 - MAD 3 - ORTF L" && q3.inputs[2].preamp.line && q3.inputs[2].preamp.phantom);
         st->panL.set (-1.0f); st->panR.set (1.0f);
         p.inputs[2].name.clear(); p.inputs[2].driverName.clear();
-    }
+    } ();
 
     SECTION ("removing a track from one take window leaves the others alone; input names flow to automatic track names");
-    {
+    TEST_PART {
         TakeWindowDef a, b;
         juce::Uuid t1, t2;
         for (auto* w : { &a, &b })
@@ -1466,10 +1477,10 @@ int main()
         CHECK (n.findTrack (idB)->name == "Lead");        // a name you chose yourself stays
         n.setInputName (0, "ORTF Left");
         CHECK (n.findTrack (idA)->name == "ORTF Left");
-    }
+    } ();
 
     SECTION ("engineer audition and copying a mix between mixers");
-    {
+    TEST_PART {
         for (auto& t : p.tracks) { t.setArmed (false); t.setMonitor (Monitor::Session); }
         // engineer mixer A hears only the violin, mixer B (the producer's) only the viola
         for (auto& t : p.tracks) { mixA.stripFor (t.id)->mute.set (t.id != violinId); mixB.stripFor (t.id)->mute.set (t.id != violaId); }
@@ -1527,10 +1538,10 @@ int main()
         mixA.stripFor (violaId)->pan.set (0.0f); p.setSendLevel (mixA, violaId, p.buses[0].id, -100.0f); p.setSendLevel (mixB, violaId, p.buses[0].id, -100.0f); mixB.stripFor (violaId)->pan.set (0.0f);
         mixA.busFor (p.buses[0].id)->gainDb.set (0.0f); mixB.busFor (p.buses[0].id)->gainDb.set (0.0f);
         eng.rebuildPlan();
-    }
+    } ();
 
     SECTION ("audio tracks, Int Buses and Ext Buses: sends, pre / post, send inserts, loops");
-    {
+    TEST_PART {
         for (auto& t : p.tracks) { t.setArmed (false); t.setMonitor (Monitor::Session); }
         auto corr = [&] (const std::vector<float>& o, const std::vector<float>& in)
         {
@@ -1761,10 +1772,10 @@ int main()
         for (int i = (int) p.buses.size() - 1; i >= 0; --i) if (p.buses[(size_t) i].id == strings || p.buses[(size_t) i].id == foldback) p.removeBus (i);
         for (auto& t : p.tracks) { setMain (mixA, t.id, true); setMain (mixB, t.id, true); }
         eng.rebuildPlan();
-    }
+    } ();
 
     SECTION ("bounce out: offline render through a mixer, sources, padding, normalising");
-    {
+    TEST_PART {
         for (auto& t : p.tracks) { t.setArmed (false); t.setMonitor (Monitor::Session); }
         for (auto& t : p.tracks) { auto* sp = mixA.stripFor (t.id); sp->mute.set (t.id != violinId); sp->gainDb.set (0.0f); sp->pan.set (0.0f); }
         const auto strings = p.addBus ("Strings", false).id;
@@ -2097,10 +2108,10 @@ int main()
         for (int i = (int) p.buses.size() - 1; i >= 0; --i) if (p.buses[(size_t) i].id == strings) p.removeBus (i);
         for (auto& t : p.tracks) { setMain (mixA, t.id, true); setMain (mixB, t.id, true); }
         eng.rebuildPlan();
-    }
+    } ();
 
     SECTION ("playback runs through the mixers instead of the live inputs");
-    {
+    TEST_PART {
         p.setSendLevel (mixB, violinId, p.buses[0].id, -100.0f); eng.rebuildPlan();    // undo the effects send used in an earlier section
         rig.inGain = 0.0f;                                    // silent inputs: any output now must come from disk
         auto silent = rig.measure (eng);
@@ -2172,10 +2183,10 @@ int main()
             sf.deleteFile();
         }
         rig.inGain = 0.5f;
-    }
+    } ();
 
     SECTION ("4.2.28 a bus send at Off can be automated: the player makes it, and the project keeps it at Off while a lane drives it");
-    {
+    TEST_PART {
         // Asked for on 20 December 2026: "even if a bus send is technically 'off' I still need it to show up in the list ... I want to draw in
         // some automation send. Because it's 'off' it's not listed". The list is the edit window's; here, what makes the drawn automation last.
         Project q; q.tracks.clear();
@@ -2218,10 +2229,10 @@ int main()
             for (auto& so : *st) if (so["track"].toString() == tr.toString())
                 if (auto* sl = so["sendList"].getArray()) for (auto& x : *sl) still = still || x["dest"].toString() == bus.toString();
         CHECK (! still);
-    }
+    } ();
 
     SECTION ("4.2.27 a corrected file that stops where its track's recording stops is put in (silence beyond, as before); one short for any other reason is refused, in plain words");
-    {
+    TEST_PART {
         // Asked about on 19 December 2026 ("What is this warning?" - "The audio changed while the repair was being made, so nothing was changed"): a
         // fix of a piece where one track's recording started later or stopped sooner than the piece used to be refused on EVERY track.
         auto dir = tmp.getChildFile ("ShortTrack"); dir.deleteRecursively(); dir.createDirectory();
@@ -2305,10 +2316,10 @@ int main()
         CHECK (applyRegionJobs (ed, base, { job (S, 6 * S - S / 50, true) }, "fixed"));
         CHECK (ed.regions.size() == 2 && ed.lengthSamples() == 6 * S);
         ed.regions = base;
-    }
+    } ();
 
     SECTION ("4.2.26 an Edit's mixer is read asleep and starts its plug-ins the first time it is called on: saved as read meanwhile, woken with its settings, never a change");
-    {
+    TEST_PART {
         struct Kept : InsertProcessor                   // a plug-in with a name, the settings it is saved with, and one parameter
         {
             Kept (juce::String n, juce::String s) : nm (std::move (n)), st (std::move (s)) {}
@@ -2457,10 +2468,10 @@ int main()
             bool anyAsleep = false; for (auto& m : u.mixers) anyAsleep = anyAsleep || m->asleep;
             CHECK (! anyAsleep && started->contains ("Reverb=r-settings") && started->contains ("Delay=d-settings") && started->contains ("Broken=x") && started->contains ("Main=m1"));
         }
-    }
+    } ();
 
     SECTION ("4.2.25 Play band: the next play heard through a band only (an octave outside it 48 dB down), the play after it whole; changed while it plays; never while a take records");
-    {
+    TEST_PART {
         // ---- the filter itself
         {
             PlayBand f; f.prepare (2);
@@ -2545,10 +2556,10 @@ int main()
         CHECK (heard() < whole * 0.01);
         eng.stopPlayback();
         rig.inGain = 0.5f;
-    }
+    } ();
 
     SECTION ("4.2.25 a volume change drawn by hand: its corners as points, one track's own shape, no sound changed until a point moves; saved, undone, with the music");
-    {
+    TEST_PART {
         const juce::int64 S = 48000;
         Project q; q.setInputCount (2); q.setOutputCount (2); q.tracks.clear(); q.buses.clear();
         const juce::Uuid tA = q.addTrack ("A", TrackFormat::Mono, 0).id, tB = q.addTrack ("B", TrackFormat::Mono, 1).id;
@@ -2713,10 +2724,10 @@ int main()
             E().removeRegion (1, true);                                                  // the second piece (10 - 20 s) deleted
             CHECK (E().areas.empty());
         }
-    }
+    } ();
 
     SECTION ("4.2.25 the consonant in the box quieter or louder: the consonant only, by the amount asked, on every track and channel; nothing else of the box");
-    {
+    TEST_PART {
         const double rate = 48000.0;
         const long N = (long) (1.2 * rate);
         std::mt19937 rng (5); std::normal_distribution<float> gauss (0.0f, 1.0f);
@@ -2801,10 +2812,10 @@ int main()
             const double dn = burstIn (one[0]);
             CHECK (dn / 0.3 > 0.45 && dn / 0.3 < 0.75);
         }
-    }
+    } ();
 
     SECTION ("4.2.24 the Trim window's copy: its own steps (Ctrl+Z / Ctrl+Y inside), nothing in the project until Write Back - then one undo step");
-    {
+    TEST_PART {
         const juce::int64 S = 48000;
         auto piece = [] (juce::int64 len) { EditRegion r; r.id = juce::Uuid(); r.takeId = juce::Uuid(); r.takeName = "t"; r.sampleRate = 48000.0; r.srcIn = 48000 * 30; r.srcOut = 48000 * 30 + len; r.sourceLength = 48000 * 600;
                                             RegionFile f; f.trackId = juce::Uuid(); f.file = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("t.wav"); r.files.push_back (f); return r; };
@@ -2899,10 +2910,10 @@ int main()
         const auto takenHash = steps.takenHash();
         for (int i = 0; i < trimcopy::Steps::kMost + 50; ++i) { work.regions[0].outStart = -0.05 - 0.001 * i; CHECK (steps.add (work)); }
         CHECK (steps.undoCount() == trimcopy::Steps::kMost && steps.takenHash() == takenHash && steps.pending());
-    }
+    } ();
 
     SECTION ("4.2.24 the shuttle: the dial's speeds; a stretch in memory played forwards and backwards at any speed, through the engine too");
-    {
+    TEST_PART {
         // ---- the dial: stopped at 12 o'clock, an eighth at the first movement, normal at 3 and 9, four times just short of 6 - and no steps between
         using namespace shuttle;
         CHECK (speedForAngle (0.0f) == 0.0f && speedForAngle (2.9f) == 0.0f && speedForAngle (-2.9f) == 0.0f);
@@ -3040,10 +3051,10 @@ int main()
         eng.stopPlayback();
         // (never beside a recording: AudioEngine::startPlayback starts no play at all while a take records - the engine's own rule, tested with it)
         rig.inGain = 0.5f;
-    }
+    } ();
 
     SECTION ("4.2.23 Space while the screen is busy: the engine's quick stop (any thread; never a recording), and one press is one action");
-    {
+    TEST_PART {
         rig.inGain = 0.0f;                                    // silent inputs: any output now comes from the disk
         auto* gg = tw.findGroup (gid1);
         std::vector<int> counts; for (auto& t : p.tracks) counts.push_back (t.channelCount());
@@ -3138,10 +3149,10 @@ int main()
         CHECK (! SP::watcherMayStop (true, false, 100, true, false));             // the press that started this play
         CHECK (! SP::watcherMayStop (true, false, 300, false, false));            // typing, or another program in front
         CHECK (! SP::watcherMayStop (true, false, 300, true, true));              // asked already
-    }
+    } ();
 
     SECTION ("remote control: the Talk key (1 s hold) and the messages");
-    {
+    TEST_PART {
         TalkbackKey k; k.holdMs = 1000;
         CHECK (k.update (true, 0));                                // pressed: on at once
         CHECK (k.update (false, 400));                             // a quick press (under 1 s) latches on
@@ -3187,10 +3198,10 @@ int main()
         CHECK ((int) v["deskProtocol"] == 1);                      // (the Stream Deck + XL plug-in tells "open a project" from "needs a newer Fermata" by this)
         remote::State none; none.takeNumber = 0;                   // 3.0.1: no take window open - the plug-in (1.8.1) draws a dash for 0
         CHECK ((int) juce::JSON::parse (none.toJson())["takeNumber"] == 0 && ! (bool) juce::JSON::parse (none.toJson())["recording"]);
-    }
+    } ();
 
     SECTION ("talkback: the TB pair can only carry the CR mic and recorded audio");
-    {
+    TEST_PART {
         TalkbackKey k;
         k.update (true, 0);  CHECK (k.update (false, 100));                    // tap -> on
         k.update (true, 1000); CHECK (k.isOn());
@@ -3198,8 +3209,8 @@ int main()
         k.update (true, 2000); CHECK (k.update (true, 2500)); CHECK (! k.update (false, 2600));   // hold, release -> off
         k.update (true, 3000); k.update (false, 3100);                          // latched on
         k.update (true, 4000); CHECK (! k.update (false, 4600));               // a long press while latched on: off after release
-    }
-    {
+    } ();
+    TEST_PART {
         auto* gg = tw.findGroup (gid1);
         std::vector<int> counts; for (auto& t : p.tracks) counts.push_back (t.channelCount());
         const auto savedMon = p.findTrack (violinId)->monitor();
@@ -3289,10 +3300,10 @@ int main()
         CHECK (p.save (e1)); Project q2; CHECK (q2.load (p.projectFile, e1) && std::abs (q2.stageGainOf (1) + 3.5f) < 1e-4 && std::abs (q2.stagePanOf (1) - 0.25f) < 1e-4 && std::abs (q2.stagePlaybackDb + 2.0f) < 1e-4 && std::abs (q2.stageOutputDb - 1.5f) < 1e-4);     // the stage mixer is saved
         p.stageGainDb.clear(); p.stagePan.clear(); p.stagePlaybackDb = 0.0f; p.stageOutputDb = 0.0f;
         p.crMicInputs.clear(); p.tbOutputs.clear();
-    }
+    } ();
 
     SECTION ("edits and marks survive save / load");
-    {
+    TEST_PART {
         auto& w0 = *p.takeWindows.front();
         w0.groups.front().barIn = 17; w0.groups.front().barOut = 39;
         w0.editTake = gid1; w0.editIn = 0.25; w0.editOut = 0.75; w0.editTracks = { violinId };               // the Alt + drag track subset
@@ -3351,9 +3362,9 @@ int main()
         CHECK (q2.channelColour (violinId) == 0xff3b82c4u && q2.channelColour (mainId) == 0u);
         CHECK (p.buses.empty() || q2.channelColour (p.buses.back().id) == 0xffd2579au);
         q2.setChannelColour (violinId, 0); CHECK (q2.channelColour (violinId) == 0u);
-    }
+    } ();
 
-    {
+    TEST_PART {
         std::printf ("-- crossfade shapes and take names\n");
         for (int c = 0; c < (int) FadeCurve::Count; ++c)
         {
@@ -3371,9 +3382,9 @@ int main()
         TakeWindowDef tw; tw.name = "Symphony 2"; TakeGroup tg;
         CHECK (tw.labelFor (tg) == "Symphony 2");                     // a take is named after the piece
         tg.label = "slow movement"; CHECK (tw.labelFor (tg) == "slow movement");
-    }
+    } ();
 
-    {
+    TEST_PART {
         std::printf ("-- session mode (Pre): the take starts 5 s before Record (3.18.0: 1 to 10 s, chosen); the listening stream carries on\n");
         // (1) the pre-roll: the file starts preLen samples before the first block of the session, with no gap or repeat at the join
         Project q;
@@ -3464,9 +3475,9 @@ int main()
         for (int i = 0; i < 30; ++i) lo = juce::jmin (lo, level());
         CHECK (lo > 0.02);                                                 // no block of silence at the start or at the stop of a recording
         eng.setSessionMode (false);
-    }
+    } ();
 
-    {
+    TEST_PART {
         std::printf ("-- 3.46.1 session mode (Pre): a device block bigger than the engine was prepared for is recorded as it came, not as old sound from the memory\n");
         // The ring that feeds a take in session mode left such a block out but still moved its position on by it, so the take's files got whatever
         // the ring held there - the sound of some seconds before - in place of the block. (Without session mode such a block was always kept as silence.)
@@ -3533,10 +3544,10 @@ int main()
         }
         else CHECK (false);
         e2.setSessionMode (false);
-    }
+    } ();
 
     SECTION ("meters: RMS and the phase scope tap");
-    {
+    TEST_PART {
         for (auto& t : p.tracks) mixA.stripFor (t.id)->mute.set (t.id != violaId);
         mixA.stripFor (violaId)->solo.set (false);
         mixA.stripFor (violaId)->gainDb.set (0.0f);
@@ -3553,10 +3564,10 @@ int main()
         CHECK (e > 1.0);                                                                 // real audio went into the scope
         eng.setScopeSource (nullptr);
         mixA.stripFor (violaId)->solo.set (true);
-    }
+    } ();
 
     SECTION ("meters: the RMS of a mixer that stops running falls to nothing (2.90.1)");
-    {
+    TEST_PART {
         // The RMS of a strip is worked out only while its mixer runs. A mixer that stopped (playback ended and its tail died away) used to leave the last RMS on the meters for ever.
         Project q;
         q.projectFile = tmp.getChildFile ("RmsIdle.fermata");
@@ -3592,10 +3603,10 @@ int main()
         mq.busFor (ob)->outFirst.store (0);                                               // running again: the RMS is worked out again from nothing
         run (40, blk);
         CHECK (sa->rmsL.get() > 0.05f && sb->rmsL.get() > 0.05f);
-    }
+    } ();
 
     SECTION ("edge fades: 1 ms on every piece, files untouched");
-    {
+    TEST_PART {
         auto* gx = &p.takeWindows.front()->groups.back();
         auto segs = segmentsForTake (p, *gx);
         CHECK (! segs.empty());
@@ -3617,10 +3628,10 @@ int main()
         ed.regions.front().inEnd = 0.02;                                   // a longer fade made by the user survives another hardenEnds()
         ed.hardenEnds();
         CHECK (std::abs (ed.regions.front().inEnd - 0.02) < 1e-9);
-    }
+    } ();
 
     SECTION ("automation: points stay on their audio when the edit changes");
-    {
+    TEST_PART {
         EditDef ed; ed.sampleRate = 48000.0;
         const juce::Uuid takeA;
         auto mk = [&] (juce::int64 in, juce::int64 out)
@@ -3767,10 +3778,10 @@ int main()
             p.edits.pop_back();
             strip->slots[1].clear (48000.0, 512, 2);
         }
-    }
+    } ();
 
     SECTION ("preamp memory: the full state is saved and compared");
-    {
+    TEST_PART {
         PreampMemory m;
         PreampSettings a; a.gainDb = 37.5f; a.phantom = true; a.pad = true; a.zHigh = true; a.boost = true; a.lowCut = true; a.polarity = true; a.line = false;
         PreampSettings b; b.gainDb = 12.0f; b.line = true;
@@ -3788,10 +3799,10 @@ int main()
             CHECK (! PreampMemory::same (c, a));
         }
         CHECK (! PreampMemory::load (tmp.getChildFile ("nothing.json"), r));
-    }
+    } ();
 
     SECTION ("take display: session clock");
-    {
+    TEST_PART {
         using namespace sessionclock;
         int h = 0, m = 0;
         CHECK (parseHHMM ("17:30", h, m, false) && h == 17 && m == 30);
@@ -3808,11 +3819,11 @@ int main()
         CHECK (remainingSeconds (1000000, 1000400) == 0 && remainingSeconds (1000000, 1001000) == -1);
         CHECK (formatClock (3723) == "01:02:03" && formatClock (0) == "00:00:00" && formatClock (-293) == "-00:04:53" && formatClock (100 * 3600) == "100:00:00");
         CHECK (timeOfDay (juce::Time (2026, 9, 5, 7, 5, 9, 0, true).toMilliseconds()) == "07:05:09");
-    }
+    } ();
 
 
     SECTION ("pitch shift, noise repair and importing takes from another program");
-    {
+    TEST_PART {
         const double sr = 48000.0;
         auto toneFreq = [&] (const std::vector<float>& x, size_t from)
         {
@@ -4837,11 +4848,11 @@ int main()
                 }
             }
         }
-    }
+    } ();
 
 
     // (stereo join: copying)
-    {
+    TEST_PART {
         juce::AudioFormatManager fm; fm.registerBasicFormats();
         std::vector<std::vector<float>> l (1, std::vector<float> (20000, 0.25f)), r (1, std::vector<float> (19000, -0.5f));
         const auto lf = tmp.getChildFile ("Song 001_gtr-L.wav"), rf = tmp.getChildFile ("Song 001_gtr-R.wav");
@@ -4859,10 +4870,10 @@ int main()
             CHECK (rd != nullptr && rd->numChannels == 2 && rd->lengthInSamples == 20000 && got.size() == 2
                    && std::abs (got[0][100] - 0.25f) < 1.0e-4f && std::abs (got[1][100] + 0.5f) < 1.0e-4f && std::abs (got[1][19500]) < 1.0e-6f);
         }
-    }
+    } ();
 
     SECTION ("mastering: PQ, DDP, exports");
-    {
+    TEST_PART {
         auto hasBytes = [] (const juce::MemoryBlock& mb, const juce::String& needle)
         { const auto n = needle.toRawUTF8(); const size_t nl = needle.getNumBytesAsUTF8(); const auto* d = static_cast<const char*> (mb.getData());
           for (size_t i = 0; i + nl <= mb.getSize(); ++i) if (std::memcmp (d + i, n, nl) == 0) return true; return false; };
@@ -5335,11 +5346,11 @@ int main()
             {   mp.mastering.sourceId = ed.id; juce::Uuid mxid, srid;
                 CHECK (resolveRenderSource (mp, mp.mastering, mxid, srid).isEmpty() && srid == bus && mxid == mx.id); }
         }
-    }
+    } ();
 
 
     // ANEMAN: the real capture from the user's rig (THAP .40 on ASIO 1-16, BHAP .50 on 17-32, Anubis combo on 33-34)
-    {
+    TEST_PART {
         const auto dir = juce::File (__FILE__).getParentDirectory().getChildFile ("data");
         auto devs = juce::JSON::parse (dir.getChildFile ("aneman_devices.json"));
         auto conns = juce::JSON::parse (dir.getChildFile ("aneman_connections.json"));
@@ -5375,10 +5386,10 @@ int main()
         }
         CHECK (plan.summary.joinIntoString ("\n").contains ("Anubis DAW 1"));
         CHECK (! planFromAneman (juce::var(), juce::var()).ok);
-    }
+    } ();
 
     SECTION ("preamps: a fixed line input (Anubis jack 3/4) is read as gain / phase / low cut / instrument only");
-    {
+    TEST_PART {
         auto jack = juce::JSON::parse (R"({"id":7,"name":"Jack 3/4","custom":{"ins":{"capabilities":{"channel":{"lineGain":true}},"channels":[{"lineGain":420,"instrumentGain":150,"phase":true,"lowCut":false,"inputMode":2},{"lineGain":100,"inputMode":1}]}}})");
         jack.getDynamicObject()->getProperty ("custom").getDynamicObject()->getProperty ("ins").getDynamicObject()->getProperty ("capabilities").getDynamicObject()->getProperty ("channel").getDynamicObject()->setProperty ("instrument", true);
         auto h = RavennaDevice::readChannel (jack, 0);
@@ -5388,10 +5399,10 @@ int main()
         CHECK (! RavennaDevice::readChannel (jack, 1).zIn && RavennaPreampDriver::toSettings (RavennaDevice::readChannel (jack, 1)).gainDb > 9.9f);
         auto combo = juce::JSON::parse (R"({"id":3,"name":"Combo 1/2","custom":{"ins":{"capabilities":{"channel":{"micGain":true}},"channels":[{"micGain":100,"inputMode":0}]}}})");
         CHECK (! RavennaDevice::readChannel (combo, 0).lineOnly);
-    }
+    } ();
 
     SECTION ("2.74: the Neumann MT48: three-position Pad (a gain scale), low cut at 40 / 60 / 80 Hz");
-    {
+    TEST_PART {
         // the modules exactly as the MT48 reported them (inputs 1/2 and 3/4)
         auto mic = juce::JSON::parse (R"({"id":154,"name":"Mic/Line","custom":{"ins":{"channels":[{"lock":false,"inputMode":0,"m48V":false,"pad":false,"lift":true,"lineGain":0,"micGain":180,"lowCut":true,"lowCut_freq":60,"phase":false,"cut":false},{"inputMode":1,"pad":true,"lift":false,"micGain":0,"lineGain":250,"lowCut":false,"lowCut_freq":80}],"capabilities":{"channel":{"mic":true,"line":true,"instrument":false,"lineGain":true,"micGain":true,"48V":true,"z_in":false,"pad":true,"lift":true,"lowCut":true,"lowCut_info":[40,60,80],"phase":true,"cut":true}}}}})");
         auto inst = juce::JSON::parse (R"({"id":155,"name":"Inst/Line","custom":{"ins":{"channels":[{"inputMode":2,"lineGain":0,"instrumentGain":300,"lowCut":true,"lowCut_freq":40,"phase":true,"cut":false}],"capabilities":{"channel":{"mic":false,"line":true,"instrument":true,"inputMode_ro":false,"lineGain":true,"micGain":false,"instrumentGain":true,"48V":false,"pad":false,"lift":false,"lowCut":true,"lowCut_info":[40,60,80],"phase":true}}}}})");
@@ -5423,10 +5434,10 @@ int main()
         PreampSettings restored; restored.gainDb = 30.0f; restored.setPadStep (1); restored.lowCut = true; restored.lowCutHz = 60;
         q.setPreamp (0, restored);
         CHECK (q.inputs[0].preamp.steppedPad && q.inputs[0].preamp.lowCutChoice && q.inputs[0].preamp.padStep() == 1 && q.inputs[0].preamp.lowCutHz == 60 && q.inputs[0].preamp.gainDb == 30.0f);
-    }
+    } ();
 
     SECTION ("undo: many levels of the takes' details, the edits and the mastering");
-    {
+    TEST_PART {
         auto& w0 = *p.takeWindows.front();
         auto& g0 = w0.groups.front();
         auto* ed = p.editForWindow (w0.id);
@@ -5469,10 +5480,10 @@ int main()
             for (int i = 0; i < 45; ++i) { w0.findGroup (gid)->barIn = 100 + i; p.changed(); p.undoTick (false, true); }
             CHECK (p.undoDepth() == Project::kUndoLevels);
         }
-    }
+    } ();
 
     SECTION ("4.2.10 undo: a take window's marks 1 / 2 - set, moved, taken away - are steps of undo and redo, and do not crowd the others out");
-    {
+    TEST_PART {
         auto& w0 = *p.takeWindows.front();
         CHECK (w0.groups.size() >= 2);
         const auto a = w0.groups[0].id, b = w0.groups[1].id;
@@ -5584,10 +5595,10 @@ int main()
         p.undoTick (false, true);
         CHECK (p.undoDepth() == 1 && p.undo() && is (a, t1, t2));
         Project::putMarks (w0, {}); p.undoReset();
-    }
+    } ();
 
     SECTION ("4.2.14 strips pinned at the left or the right of a mixer: set, moved, let go, saved and read, forgotten with their track");
-    {
+    TEST_PART {
         Project q;
         q.setInputCount (8); q.setOutputCount (4);
         q.tracks.clear();
@@ -5658,10 +5669,10 @@ int main()
         CHECK (mq.pinnedRight.empty() && mq.pinRightWidth == 0);
         const auto text = juce::JSON::toString (q.toVar());
         CHECK (! text.contains ("pinnedLeft") && ! text.contains ("pinnedRight") && ! text.contains ("pinLeftWidth") && ! text.contains ("pinRightWidth"));
-    }
+    } ();
 
     SECTION ("4.2.20 a join whose fades meet across a space between its pieces is a join (the edit window drew a gap there); takes sent to the edit: equal-power fades on both sides");
-    {
+    TEST_PART {
         const juce::int64 S = 48000;
         auto near = [] (double a, double b) { return std::abs (a - b) < 1.0e-9; };
         auto piece = [&] (juce::int64 in, juce::int64 len)
@@ -5765,10 +5776,10 @@ int main()
                 CHECK (f.regions.size() == 4 && ep (f.regions[0], false, true) && ep (f.regions[1], true, false) && own (f.regions[1], false, true));
             }
         }
-    }
+    } ();
 
     SECTION ("4.2.19 changes that are no undo step of their own (the trim editor before Accept): one step when it is accepted; Ctrl+Z before that takes them off");
-    {
+    TEST_PART {
         const juce::int64 S = 48000;
         Project q; q.setInputCount (2); q.setOutputCount (2); q.tracks.clear(); q.buses.clear();
         const juce::Uuid tA = q.addTrack ("A", TrackFormat::Mono, 0).id;
@@ -5814,10 +5825,10 @@ int main()
         // a window closed without Accept (markDirtyForUndo): what was changed in it is one step at the next tick
         E().regions[0].outStart = -0.9; q.changedNoStep(); q.markDirtyForUndo(); q.undoTick (false, true);
         CHECK (q.undoDepth() == depth + 2 && q.undo() && near (outFade(), 0.8));
-    }
+    } ();
 
     SECTION ("4.2.19 an overdub trimmed by its start or its end: its audio stays where it is, nothing else moves");
-    {
+    TEST_PART {
         const juce::int64 S = 48000;
         auto near = [] (double a, double b) { return std::abs (a - b) < 1.0e-9; };
         auto piece = [&] (juce::int64 in, juce::int64 out)
@@ -5881,10 +5892,10 @@ int main()
         o = base;
         CHECK (e.trimOverdub (juce::Uuid(), true, S) == 0 && e.trimOverdub (e.regions[0].id, true, S) == 0 && e.regions[0].srcIn == 0 && e.trimOverdub (id, true, 0) == 0);
         CHECK (o.srcIn == base.srcIn && o.srcOut == base.srcOut && o.startSample == base.startSample);
-    }
+    } ();
 
     SECTION ("4.2.18 the cores kept for the audio only while they are needed; the ReTouch picture on every core, and after a fix only the columns that changed - the same to the last bit");
-    {
+    TEST_PART {
         // ---- when the engine needs its cores
         {
             const int always = CoreReservationSettings::kAlways, armed = CoreReservationSettings::kArmed, recm = CoreReservationSettings::kRecMode;
@@ -6055,10 +6066,10 @@ int main()
             for (size_t t : { (size_t) 0, (size_t) 2 }) for (juce::int64 i = from; i < to; ++i) others[t][(size_t) i] = 0.5f;
             CHECK (same (ref, SpectralRepair::spectrogram (others, sr, 400, mode, &ref, from, to, 2, &use)) && same (ref, SpectralRepair::spectrogram (others, sr, 400, mode, nullptr, 0, -1, 2, &use)));
         }
-    }
+    } ();
 
     SECTION ("4.2.21 the channels in the picture: which are in, the words for it, and how the choice is remembered with the project");
-    {
+    TEST_PART {
         const juce::Uuid a, b, c, d, e;
         const std::vector<juce::Uuid> ids { a, b, c, d };
         using V = std::vector<char>;
@@ -6098,10 +6109,10 @@ int main()
             Project back; CHECK (back.fromVar (q.toVar()));
             CHECK (back.windowBounds.count ("picturechannels:off") == 1 && picchan::ids (back.windowBounds["picturechannels:off"]) == std::vector<juce::Uuid> ({ b, d }));
         }
-    }
+    } ();
 
     SECTION ("4.2.17 long fades: the fade at the end / the start of the edit across the joins; a volume change's glides outside the marked part");
-    {
+    TEST_PART {
         const juce::int64 S = 48000;
         Project q; q.setInputCount (2); q.setOutputCount (2); q.tracks.clear(); q.buses.clear();
         const juce::Uuid tA = q.addTrack ("A", TrackFormat::Mono, 0).id, tB = q.addTrack ("B", TrackFormat::Mono, 1).id;
@@ -6267,10 +6278,10 @@ int main()
             o.fadeIn = 30.0; o.fadeOut = 10.0;                                           // (two glides that had to share it: nothing at the full level)
             o.flatPart (48000.0, fa, fb); CHECK (fa == fb && std::abs (fa - (S * 10 + S * 15 / 2)) <= 1);
         }
-    }
+    } ();
 
     SECTION ("4.2.14 a fade given a length (the trim editor's boxes): centred at a join, its outer end kept at the edit's ends, kept inside the take's audio");
-    {
+    TEST_PART {
         const double rate = 48000.0;
         auto near = [] (double a, double b) { return std::abs (a - b) < 1.0e-9; };
         // three pieces of 4 s; each take has 2 s of audio before the piece and 3 s after it
@@ -6329,10 +6340,10 @@ int main()
             CHECK (e.setFadeLength (1, true, std::numeric_limits<double>::quiet_NaN()) == -1.0);
             EditDef none; CHECK (none.setFadeLength (0, false, 0.1) == -1.0);
         }
-    }
+    } ();
 
     SECTION ("4.2.13 the pitch pipe's piano: it mellows and settles, what is held is exact and never fades; the click starts as Click, its hi-hat up to +20 dB");
-    {
+    TEST_PART {
         const double sr = 48000.0;
         auto play = [&] (PitchPipeVoices& v, std::vector<float>& all, double seconds)
         {
@@ -6472,10 +6483,10 @@ int main()
             TempoClickDef t; t.tickDb = 8.0f;
             CHECK (std::abs (TempoClickDef::fromVar (t.toVar()).tickDb - 8.0f) < 1.0e-4f);
         }
-    }
+    } ();
 
     SECTION ("4.2.11 bar marks: what they show; saved and read; they move with the music in an edit; they come along from a take; part of undo");
-    {
+    TEST_PART {
         CHECK (ordinal (1) == "1st" && ordinal (2) == "2nd" && ordinal (3) == "3rd" && ordinal (4) == "4th" && ordinal (10) == "10th" && ordinal (11) == "11th"
                && ordinal (12) == "12th" && ordinal (13) == "13th" && ordinal (21) == "21st" && ordinal (22) == "22nd" && ordinal (23) == "23rd" && ordinal (101) == "101st" && ordinal (111) == "111th");
         CHECK (barMarkText (40, 0) == "40" && barMarkText (40, 2) == "40 - 2nd time" && barMarkText (65, 4) == "65 - 4th time" && barMarkText (7, 10) == "7 - 10th time");
@@ -6573,10 +6584,10 @@ int main()
         CHECK (p.undo() && p.undo() && p.undo() && ed->barMarks.empty() && w0.findGroup (g0)->barMarks.empty());
         { juce::String err; CHECK (p.save (err)); }
         p.undoReset();
-    }
+    } ();
 
     SECTION ("2.69 undo hash: every field the history looks at moves the hash and the text; view state moves neither");
-    {
+    TEST_PART {
         // a take window and an edit with everything in them
         Project q; q.setInputCount (4); q.setOutputCount (2); q.tracks.clear();
         q.addTrack ("A", TrackFormat::Mono, 0); q.addTrack ("B", TrackFormat::Mono, 1);
@@ -6760,10 +6771,63 @@ int main()
             CHECK (Project::undoHash (q.mastering) != h0 && q.undoText (q.mastering) != t0);
         }
         std::printf ("   (%d fields move the undo hash, %d view fields do not)\n", moved, still);
-    }
+
+        // 4.2.33 (the whole-program check, saving): the same question asked from the file's side, with nothing listed by hand. A window's file is
+        // written by a save only when its save hash has moved (Project::takeFileHash / editFileHash), so a value that is saved and read back but
+        // is NOT in the hash would be a change that a save quietly leaves out. Every single value in the saved form of this take window and this
+        // edit is changed in turn and the project read back from that. Then either the load put the value right again (a figure outside its
+        // range, a path that is found by its other form - the file it would write is the same, nothing is lost), or the save hash has moved.
+        {
+            auto textOf = [] (const juce::var& v) { return juce::JSON::toString (v, true); };
+            auto copyOf = [&] (const juce::var& v) { return juce::JSON::parse (textOf (v)); };
+            auto hashesOf = [] (const Project& pr)
+            {
+                juce::uint64 h = 0;
+                for (auto& tw2 : pr.takeWindows) h = h * 31u + Project::saveHash (*tw2);
+                for (auto& e2 : pr.edits) h = h * 31u + Project::saveHash (*e2);
+                return h;
+            };
+            q.projectFile = tmp.getChildFile ("Hash.fermata");
+            Project base; base.projectFile = q.projectFile; CHECK (base.fromVar (copyOf (q.toVar())));
+            const juce::var v0 = base.toVar(); const auto text0 = textOf (v0); const auto h0 = hashesOf (base);
+            { Project again; again.projectFile = q.projectFile; CHECK (again.fromVar (copyOf (v0)) && textOf (again.toVar()) == text0); }     // (read and written again: the same file)
+            struct Step { int index; juce::String key; };
+            std::vector<std::vector<Step>> leaves;
+            std::function<void (const juce::var&, std::vector<Step>&)> walk = [&] (const juce::var& v, std::vector<Step>& at)
+            {
+                if (auto* o = v.getDynamicObject()) for (auto& pr : o->getProperties()) { at.push_back ({ -1, pr.name.toString() }); walk (pr.value, at); at.pop_back(); }
+                else if (auto* a = v.getArray())    for (int i = 0; i < a->size(); ++i) { at.push_back ({ i, {} }); walk (a->getReference (i), at); at.pop_back(); }
+                else leaves.push_back (at);
+            };
+            for (const char* part : { "takeWindows", "edits" }) { std::vector<Step> at { { -1, part } }; walk (v0[part], at); }
+            int tried = 0, putRight = 0, missed = 0;
+            for (auto& lf : leaves)
+            {
+                juce::var c = copyOf (v0); juce::var* x = &c; juce::String path;
+                for (auto& st : lf)
+                {
+                    if (x == nullptr) break;
+                    if (st.index >= 0) { auto* a = x->getArray(); x = a != nullptr && st.index < a->size() ? &a->getReference (st.index) : nullptr; path << "[" << st.index << "]"; }
+                    else { auto* o = x->getDynamicObject(); x = o != nullptr ? o->getProperties().getVarPointer (juce::Identifier (st.key)) : nullptr; path << "." << st.key; }
+                }
+                if (x == nullptr) continue;
+                if (x->isBool()) *x = ! (bool) *x;
+                else if (x->isInt() || x->isInt64()) *x = (juce::int64) *x + 1;
+                else if (x->isDouble()) *x = (double) *x + 0.37;
+                else if (x->isString()) *x = x->toString().length() == 32 && x->toString().containsOnly ("0123456789abcdef") ? juce::String ("0123456789abcdef0123456789abcdef") : x->toString() + "x";
+                else continue;
+                ++tried;
+                Project r; r.projectFile = q.projectFile;
+                if (! r.fromVar (c) || textOf (r.toVar()) == text0) { ++putRight; continue; }
+                if (hashesOf (r) == h0) { ++missed; std::printf ("  saved and read back, but not in the save hash: %s\n", path.toRawUTF8()); }
+            }
+            std::printf ("   (%d saved values changed one at a time: %d put right by the load, the others all move the save hash%s)\n", tried, putRight, missed == 0 ? "" : " - EXCEPT THE ONES ABOVE");
+            CHECK (tried > 150 && missed == 0);
+        }
+    } ();
 
     SECTION ("2.69 undo per window: a change serialises only the window it was made in; one step for what changed together; it stays quick on a big project");
-    {
+    TEST_PART {
         Project q; q.setInputCount (40); q.setOutputCount (2); q.tracks.clear();
         for (int i = 0; i < 20; ++i) q.addTrack ("S" + juce::String (i + 1), TrackFormat::Stereo, 2 * i);
         q.takeWindows.clear(); q.edits.clear();
@@ -6836,11 +6900,11 @@ int main()
         CHECK (tickMs < 80.0 && undoMs < 100.0);                                   // (the old whole-project text took about 300 ms per change here; a loaded 2-core test machine measures up to ~40)
         CHECK (sameSaveMs < 60.0 && oneSaveMs < 80.0);                             // (a save used to serialise every window: about 300 ms here)
        #endif
-    }
+    } ();
 
 
     SECTION ("dither: every written file, the mixer output, and the disc master");
-    {
+    TEST_PART {
         const auto dd = tmp.getChildFile ("dither"); dd.createDirectory();
         juce::AudioFormatManager fm; fm.registerBasicFormats();
         auto readAll = [&] (const juce::File& f, int& bits)
@@ -6905,11 +6969,11 @@ int main()
             CHECK (q2.cueEnd() == 2 && q2.mixers[0]->ditherBits.load() == 16 && q2.mixers[1]->ditherBits.load() == 0);
             mixA.ditherBits.store (24); mixB.ditherBits.store (24);
         }
-    }
+    } ();
 
 
     SECTION ("pitch curve: a drawn line of pitch against time");
-    {
+    TEST_PART {
         const double sr = 48000.0;
         auto freqAt = [&] (const std::vector<float>& x, double t0, double t1)        // frequency from the interpolated upward zero crossings between t0 and t1
         {
@@ -6951,9 +7015,9 @@ int main()
         audioops::applyFix (chs, sr, (long) (2.0 * sr), (long) (4.0 * sr), fs, 0);
         CHECK (std::abs (cents (freqAt (chs[0], 0.2, 1.8), 440.0)) < 0.2 && std::abs (cents (freqAt (chs[0], 2.3, 3.7), 440.0) - 60.0) < 2.0 && std::abs (cents (freqAt (chs[0], 4.3, 5.8), 440.0)) < 0.2);
         CHECK (fs.shortName() == "pitch curve");
-    }
+    } ();
     // ---- project folders, crash recovery, copy ----
-    {
+    TEST_PART {
         std::printf ("folders / recovery / copy\n");
         auto base = tmp.getChildFile ("Projects 101"); base.createDirectory();
         Project a; a.projectFile = base.getChildFile ("Concert.fermata"); a.setInputCount (2); a.setOutputCount (2); a.tracks.clear();
@@ -7080,9 +7144,9 @@ int main()
         base.deleteRecursively();
         Project m; juce::String me; CHECK (m.load (moved.getChildFile ("Concert.fermata"), me));
         CHECK (m.takeWindows.back()->groups[0].files[0].file == moved.getChildFile ("Recorded Media").getChildFile (wav.getFileName()));
-    }
+    } ();
     // ---- 4.2.0: where the music is in a take is saved with it (no undo step), and the Complete Session Takes export's names, folders and plan
-    {
+    TEST_PART {
         std::printf ("4.2.0 the session export's names and the takes' music\n");
         using namespace sessiontakes;
         CHECK (fileName (105, 3, 15, 45, true, "Movement 1", "Concert") == "Take 105 - Bars 15-45 - DUD - Movement 1 - Concert.WAV");      // (the example as it was given)
@@ -7151,9 +7215,9 @@ int main()
             uw.groups[0].musicState = 1; uw.groups[0].musicIn = S; uw.groups[0].musicOut = 5 * S; uw.findMusic = true;
             CHECK (Project::undoHash (uw) == h0);
         }
-    }
+    } ();
     // ---- 4.1.0: several tracks moved together (the Project designer's drag)
-    {
+    TEST_PART {
         std::printf ("4.1.0 tracks moved as a group\n");
         Project p; p.setInputCount (8); p.setOutputCount (2); p.tracks.clear();
         for (auto* n : { "a", "b", "c", "d", "e", "f" }) p.addTrack (n, TrackFormat::Mono, 0);
@@ -7166,10 +7230,10 @@ int main()
         CHECK (p.moveTracks ({}, 2) == -1 && p.moveTracks ({ 9, -1 }, 2) == -1 && order() == "acebdf");                                               // rows that are not there
         CHECK (p.moveTracks ({ 5, 5, 0 }, 99) == 4 && order() == "cebdaf");             // (a row given twice, and a place past the end)
         CHECK (p.moveTracks ({ 2 }, 0) == 0 && order() == "bcedaf");                    // one alone
-    }
+    } ();
     // ---- 4.2.3: a project moved or copied finds its files in its own folder - and its next save writes where they are now, so the opening after
     // that asks the disc nothing (it did not: every opening found them all over again)
-    {
+    TEST_PART {
         std::printf ("4.2.3 a moved project writes its files' new places\n");
         auto a = tmp.getChildFile ("Moved A"), b = tmp.getChildFile ("Moved B");
         a.deleteRecursively(); b.deleteRecursively(); a.createDirectory();
@@ -7240,9 +7304,9 @@ int main()
             Project q2; CHECK (q2.load (d.getChildFile ("P.fermata"), er));
             CHECK (! q2.filesMoved && ! q2.dirty.load());
         }
-    }
+    } ();
     // ---- 4.1.0: "Bounced Media" becomes "_Bounced Media"; a project from before goes on with its folder until it is renamed, and is whole afterwards
-    {
+    TEST_PART {
         std::printf ("4.1.0 the bounce folder's new name\n");
         auto base = tmp.getChildFile ("Old bounce name"); base.deleteRecursively(); base.createDirectory();
         const auto oldDir = base.getChildFile ("Bounced Media"), newDir = base.getChildFile ("_Bounced Media");
@@ -7305,9 +7369,9 @@ int main()
             CHECK (! c.takeWindows.empty() && c.takeWindows.back()->groups.size() == 1 && c.takeWindows.back()->groups[0].files[0].file == dest.getChildFile ("_Bounced Media").getChildFile ("Mix 2.wav"));
             CHECK (wav2.existsAsFile());                                                                                                         // (the original is untouched)
         }
-    }
+    } ();
     // ---- export for processing / re-link ----
-    {
+    TEST_PART {
         std::printf ("export for processing\n");
         juce::AudioFormatManager fm; fm.registerBasicFormats();
         auto dir = tmp.getChildFile ("proc"); dir.createDirectory();
@@ -7332,9 +7396,9 @@ int main()
         CHECK (std::abs (got[0][5000] - sig[0][5000]) < 1e-5f && std::abs (got[1][40000] - sig[1][40000]) < 1e-5f);        // outside: untouched
         CHECK (std::abs (got[0][20000]) < 1e-6f);                                                                         // inside: the corrected (silent) audio
         CHECK (std::abs (got[0][10000]) > 0.0f || std::abs (sig[0][10000]) < 1e-6f);                                       // the crossfade starts from the original
-    }
+    } ();
     // ---- every Edit has a mixer of its own ----
-    {
+    TEST_PART {
         Project mp;
         mp.addTrack ("T1", TrackFormat::Mono, 0);
         mp.mixers[0]->stripFor (mp.tracks[0].id)->gainDb.set (-6.0f);
@@ -7373,9 +7437,9 @@ int main()
             for (int i = arr->size(); --i >= 0;) if ((*arr)[i]["editId"].toString().isNotEmpty()) arr->remove (i);
         Project old; CHECK (old.fromVar (v));
         CHECK (old.mixers.size() == 4 && old.mixerOfEdit (eb.id) != nullptr);
-    }
+    } ();
     SECTION ("reserved CPU cores: the plan");
-    {
+    TEST_PART {
         auto V = [] (std::initializer_list<int> l) { return std::vector<int> (l); };
         std::vector<CpuCore> cores;                                                    // 4 cores with hyper-threading: logical 0,1 / 2,3 / 4,5 / 6,7
         for (int i = 0; i < 4; ++i) { CpuCore c; c.number = i; c.logical = { 2 * i, 2 * i + 1 }; cores.push_back (c); }
@@ -7404,10 +7468,10 @@ int main()
         cr.configure (s); cr.audioThreadCheck(); cr.registerAudioThread (juce::Thread::getCurrentThreadId()); cr.unregisterAudioThread (juce::Thread::getCurrentThreadId());
         CHECK (! cr.supported() && ! cr.active() && cr.statusText().isNotEmpty() && cr.measureInterruptLoad (200).empty());
         cr.shutdown();
-    }
+    } ();
 
     SECTION ("window files: every edit in a .fmedit, every take window in a .fmtake");
-    {
+    TEST_PART {
         juce::String er; CHECK (p.save (er));
         const auto folder = p.projectFolder();
         auto editFiles = folder.getChildFile ("Edit Windows").findChildFiles (juce::File::findFiles, false, "*.fmedit");
@@ -7465,10 +7529,10 @@ int main()
         CHECK (p.deleteEditAndFile (neId) && p.findEdit (neId) == nullptr && ! folder.getChildFile (copyRel).existsAsFile());
         CHECK (audio == juce::File() || audio.existsAsFile());
         CHECK (p.save (er));
-    }
+    } ();
 
     SECTION ("mixer files: every mixer in its own .fmmix");
-    {
+    TEST_PART {
         juce::String er;
         p.addMixer ("Cue test");
         CHECK (p.save (er));
@@ -7556,6 +7620,28 @@ int main()
                 Project q; CHECK (q.load (pf, er)); auto* qm = q.mixerOfEdit (ed->id);
                 CHECK (qm != nullptr && std::abs (qm->stripPool.front()->gainDb.get() + 3.5f) < 1e-4f && ! q.backupIsNewer() && q.loadNotes.isEmpty());
                 CHECK (filesync::backupOf (pf).existsAsFile());                                         // what it replaced is kept beside it
+                copyDir.deleteRecursively();
+            }
+            {   // 4.2.33: a backup with a file that cannot be read is not put in place at all - the project's own files stay exactly as they are
+                const auto copyDir = folder.getSiblingFile (folder.getFileName() + " backup test 2"); copyDir.deleteRecursively(); CHECK (folder.copyDirectoryTo (copyDir));
+                const auto pf = copyDir.getChildFile (p.projectFile.getFileName());
+                const auto bDir = copyDir.getChildFile (Project::kBackupFolderName);
+                const auto bWin = bDir.getChildFile (p.windowFiles[ed->id.toString()].rel), mine = copyDir.getChildFile (p.windowFiles[ed->id.toString()].rel);
+                CHECK (bWin.existsAsFile() && mine.existsAsFile());
+                const auto pfWas = pf.loadFileAsString(), mineWas = mine.loadFileAsString(), bWinWas = bWin.loadFileAsString(), mineBakWas = filesync::backupOf (mine).loadFileAsString();
+                for (const char* bad : { "", "   \r\n", "{\"format\": \"Fermata edit\", \"version\": 1, \"edit\": {\"id\": \"0123", "[1, 2, 3]" })      // empty, blank, cut off half way, not an object
+                {
+                    CHECK (bWin.replaceWithText (bad));
+                    juce::String e; CHECK (! Project::putBackupInPlace (pf, e) && e.contains ("could not be read") && e.contains ("nothing was changed"));
+                    CHECK (pf.loadFileAsString() == pfWas && mine.loadFileAsString() == mineWas && filesync::backupOf (mine).loadFileAsString() == mineBakWas);
+                    CHECK (bDir.getChildFile (pf.getFileName()).existsAsFile());                        // (and the backup is still there to be looked at)
+                }
+                CHECK (bWin.replaceWithText (bWinWas));
+                const auto bTop = bDir.getChildFile (pf.getFileName()); const auto bTopWas = bTop.loadFileAsString();
+                CHECK (bTop.replaceWithText (bTopWas.substring (0, bTopWas.length() / 2)));                   // the backup's project file cut off half way
+                { juce::String e; CHECK (! Project::putBackupInPlace (pf, e) && e.contains ("project file") && pf.loadFileAsString() == pfWas && mine.loadFileAsString() == mineWas); }
+                CHECK (bTop.replaceWithText (bTopWas));
+                { juce::String e; CHECK (Project::putBackupInPlace (pf, e) && juce::JSON::toString (juce::JSON::parse (mine.loadFileAsString()), true) == juce::JSON::toString (juce::JSON::parse (bWinWas), true)); }      // whole again: put in place as before
                 copyDir.deleteRecursively();
             }
             // ---- 4.0.0: takes recorded after the last save are only in the backup: counted, and placed in their take window or left on the disk
@@ -7695,12 +7781,25 @@ int main()
             ed->name = nameWas; p.syncEditMixers(); p.changed();
         }
         CHECK (p.save (er));
-    }
+    } ();
     SECTION ("2.68.1 saving that survives being interrupted: .bak copies, damaged files, a save that fails half way");
-    {
+    TEST_PART {
         juce::String er;
         const auto folder = p.projectFolder();
         auto bakOf = [] (const juce::File& f) { return f.getSiblingFile (f.getFileName() + ".bak"); };
+        {   // 4.2.33: a file that is there but reads as nothing is held by another program just now, not damaged: it is asked for again before it is judged
+            const auto held = folder.getChildFile ("held.json");
+            CHECK (held.replaceWithText ("{\"a\": 1}"));
+            int asked = 0;
+            CHECK (filesync::readTextPatiently (held, [&] (const juce::File& x) { return ++asked < 3 ? juce::String() : x.loadFileAsString(); }, 3, 1).contains ("\"a\"") && asked == 3);   // let go at the third asking
+            asked = 0; CHECK (filesync::readTextPatiently (held, [&] (const juce::File&) { ++asked; return juce::String(); }, 3, 1).isEmpty() && asked == 3);                             // held throughout: given up after three
+            asked = 0; CHECK (filesync::readTextPatiently (held, [&] (const juce::File& x) { ++asked; return x.loadFileAsString(); }, 3, 1).contains ("\"a\"") && asked == 1);              // a file that reads is read once
+            CHECK (held.replaceWithText (""));
+            asked = 0; CHECK (filesync::readTextPatiently (held, [&] (const juce::File& x) { ++asked; return x.loadFileAsString(); }, 3, 1).isEmpty() && asked == 1);                      // an empty file is empty: not waited for
+            held.deleteFile();
+            asked = 0; CHECK (filesync::readTextPatiently (held, [&] (const juce::File& x) { ++asked; return x.loadFileAsString(); }, 3, 1).isEmpty() && asked == 1);                      // nor a missing one
+            CHECK (filesync::readTextPatiently (p.projectFile) == p.projectFile.loadFileAsString());
+        }
         // the save before is kept as .bak: the project file's and a rewritten window file's
         const auto nameBefore = p.name;
         CHECK (p.save (er));
@@ -7788,9 +7887,9 @@ int main()
         Project n; n.missingWindowRefs.push_back (juce::var()); n.loadNotes.add ("x"); n.windowFiles["a"] = { "b", "c" };
         n.createDefaultDesign();
         CHECK (n.missingWindowRefs.empty() && n.loadNotes.isEmpty() && n.windowFiles.empty());
-    }
+    } ();
     SECTION ("3.46.1 a window whose file is missing: its mastering entries and alignment wait for it, and no other window takes its file's name");
-    {
+    TEST_PART {
         // An edit whose .fmedit could not be read is left out of the open project and listed as missing ("put it back and open the project again").
         // Its Virtual Master entry (file name, tags), its CD clip (ISRC, pause) and its alignment set used to be dropped at that open and the next
         // save wrote the project without them; and a new window of the same name took the missing file's very name.
@@ -7805,7 +7904,7 @@ int main()
         const auto e1 = p.addEdit ("Kyrie edit", tw.id).id, e2 = p.addEdit ("Gloria edit", juce::Uuid::null()).id;
         p.mastering.sync (p.edits);
         CHECK (p.mastering.items.size() == 2 && p.mastering.items[0].editId == e1 && p.mastering.ddp.clips.size() == 2);
-        if (p.mastering.findItem (e1) == nullptr || p.mastering.findClip (e1) == nullptr || p.mastering.findItem (e2) == nullptr) { CHECK (false); return 1; }
+        if (p.mastering.findItem (e1) == nullptr || p.mastering.findClip (e1) == nullptr || p.mastering.findItem (e2) == nullptr) { CHECK (false); return; }
         p.mastering.findItem (e1)->fileName = "Kyrie (master)"; p.mastering.findItem (e1)->tags.isrc = "GB-AJY-26-00001"; p.mastering.findItem (e1)->tags.title = "Kyrie eleison";
         p.mastering.findClip (e1)->isrc = "GB-AJY-26-00001"; p.mastering.findClip (e1)->gapSectors = 300; p.mastering.findClip (e1)->title = "Kyrie eleison";
         p.mastering.findItem (e2)->fileName = "Gloria (master)";
@@ -7852,10 +7951,10 @@ int main()
             const auto* set = r.alignSetOf (e1.toString());
             CHECK (set != nullptr && set->measuredOn == "Take 004 - Kyrie" && set->hasDelays());
         }
-    }
+    } ();
 
     SECTION ("2.76 finding missing audio files: by name, then renamed files by length / rate / depth / channels and their headers");
-    {
+    TEST_PART {
         // a scratch project with one take of three tracks (all its files the same length) and an edit using the take's files
         const auto base = tmp.getChildFile ("relink"); base.deleteRecursively(); base.createDirectory();
         const auto rec = base.getChildFile ("Recorded Media"); rec.createDirectory();
@@ -8052,9 +8151,9 @@ int main()
         // the summary reads
         CHECK (rep.summary().contains ("1 file found by its name") && rep.summary().contains ("2 renamed files found") && rep2.summary().contains ("fit several"));
         base.deleteRecursively();
-    }
+    } ();
     SECTION ("2.77 background denoiser: the C++ engine matches the reference, in pieces, does what the controls say, and a profile per channel of a file");
-    {
+    TEST_PART {
         const auto dataDir = juce::File (__FILE__).getParentDirectory().getChildFile ("data").getChildFile ("denoise");
         juce::AudioFormatManager fm; fm.registerBasicFormats();
         auto readMono = [&] (const juce::File& f, double& sr)
@@ -8171,9 +8270,9 @@ int main()
             const auto r2 = denoise::detail::decayRates (decays ({ 12.0, 24.0 }), { 0.0 }, dt);
             CHECK (r2[0] > 15.0 && r2[0] < 21.0);                               // two: their mean (18)
         }
-    }
+    } ();
     SECTION ("2.79 spectral denoise: a profile from boxes on the picture, the rest of the spectrum untouched, feathers in pitch");
-    {
+    TEST_PART {
         const double sr = 48000.0; const int n = (int) (6.0 * sr);
         // 6 s: steady hiss, a steady 60 Hz rumble (below the part that will be denoised), a 1 kHz tone from 2 to 4 s, and a click at 1.1 s (in the room-tone part: taken out with Alt)
         std::vector<float> x ((size_t) n); juce::Random rnd (31);
@@ -8223,9 +8322,9 @@ int main()
         // a profile with weight 0 for every bin is a bit-exact pass (the output is the input plus the change, and there is none)
         { auto none = prof; std::fill (none.weight.begin(), none.weight.end(), 0.0f); std::vector<float> y0 ((size_t) n, 0.0f);
           denoise::processSegment (none, p, {}, x.data(), n, y0.data()); CHECK (y0 == x); }
-    }
+    } ();
     SECTION ("2.81 denoise as a fix: a box (time and pitch) with the room-tone profile; the room tone kept with the project");
-    {
+    TEST_PART {
         const double sr = 48000.0; const int n = (int) (12.0 * sr);
         std::vector<float> x ((size_t) n); juce::Random rnd (77);
         for (int i = 0; i < n; ++i) { const float t = (float) i / (float) sr; x[(size_t) i] = 0.003f * (rnd.nextFloat() * 2.0f - 1.0f) + 0.01f * std::sin (2.0f * 3.14159265f * 60.0f * t) + (t > 5.0f && t < 7.0f ? 0.05f * std::sin (2.0f * 3.14159265f * 1000.0f * t) : 0.0f); }
@@ -8267,9 +8366,9 @@ int main()
             const TakeWindowDef* nw = nullptr; for (auto& w : q.takeWindows) if (w->name == "New World") nw = w.get();
             CHECK (nw != nullptr && ! nw->groups.empty() && nw->groups[0].roomTone && nw->groups[0].roomToneIn == 34.0 && nw->groups[0].roomToneOut == 51.0);
         }
-    }
+    } ();
     SECTION ("2.79 Noise mode: the whole edit's spectral pyramid (levels, the loudest track per cell, slices for a view, a stretch made again)");
-    {
+    TEST_PART {
         const double sr = 48000.0; const double secs = 400.0;               // (6.7 min: the finest hop is the 10 ms floor, then x4 ... until a level has < 400 frames)
         SpectralPyramid py; py.setUp (sr, secs);
         CHECK (py.valid() && py.levels.size() >= 3 && std::abs (py.levels[0].hopSeconds - 0.010) < 1.0e-9 && py.levels[0].frames == 40000 && std::abs (py.levels[1].hopSeconds - 0.040) < 1.0e-9 && py.levels.back().frames < 400);
@@ -8298,9 +8397,9 @@ int main()
         CHECK (level0 (125.0, 1000.0) < -100.0 && level0 (125.0, 4000.0) < -100.0 && std::abs (level0 (119.0, 1000.0) + 20.0) < 1.5 && std::abs (level0 (131.0, 1000.0) + 20.0) < 1.5);
         { const auto& L2 = py.levels[2]; const int f = (int) (125.0 / L2.hopSeconds); CHECK (SpectralPyramid::fromByte (L2.db[(size_t) f * (size_t) py.bins + (size_t) binOf (4000.0)]) < -100.0); }
         std::printf ("  (pyramid: %d levels, %.1f MB for %.0f s)\n", (int) py.levels.size(), (double) py.bytes() / 1.0e6, secs);
-    }
+    } ();
     SECTION ("VCAs: numbers, members, gains, mute, save and load");
-    {
+    TEST_PART {
         Project vp; vp.tracks.clear(); vp.buses.clear();
         const auto t1 = vp.addTrack ("t1", TrackFormat::Mono, 0).id, t2 = vp.addTrack ("t2", TrackFormat::Mono, 1).id;
         const auto ib = vp.addBus ("int", false).id; const auto eb = vp.addBus ("ext", true).id;
@@ -8356,9 +8455,9 @@ int main()
         CHECK (vp.save (er));
         Project vr; CHECK (vr.load (vp.projectFile, er));
         CHECK (std::abs (vr.mixers.front()->busFor (ib)->inGainDb.get() + 3.0f) < 1.0e-4f && std::abs (vr.mixers.front()->busFor (ib)->pan.get() - 0.5f) < 1.0e-4f);
-    }
+    } ();
     SECTION ("fade curves are separate for the two ends of a region");
-    {
+    TEST_PART {
         auto dir = tmp.getChildFile ("xc"); dir.createDirectory();
         auto fa = makeConstWav (dir.getChildFile ("A.wav"), 0.5, 5);
         Project xp; xp.tracks.clear();
@@ -8383,9 +8482,9 @@ int main()
         CHECK (! segs.empty() && segs[0].outCurve == FadeCurve::Linear && segs[0].inCurve == FadeCurve::EqualPower);
         a.curve = FadeCurve::EqualPower; a.setOutCurve (FadeCurve::EqualPower);
         CHECK (a.outCurveValue() == FadeCurve::EqualPower && ! a.outCurveOwn);
-    }
+    } ();
     SECTION ("LTC: timecode recorded as audio is decoded");
-    {
+    TEST_PART {
         // an LTC generator for the test: frames of 80 bits, biphase mark, starting at frame number 'firstFrame' at sample 'at' of a file of 'total' samples
         auto makeLtc = [] (std::vector<float>& out, double rate, double fps, bool drop, long long firstFrame, int numFrames, long long at)
         {
@@ -8462,10 +8561,10 @@ int main()
             auto r = scanFileForLtc (fm, f);
             CHECK (r.found && std::abs (r.fps - 24.0) < 1.0e-6 && std::abs (r.startSeconds - 7200.0) < 0.001);
         }
-    }
+    } ();
 
     SECTION ("LTC: the generator, the live detector, and LTC pieces never fade or overlap");
-    {
+    TEST_PART {
         const double rate = 48000.0;
         for (int code = 0; code < 6; ++code)
         {
@@ -8516,10 +8615,10 @@ int main()
             CHECK (ls[0].end <= ls[1].begin);
         }
         if (as.size() == 2) CHECK (as[0].fadeOutLen > 0 && as[1].fadeInLen > 0);                                            // the audio itself still crossfades
-    }
+    } ();
 
     SECTION ("markers: numbered, renamed, saved with the window, kept out of undo");
-    {
+    TEST_PART {
         std::vector<Marker> list;
         const auto a = addMarker (list, 5.0); addMarker (list, 2.0); addMarker (list, 9.0);
         CHECK (list.size() == 3 && list[0].name == "1" && list[1].name == "2" && list[2].name == "3");
@@ -8535,10 +8634,10 @@ int main()
         CHECK (qw != nullptr && qw->markers.size() == 3 && qw->markers[0].name == "Chorus" && qw->markers[2].name == "4");
         CHECK (qe != nullptr && qe->markers.size() == 3 && std::abs (qe->markers[0].seconds - 12.5) < 1.0e-9 && qe->markers[0].id == list[0].id);
         CHECK (! mp.undoText (tw).contains ("Chorus") && ! mp.undoText (me).contains ("Chorus"));     // markers are not undo steps
-    }
+    } ();
 
     SECTION ("import: 14 mics x several takes named like 0105 L tk.03_03.wav -> 14 tracks");
-    {
+    TEST_PART {
         auto src = [&] (const juce::String& name, juce::int64 len)
         { ImportSource s; s.file = juce::File ("/x/" + name); s.channels = 1; s.length = len; s.sampleRate = 48000.0; s.modified = juce::Time (2026, 1, 1, 10, 0, 0, 0, true); return s; };
         const char* mics[] = { "Live2TChoir", "Piano4099L", "Piano4099R", "Piano4006L", "Piano4006R", "L", "C", "R", "Spot1", "Spot2", "Spot3", "Spot4", "Spot5", "Spot6" };
@@ -8578,10 +8677,10 @@ int main()
         std::vector<std::vector<juce::File>> out; std::vector<int> nums { 1, 2 };
         CHECK (copyImportFiles (fm2, lp, tmp.getChildFile ("linkout"), "P", nums, out, nullptr, true).isEmpty());
         CHECK (out.size() == 2 && out[0].size() == 2 && out[0][0].getParentDirectory() == dir && ! tmp.getChildFile ("linkout").findChildFiles (juce::File::findFiles, false).size());
-    }
+    } ();
 
     SECTION ("main outputs: every Ext Bus ticked as main (several, or none), main plus extra sends, a cue mixer that follows the processing mixer (2.65)");
-    {
+    TEST_PART {
         Project q;
         q.projectFile = tmp.getChildFile ("Mains.fermata");
         q.setInputCount (2); q.setOutputCount (6);
@@ -8671,10 +8770,10 @@ int main()
             size_t pool = 0; for (auto& m : q4.mixers) pool += m->busPool.size();
             CHECK (pool == 6);                                    // (and no stray bus states were made)
         }
-    }
+    } ();
 
     SECTION ("delay compensation: a plug-in that delays one track does not put it out of time with the others");
-    {
+    TEST_PART {
         Project q;
         q.projectFile = tmp.getChildFile ("Pdc.fermata");
         q.setInputCount (2); q.setOutputCount (2);
@@ -8729,10 +8828,10 @@ int main()
         CHECK (peaks == 1 && at == 164);
         // through a send: track A (100 late) also feeds a bus that B's signal does not pass; both reach the output together
         q.setSendLevel (mq, ta, ob, -100.0f); e2.rebuildPlan();
-    }
+    } ();
 
     SECTION ("2.72: automation lands on the music under it, also behind plug-ins that delay the sound");
-    {
+    TEST_PART {
         // where each control acts, how late the sound is there
         Project q;
         q.setInputCount (2); q.setOutputCount (2);
@@ -8836,10 +8935,10 @@ int main()
                 CHECK (after < 1.0e-3f);                            // and gone straight after it (within one block)
             }
         }
-    }
+    } ();
 
     SECTION ("2.72: a send held for automation never closes a loop (it would cut an audible path)");
-    {
+    TEST_PART {
         Project q;
         q.setInputCount (2); q.setOutputCount (2);
         q.tracks.clear();
@@ -8879,10 +8978,10 @@ int main()
         const float held = peakNow();
         CHECK (before > 0.1f && std::abs (held - before) < 1.0e-4f);           // A -> B2 -> B1 -> Out still heard: the held B1 -> B2 was left out
         plan.end(); e.rebuildPlan();
-    }
+    } ();
 
     SECTION ("2.72: every kind of lane lands on time behind plug-ins (send, input gain, bus fader, pan, VCA); VCA membership; a send faded up from off");
-    {
+    TEST_PART {
         struct LatIns2 : LatencyInsert
         {
             explicit LatIns2 (int n) : LatencyInsert (n) {}
@@ -9053,10 +9152,10 @@ int main()
             plan.end();
             CHECK (st.vcaAutoMask.load() == 0u && std::abs (mx.vcaGain (1u, st.vcaAutoDb, st.vcaAutoMask.load()) - 1.0f) < 1.0e-6f);
         }
-    }
+    } ();
 
     SECTION ("trim window levels: a take raised at the join, and normalised back over the next take");
-    {
+    TEST_PART {
         EditDef ed;
         ed.sampleRate = 48000.0;
         EditRegion A, B;
@@ -9086,10 +9185,10 @@ int main()
         b.setPieceLevelDb (0.0f);
         ed.refreshNormalised();
         CHECK (b.gains.empty());                                                                             // no change at the start, nothing to glide back from
-    }
+    } ();
 
     SECTION ("shuffle: two pieces swap places like cards, everything after them stays put");
-    {
+    TEST_PART {
         EditDef ed; ed.sampleRate = 48000.0;
         std::vector<juce::Uuid> ids;
         juce::int64 at = 0;
@@ -9109,10 +9208,10 @@ int main()
         CHECK (ed.regions[2].startSample == 48000 * 30);
         CHECK (ed.shuffleRegion (0, -1) == -1 && ed.shuffleRegion (3, 1) == -1);                              // no neighbour: nothing happens
         CHECK (ed.shuffleRegion (0, 1) == 1 && ed.regions[0].inEnd > 0.0 && ed.regions[0].inStart == 0.0);   // the new first piece gets an edge fade, not a crossfade
-    }
+    } ();
 
     SECTION ("move: a piece can be dragged away from its neighbours, leaving silence that stays");
-    {
+    TEST_PART {
         EditDef ed; ed.sampleRate = 48000.0;
         juce::int64 at = 0;
         for (int k = 0; k < 3; ++k)
@@ -9127,10 +9226,10 @@ int main()
         ed.settleGapFades();
         CHECK (ed.regions[1].outEnd == 0.0 && ed.regions[2].inStart == 0.0);               // edge fades, no crossfade into the gap
         CHECK (ed.slideRegion (1, 48000 * 2, false, true) == 48000 * 2 && ed.regions[2].startSample == 48000 * 27);   // slip right carries the pieces after it
-    }
+    } ();
 
     SECTION ("trim: copying a fade keeps its place in time; closing a gap");
-    {
+    TEST_PART {
         EditDef ed; ed.sampleRate = 48000.0;
         for (int k = 0; k < 3; ++k)
         {
@@ -9149,10 +9248,10 @@ int main()
         const auto c2 = ed.regions[2].startSample;
         CHECK (ed.closeGap (1) == -48000 / 2 && ed.regions[1].startSample == ed.regions[0].endSample() && ed.regions[2].startSample == c2 - 48000 / 2);
         CHECK (ed.joinGapSeconds (1) == 0.0 && ed.closeGap (1) == 0);
-    }
+    } ();
 
     SECTION ("piece level: holds through the fade-in, so the fade does not swell");
-    {
+    TEST_PART {
         Project xp; TrackDef tdef; tdef.id = juce::Uuid(); xp.tracks.push_back (tdef);
         auto& ed = xp.addEdit ("Edit", juce::Uuid::null());
         for (int k = 0; k < 2; ++k)
@@ -9169,9 +9268,9 @@ int main()
         CHECK (sb.begin < ed.regions[1].startSample);                                          // the fade-in starts before the join
         CHECK (std::abs (sb.gainAt (sb.begin) - want) < 1e-4f && std::abs (sb.gainAt (ed.regions[1].startSample + 1000) - want) < 1e-4f);
         CHECK (std::abs (sb.gainAt (ed.regions[1].startSample - 100) - want) < 1e-4f);        // no 0 dB swell before the start
-    }
+    } ();
 
-    {   // Pyramix-style names: "LV1 - Gravity_x" (first take, no number) and "LV1 - Gravity 002_x" next to "LV01 - Gravity 003_x"; a piano of L / C / R mono mics
+    TEST_PART {   // Pyramix-style names: "LV1 - Gravity_x" (first take, no number) and "LV1 - Gravity 002_x" next to "LV01 - Gravity 003_x"; a piano of L / C / R mono mics
         std::vector<ImportSource> src;
         auto add = [&] (const juce::String& n, juce::int64 len)
         { ImportSource x; x.file = juce::File ("/x/" + n + ".wav"); x.channels = 1; x.length = len; x.sampleRate = 96000.0; src.push_back (x); };
@@ -9186,8 +9285,8 @@ int main()
         const auto j = joinStereoPairs (plan, false, &only);
         CHECK (j.tracks.size() == 5);                                                        // Omni stereo; PnL, PnC, PnR, Sop1 mono
         CHECK (joinStereoPairs (plan, false).tracks.size() == 4);
-    }
-    {   // two pieces in one pile of files: every take knows its piece, the tracks are shared, the order is by piece then take number
+    } ();
+    TEST_PART {   // two pieces in one pile of files: every take knows its piece, the tracks are shared, the order is by piece then take number
         std::vector<ImportSource> src;
         auto add = [&] (const juce::String& n, juce::int64 len)
         { ImportSource x; x.file = juce::File ("/x/" + n + ".wav"); x.channels = 1; x.length = len; x.sampleRate = 96000.0; src.push_back (x); };
@@ -9199,8 +9298,8 @@ int main()
         const auto plan = buildImportPlan (src);
         CHECK (plan.takes.size() == 4 && plan.tracks.size() == 3);
         CHECK (plan.takes[0].piece == "LV01 - Gravity" && plan.takes[0].number == 2 && plan.takes[1].number == 3 && plan.takes[2].piece == "LV02 - I Wake" && plan.takes[2].number == 2);
-    }
-    {   // AAF import (only when the Pyramix sample file is around)
+    } ();
+    TEST_PART {   // AAF import (only when the Pyramix sample file is around)
         const juce::File aafFile ("/mnt/user-data/uploads/AAF_Living_Voices.aaf");
         if (aafFile.existsAsFile())
         {
@@ -9215,10 +9314,10 @@ int main()
             CHECK (readAaf (aafFile, 3000.0).pieces.size() == 1);
         }
         CHECK (aafFileNameOf ("file:///C:/Audio/LV01%20-%20Gravity.wav") == "LV01 - Gravity.wav");
-    }
+    } ();
 
     SECTION ("join commit: the pieces' edges move to the edit point and the sound does not change");
-    {
+    TEST_PART {
         auto mk = [] (juce::int64 srcIn, juce::int64 len, juce::int64 start)
         {
             EditRegion r; r.sampleRate = 48000.0; r.srcIn = srcIn; r.srcOut = srcIn + len; r.startSample = start; r.sourceLength = 48000 * 60;
@@ -9433,10 +9532,10 @@ int main()
             f.clampAll();
             CHECK (f.commitJoin (1) != 0 && f.regions[1].startSample == R * 21);
         }
-    }
+    } ();
 
     SECTION ("trim at the ends of the edit: the audio a moved fade leaves out is cut off");
-    {
+    TEST_PART {
         auto mk = [] (juce::int64 srcIn, juce::int64 len, juce::int64 start)
         {
             EditRegion r; r.sampleRate = 48000.0; r.srcIn = srcIn; r.srcOut = srcIn + len; r.startSample = start; r.sourceLength = 48000 * 60;
@@ -9466,10 +9565,10 @@ int main()
             CHECK (e.trimEdgeToFade ((int) e.regions.size(), slip == 1) == 48000 * 3);
             CHECK (l.length() == len0 - 48000 * 3 && l.outEnd == 0.0 && std::abs (l.outStart + 0.025) < 1e-9);
         }
-    }
+    } ();
 
     SECTION ("dragging the first / last fade outward grows the piece");
-    {
+    TEST_PART {
         EditDef e; e.sampleRate = 48000.0;
         EditRegion r; r.sampleRate = 48000.0; r.srcIn = 48000 * 5; r.srcOut = 48000 * 15; r.startSample = 48000 * 2; r.sourceLength = 48000 * 60;
         RegionFile rf; rf.numChannels = 1; r.files.push_back (rf); e.regions.push_back (r);
@@ -9482,9 +9581,9 @@ int main()
         CHECK (b.endSample() == of && b.fadeOutBegin() == ob && b.fadeOutFinish() == of);
         CHECK (b.startSample == ib && b.fadeInBegin() == ib && b.srcIn == 48000 * 5 - 24000);
         CHECK (e.editPointSample (1) == (ob + of) / 2);
-    }
+    } ();
     SECTION ("fix join crossfade starts only where the corrected audio exists");
-    {
+    TEST_PART {
         EditDef e; e.sampleRate = 48000.0;
         auto mk = [] (juce::int64 srcIn, juce::int64 len, juce::int64 start)
         { EditRegion r; r.sampleRate = 48000.0; r.srcIn = srcIn; r.srcOut = srcIn + len; r.startSample = start; r.sourceLength = 48000 * 60; RegionFile rf; rf.numChannels = 1; r.files.push_back (rf); return r; };
@@ -9495,9 +9594,9 @@ int main()
         CHECK (e.regions[1].fadeInBegin() >= 48000 && e.regions[1].fadeOutFinish() <= 96000);
         CHECK (e.regions[0].fadeOutBegin() == e.regions[1].fadeInBegin() && e.regions[0].fadeOutFinish() == e.regions[1].fadeInFinish());
         CHECK (e.regions[2].fadeInBegin() == e.regions[1].fadeOutBegin() && e.regions[2].fadeInFinish() == e.regions[1].fadeOutFinish());
-    }
+    } ();
     SECTION ("out / in streams: each take is corrected on its own and the edit point stays put");
-    {
+    TEST_PART {
         auto mk = [] (juce::int64 srcIn, juce::int64 len, juce::int64 start, const juce::File& f)
         {
             EditRegion r; r.sampleRate = 48000.0; r.srcIn = srcIn; r.srcOut = srcIn + len; r.startSample = start; r.sourceLength = 48000 * 60;
@@ -9541,10 +9640,10 @@ int main()
             CHECK (e.regions[(size_t) k - 1].endSample() == J && e.regions[(size_t) k].startSample == J);
         }
         dir.deleteRecursively();
-    }
+    } ();
 
     SECTION ("listener feedback: import, project round trip, review page");
-    {
+    TEST_PART {
         // the colleague's marker list (tab separated; the comment text is in "Marker Name", the person in "Comment", times are timecode)
         const auto sample = juce::File (__FILE__).getParentDirectory().getChildFile ("data").getChildFile ("marker_list_sample.txt");
         juce::MemoryBlock mb; CHECK (sample.loadFileAsData (mb));
@@ -9666,10 +9765,10 @@ int main()
             juce::MemoryBlock orig2; wav2.loadFileAsData (orig2);
             CHECK (second.getSize() == orig2.getSize() && std::memcmp (second.getData(), orig2.getData(), second.getSize()) == 0);
         }
-    }
+    } ();
 
     SECTION ("the mixers run side by side on helper threads: exactly the same result as one after another; a mixer with no outputs is not run");
-    {
+    TEST_PART {
         auto runIt = [&] (int threads, juce::uint64& parallelBlocks, float& quietMeter, float& busyMeter)
         {
             Project q;
@@ -9719,10 +9818,10 @@ int main()
         double energy = 0; for (float v : parallel) energy += (double) v * v;
         CHECK (energy > 1.0);                                                           // (and something did come out)
         CHECK (q3 == 0.0f && b3 > 0.0f && q0 == 0.0f);                                 // the mixer that goes nowhere was not run
-    }
+    } ();
 
     SECTION ("a rebuilt plan (as when a recording starts or stops) carries on the sound in the delay lines: no gap, no click");
-    {
+    TEST_PART {
         auto runIt = [&] (bool rebuildMidway, int& latency)
         {
             Project q;
@@ -9763,10 +9862,10 @@ int main()
         float worst = 0.0f;
         for (size_t i = 0; i < steady.size() && i < rebuilt.size(); ++i) worst = juce::jmax (worst, std::abs (steady[i] - rebuilt[i]));
         CHECK (steady.size() == rebuilt.size() && worst < 1.0e-6f);
-    }
+    } ();
 
     SECTION ("plug-ins are told the transport (playing, recording, place, rate), also when their mixer runs on a helper thread");
-    {
+    TEST_PART {
         struct Probe : InsertProcessor
         {
             void prepare (double, int, int) override {}
@@ -9807,10 +9906,10 @@ int main()
         }
         e.setRunningForTests (false);
         for (auto* pr : probes) CHECK (pr != nullptr && pr->calls.load() == 20 && pr->seen.load() && ! pr->playing.load() && pr->rate.load() == 96000.0);
-    }
+    } ();
 
     SECTION ("retired mixers are only freed once the audio thread has certainly moved on from them");
-    {
+    TEST_PART {
         Project q;
         q.setInputCount (2); q.setOutputCount (2);
         q.tracks.clear();
@@ -9842,10 +9941,10 @@ int main()
         CHECK (! e.audioThreadNeverStalled());                                     // sticky
         q.freeRetiredMixers (10);                                                // (the project itself does not refuse: the caller decides)
         CHECK (q.retiredMixers.empty());
-    }
+    } ();
 
     SECTION ("the second recording drive: each file is copied while it records, and the copy is identical once the take stops");
-    {
+    TEST_PART {
         const auto backup = tmp.getChildFile ("Second drive");
         eng.setBackupFolder (backup);
         for (auto& t : p.tracks) t.setArmed (false);
@@ -9886,11 +9985,11 @@ int main()
         eng.setBackupMaxLag (20.0);
         eng.setBackupFolder ({});
         for (auto& t : p.tracks) t.setArmed (false);
-    }
+    } ();
 
     eng.rebuildPlan();
     SECTION ("TakeWriter: 24-bit words come back exactly as they went in");
-    {
+    TEST_PART {
         // every word a converter can make, through the writer and back: the old JUCE path wrote the positive ones above -6 dBFS one step low
         juce::TimeSliceThread tst ("test writer"); tst.startThread();
         auto f = tmp.getChildFile ("exact.wav");
@@ -9926,10 +10025,10 @@ int main()
         CHECK (TakeWriter::toInt24 (1.0f) == (8388607 << 8) && TakeWriter::toInt24 (-1.0f) == std::numeric_limits<int>::min() && TakeWriter::toInt24 (0.0f) == 0
                && TakeWriter::toInt24 (-1.0f / 8388608.0f) == -256 && TakeWriter::toInt24 (2.0f) == (8388607 << 8));
         tst.stopThread (1000);
-    }
+    } ();
 
     SECTION ("TakeWriter: a block that does not fit becomes silence in its place, and the file keeps its length");
-    {
+    TEST_PART {
         juce::TimeSliceThread tst ("test writer 2");                       // not started: nothing is written until the writer closes
         auto f = tmp.getChildFile ("dropped.wav");
         {
@@ -9967,10 +10066,10 @@ int main()
             CHECK (near (at (4 * 1024 + 2560), 7.0f / 64) && near (at (5 * 1024 + 2560), 8.0f / 64) && near (at (6 * 1024 + 2560), 9.0f / 64));
             CHECK (near (b.getSample (1, 4 * 1024 + 2560), -7.0f / 64));
         }
-    }
+    } ();
 
     SECTION ("TakeWriter: a drive that stops taking data is reported, and the file keeps a good header");
-    {
+    TEST_PART {
         /** A file stream that refuses everything written past a certain point (a full drive), while the header at the start can still be written. */
         struct FullDrive : public juce::OutputStream
         {
@@ -9999,10 +10098,10 @@ int main()
         auto r = wavrepair::inspect (f, false);
         CHECK (r.ok && ! r.wasBroken && r.frames > 0 && r.frames <= writtenBefore && r.frames * 3 + 100 >= f.getSize() - 500);   // the header matches what reached the "disk"
         tst.stopThread (1000);
-    }
+    } ();
 
     SECTION ("TakeWriter: the header is refreshed while recording, so a crash leaves a readable file");
-    {
+    TEST_PART {
         juce::TimeSliceThread tst ("test writer 4"); tst.startThread();
         auto f = tmp.getChildFile ("refreshed.wav");
         juce::WavAudioFormat fmt; std::unique_ptr<juce::OutputStream> os (new juce::FileOutputStream (f, 1024));
@@ -10025,10 +10124,10 @@ int main()
         tw.reset();
         tst.stopThread (1000);
         CHECK (wavrepair::inspect (f, false, true).frames == 3072 && ! wavrepair::inspect (f, false, true).wasBroken);
-    }
+    } ();
 
     SECTION ("WavRepair: a file of more than 4 GB gets an RF64 header (and reads back whole)");
-    {
+    TEST_PART {
         auto f = tmp.getChildFile ("huge.wav");
         {
             juce::WavAudioFormat fmt; std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
@@ -10063,10 +10162,10 @@ int main()
         }
         rd.reset();
         f.deleteFile();
-    }
+    } ();
 
     SECTION ("mixer helpers: a limit on how many take part, and no replacing them while the audio runs");
-    {
+    TEST_PART {
         Project q; q.setInputCount (2); q.setOutputCount (2); q.tracks.clear();
         const auto ta = q.addTrack ("A", TrackFormat::Mono, 0).id;
         q.retireAllMixers();
@@ -10088,10 +10187,10 @@ int main()
         CHECK (e.mixerHelperLimit() >= 2);                                    // no cores reserved here: every helper may take part
         e.setRunningForTests (false);
         CHECK (e.setMixerThreads (0));
-    }
+    } ();
 
     SECTION ("2.67.1: the writer waits for a big piece before writing; Stop returns before the files are finished");
-    {
+    TEST_PART {
         juce::TimeSliceThread tst ("test writer 5"); tst.startThread();
         auto f = tmp.getChildFile ("pieces.wav");
         juce::WavAudioFormat fmt; std::unique_ptr<juce::OutputStream> os (new juce::FileOutputStream (f, 1024));
@@ -10134,10 +10233,10 @@ int main()
         CHECK (done.size() == 1 && ! e.getLivePeaks (ta, d, bins, bs, &nc, gid));
         std::unique_ptr<juce::AudioFormatReader> r2 (afm.createReaderFor (done[0]));
         CHECK (r2 != nullptr && r2->lengthInSamples == q.takeWindows.back()->groups.back().lengthSamples && r2->lengthInSamples == 400 * 256);
-    }
+    } ();
 
     SECTION ("2.68: switching Pre-Rec on does not hold the program up (its memory is made in the background)");
-    {
+    TEST_PART {
         Project q; q.setInputCount (64); q.setOutputCount (2); q.tracks.clear();
         for (int i = 0; i < 20; ++i) q.addTrack ("S" + juce::String (i + 1), TrackFormat::Stereo, 2 * i);       // 40 inputs, as in the rig test
         AudioEngine e (q);
@@ -10151,10 +10250,10 @@ int main()
         CHECK (e.waitForPreRoll (100));
         e.setSessionMode (true); e.setSessionMode (false); e.setSessionMode (true);      // quick toggling: the last wish wins
         CHECK (e.waitForPreRoll (10000));
-    }
+    } ();
 
     SECTION ("2.67: playback read buffers share a budget; the load meter; quick saves use the plug-ins' cached state");
-    {
+    TEST_PART {
         CHECK (PlaybackSession::bufferBytesFor (1) == (1 << 20) && PlaybackSession::bufferBytesFor (96) == (1 << 20));
         CHECK (PlaybackSession::bufferBytesFor (960) == (96 << 20) / 960 && PlaybackSession::bufferBytesFor (100000) == (32 << 10));
 
@@ -10202,10 +10301,10 @@ int main()
         for (auto& f : q.projectFile.getParentDirectory().findChildFiles (juce::File::findFiles, true)) sawFresh = sawFresh || f.loadFileAsString().contains ("FRESH");
         CHECK (sawFresh);
         (void) q.toVar(); CHECK (fresh == 2);                                  // anything other than a quick save (a render's copy, say) asks afresh
-    }
+    } ();
 
     SECTION ("2.84 the low cut: linear phase, the right slope, the convolver is the FIR, saved with the mixer");
-    {
+    TEST_PART {
         const double sr = 96000.0;
         // every slope: a symmetric FIR (linear phase), -3 dB at the cut (the wall: -6 at the cut, nothing an octave below, unity above)
         for (int slope = 0; slope < lowcut::kNumSlopes; ++slope)
@@ -10286,10 +10385,10 @@ int main()
             auto* bs3 = back3.mixers.front()->stripFor (ta);
             CHECK (std::isfinite (bs3->lowCut.hz.get()) && bs3->lowCut.hz.get() >= lowcut::kMinHz);
         }
-    }
+    } ();
 
     SECTION ("2.87 driver inputs named by device");
-    {
+    TEST_PART {
         Project p; p.setInputCount (6);
         for (int i = 0; i < 6; ++i) p.inputs[(size_t) i].driverName = "MAD Input " + juce::String (i + 1);
         CHECK (p.driverNamePrefix() == "MAD " && p.inputShortName (0) == "Input 1" && p.inputLabel (2) == "3 - Input 3");
@@ -10306,10 +10405,10 @@ int main()
         CHECK (p.inputDeviceLabel (3) == "THAP-2" && p.inputDeviceLabel (4) == "MT48-1" && p.inputDeviceLabel (5) == "MT48-2");
         p.preampDevices.clear(); CHECK (p.inputDeviceLabel (3).isEmpty() && p.inputShortName (3) == "Hapi 4");
         CHECK (p.inputTag (3) == "04-Hapi 4");                                                        // no device known: the number and the driver's name
-    }
+    } ();
 
     SECTION ("2.87 loudness: BS.1770 / EBU R 128 integrated loudness and true peak");
-    {
+    TEST_PART {
         // EBU Tech 3341 cases: a 997 Hz stereo tone at -23 dBFS reads -23.0 LUFS (+/- 0.1); at -33 dBFS -33.0; the same at 44.1 and 96 k
         auto tone = [] (LoudnessMeter& m, double sr, double seconds, double dbfs, double hz, int chans = 2, double phase = 0.0)
         {
@@ -10375,10 +10474,10 @@ int main()
               s6.process (buf); }
             CHECK (std::abs (s6.integratedLufs() - (-26.0 + 10.0 * std::log10 (1.41))) < 0.15);
         }
-    }
+    } ();
 
     SECTION ("2.86 the zero-latency low cut (Butterworth), and the linear-phase choice");
-    {
+    TEST_PART {
         // the cascade's curve: -3 dB at the cut, the slope's figure an octave below, flat above; the wall a 24th order; a 10 Hz cut at 96 k stays stable
         for (int slope = 0; slope < lowcut::kNumSlopes; ++slope)
         {
@@ -10442,10 +10541,10 @@ int main()
             Project back2; CHECK (back2.fromVar (p.toVar()));
             CHECK (! back2.mixers.front()->stripFor (p.tracks.front().id)->lowCut.linear.get());
         }
-    }
+    } ();
 
     SECTION ("2.85 the Mackie Control protocol");
-    {
+    TEST_PART {
         // the fader laws: round trips; the screen's curve (0 dB four-fifths up, -20 half way, -80 = bottom = off), and EuControl's (the S1's own read-out:
         // 0 dB at 84.6 %, -20 at 36.4 %, +6.1 at the top)
         const auto S = mcu::FaderLaw::Screen, E = mcu::FaderLaw::EuControl;
@@ -10517,11 +10616,11 @@ int main()
             CHECK (mcu::describe (juce::MidiMessage::pitchWheel (1, 0)).contains ("-100.0 dB"));
             CHECK (mcu::hexOf (juce::MidiMessage::noteOn (1, 0x10, (juce::uint8) 0x7F)) == "90 10 7F");
         }
-    }
+    } ();
 
 
     SECTION ("2.88 the Display Organiser's screen divisions and saved layouts");
-    {
+    TEST_PART {
         auto near = [] (float a, float b) { return std::abs (a - b) < 1.0e-4f; };
         // every shape has the right number of cells, and they tile the whole screen
         for (int s = 0; s < ScreenDivision::NumShapes; ++s)
@@ -10592,11 +10691,11 @@ int main()
             for (auto& b : LayoutDef::builtIns()) { CHECK (b.builtIn && b.name.isNotEmpty() && (int) b.refs.size() == ScreenDivision::cellsOf (b.shape)); for (auto& r : b.refs) CHECK (r.any()); }
             CHECK (WindowRef::kindOf ("bridge") == WindowRef::Kind::Other && WindowRef::kindOf ("") == WindowRef::Kind::None);
         }
-    }
+    } ();
 
 
     SECTION ("2.89 the pitch pipe's tunings: seven temperaments on a key, A at the reference, pure major / minor chords");
-    {
+    TEST_PART {
         using namespace tuning;
         auto near = [] (double a, double b, double tol) { return std::abs (a - b) <= tol; };
         CHECK (near (frequency (69, 440.0, Equal, 0), 440.0, 1.0e-9) && near (frequency (60, 440.0, Equal, 0), 261.6255653, 1.0e-6));
@@ -10652,10 +10751,10 @@ int main()
         // as the tuning: just the notes
         CHECK (near (chordFrequencies ({ 60, 64 }, 440.0, Just, 0, AsTuned).freqs[1], frequency (64, 440.0, Just, 0), 1.0e-12));
         CHECK (noteName (60) == "C4" && noteName (70) == "Bb4" && juce::String (temperamentName (Kirnberger3)) == "Kirnberger III");
-    }
+    } ();
 
     SECTION ("2.89 the pitch pipe's voice: exact pitch, a soft swell, released notes die away, a chord never clips");
-    {
+    TEST_PART {
         PitchPipeVoices v;
         v.prepare (48000.0);
         v.setLevelDb (-14.0f);
@@ -10694,10 +10793,10 @@ int main()
         for (int b = 0; b < 100; ++b) { v.render (blk.data(), 512); for (float x : blk) pk = juce::jmax (pk, std::abs (x)); }
         CHECK (pk > 0.3f && pk <= 1.0f);
         v.allOff();
-    }
+    } ();
 
     SECTION ("2.89 the click: sample-exact beats at the tempo, the first of the bar accented, four sounds");
-    {
+    TEST_PART {
         for (int s = 0; s < ClickTrack::NumSounds; ++s)
         {
             const auto plain = ClickTrack::makeHit (s, false, 48000.0), acc = ClickTrack::makeHit (s, true, 48000.0);
@@ -10722,10 +10821,10 @@ int main()
         ck.setRunning (false);
         int sounding = 0; for (int b = 0; b < 20; ++b) if (ck.render (blk.data(), 480)) ++sounding;
         CHECK (sounding <= 1);                                                 // stops at once (a hit already sounding finishes)
-    }
+    } ();
 
     SECTION ("2.89 the engine adds the pitch pipe and the click to their outputs only, after the mixers");
-    {
+    TEST_PART {
         Project q;
         q.setInputCount (2); q.setOutputCount (4);
         q.tracks.clear(); q.retireAllMixers(); q.addMixer ("M");
@@ -10745,10 +10844,10 @@ int main()
         CHECK (pk[0] == 0.0f && pk[1] > 0.1f && pk[3] > 0.1f && pk[2] > 0.01f);
         e.auxSounds().click.setRunning (false); e.auxSounds().pipe.allOff();
         CHECK (e.auxSounds().clickGoesTo (3) && ! e.auxSounds().clickGoesTo (0) && e.auxSounds().pipeGoesTo (2));
-    }
+    } ();
 
     SECTION ("3.1.0 To talkback: the click and the pitch pipe reach the talkback pair only with their button on, each through its own box (3.1.1) and the Output fader");
-    {
+    TEST_PART {
         Project q;
         q.setInputCount (2); q.setOutputCount (4);
         q.tracks.clear(); q.retireAllMixers(); q.addMixer ("M");
@@ -10830,10 +10929,10 @@ int main()
             Project d; CHECK (d.fromVar (v));
             CHECK (std::abs (d.stageClickDb + 4.0f) < 1e-4f && std::abs (d.stagePipeDb + 4.0f) < 1e-4f);
         }
-    }
+    } ();
 
     SECTION ("2.90 the pitch pipe's pitch is locked from the start of a note to the end of its fade-out, a held note retuned glides");
-    {
+    TEST_PART {
         const double sr = 48000.0;
         // a pure-chord third (-14 cents) held, then released with the PLAIN tuning's frequency handed along with the 'off' (what 2.89 did): the pitch must not move
         PitchPipeVoices v;
@@ -10893,10 +10992,10 @@ int main()
             g.setSlot (0, 523.25, true); g.render (small.data(), 64);
             CHECK (std::abs (g.debugHz (0) - 523.25) < 1.0e-3);
         }
-    }
+    } ();
 
     SECTION ("2.90 the pitch pipe's tone: softer than 2.89's by default, as loud, the Bright end is the reed as it was");
-    {
+    TEST_PART {
         const double sr = 48000.0;
         auto render = [&] (float tone, double hz)
         {
@@ -10928,10 +11027,10 @@ int main()
         }
         analyse (render (0.35f, 440.0), hiDef, rDef);
         CHECK (hiDef < -20.0);                                                                       // (2.89's A4 had -15.6 dB above 3 kHz)
-    }
+    } ();
 
     SECTION ("2.90 the click: a pitchless Soft, the drum kit's pattern, a quiet hi-hat on every quaver");
-    {
+    TEST_PART {
         const double sr = 48000.0;
         auto periodicity = [&] (const std::vector<float>& h, int from, int len)
         {
@@ -11032,10 +11131,10 @@ int main()
             const float tk = peakAt (all, 60000);                                                  // the first quaver tick after switching on: 1.25 s
             CHECK (tk > 0.04f && tk < 0.15f);
         }
-    }
+    } ();
 
     SECTION ("2.89 spot-mic alignment: measured against the main pair(s), pan-aware, distance mics checked, nothing to measure by hand");
-    {
+    TEST_PART {
         using namespace timealign;
         const double sr = 48000.0; const int n = (int) (8.0 * sr);
         juce::Random rnd (2024);
@@ -11228,10 +11327,10 @@ int main()
         CHECK (guessRole ("Hall far") == Distance && guessRole ("Surround L") == Distance && guessRole ("Room") == Distance);
         CHECK (guessRole ("Spot harp") == Spot && guessRole ("Solo sop") == Spot && guessRole ("Choir L") == Spot);
         CHECK (guessRole ("LTC") == NotUsed && guessRole ("Conductor") == NotUsed && guessRole ("Talkback") == NotUsed);
-    }
+    } ();
 
     SECTION ("2.89 every piece keeps its own alignment; the engine delays a spot by the set of the piece in hand, in every mixer; the A / B switch");
-    {
+    TEST_PART {
         Project q;
         q.setInputCount (2); q.setOutputCount (2);
         q.tracks.clear();
@@ -11310,10 +11409,10 @@ int main()
         CHECK (back.pitchPipe.refA == 415.0 && back.pitchPipe.temperament == tuning::Vallotti && back.pitchPipe.key == 2 && back.pitchPipe.chordMode && back.pitchPipe.chordTuning == tuning::PureMinor && back.pitchPipe.outputs == std::vector<int> { 1 });
         CHECK (back.click.bpm == 72.5 && back.click.beatsPerBar == 6 && back.click.beatUnit == 8 && back.click.sound == ClickTrack::LowPulse && back.click.outputs.size() == 2 && ! back.click.accent);
         CHECK (back.click.quaverTicks && std::abs (back.click.tickDb + 26.5f) < 1.0e-4f && std::abs (back.pitchPipe.tone - 0.6f) < 1.0e-4f);
-    }
+    } ();
 
     SECTION ("2.89 recorded files carry a BWF time reference, coding history and RIFF INFO; crash repair still finds the audio");
-    {
+    TEST_PART {
         // a fresh take of the violin
         for (auto& t : p.tracks) t.setArmed (false);
         p.findTrack (violinId)->setArmed (true);
@@ -11349,10 +11448,10 @@ int main()
         }
         const auto rep = wavrepair::inspect (copy, true);
         CHECK (rep.ok && rep.wasBroken && rep.frames == 100 * Rig::block && rep.channels == 1);
-    }
+    } ();
 
     SECTION ("2.89 a bounce plays with its piece's spot-mic alignment (and the live mixers are left alone)");
-    {
+    TEST_PART {
         const TakeGroup* last = nullptr;
         for (auto& gg : tw.groups) if (last == nullptr || gg.number > last->number) last = &gg;
         CHECK (last != nullptr);
@@ -11392,10 +11491,10 @@ int main()
             CHECK (p.alignActive != owner || true);                                      // (the live project's own choice is not touched by a bounce)
             p.alignSets.erase (owner);
         }
-    }
+    } ();
 
     SECTION ("2.89 the PDF writer: a valid file (cross-reference table, page tree), Helvetica widths, wrapping");
-    {
+    TEST_PART {
         CHECK (std::abs (pdf::width ("Hello", pdf::Regular, 10.0f) - 22.78f) < 0.01f);
         CHECK (std::abs (pdf::width ("W", pdf::Bold, 1000.0f) - 944.0f) < 0.5f);
         const auto lines = pdf::wrap ("The quick brown fox jumps over the lazy dog again and again", pdf::Regular, 10.0f, 100.0f);
@@ -11422,10 +11521,10 @@ int main()
                 CHECK (s.compare (off, std::to_string (obj).size() + 6, std::to_string (obj) + " 0 obj") == 0);
             }
         }
-    }
+    } ();
 
     SECTION ("2.89 the take sheet: every take with its time, length, bars, markers and problems; CSV and a paged PDF");
-    {
+    TEST_PART {
         tw.markers.clear();
         TakeGroup* first = nullptr;
         for (auto& gg : tw.groups) if (first == nullptr || gg.number < first->number) first = &gg;
@@ -11469,10 +11568,10 @@ int main()
         CHECK (s.find ("(Page 2 of " + std::to_string (bigDoc.pageCount()) + ")") != std::string::npos && s.find ("\\(continued\\)") != std::string::npos && s.find ("LOST 0.1 s") != std::string::npos);
         CHECK (takesheet::clockText (65.2) == "1:05" && takesheet::clockText (3725.0) == "1:02:05" && takesheet::durationText (3840.0) == "1 h 04 min");
         tw.markers.clear(); if (first != nullptr) { first->barIn = first->barOut = 0; first->dud = false; }
-    }
+    } ();
 
     SECTION ("2.94 notes on a take: saved with the project, in the undo hash, in the take sheet (PDF and CSV)");
-    {
+    TEST_PART {
         TakeGroup* nt = nullptr;
         for (auto& gg : tw.groups) if (nt == nullptr || gg.number < nt->number) nt = &gg;
         CHECK (nt != nullptr);
@@ -11498,10 +11597,10 @@ int main()
             auto* bw2 = back2.findTakeWindow (tw.id);
             CHECK (bw2 != nullptr && bw2->findGroup (nt->id) != nullptr && bw2->findGroup (nt->id)->notes.isEmpty());
         }
-    }
+    } ();
 
     SECTION ("2.94 the Stream Deck + XL: the commands, the preamp keys, gain, monitor, the mixers' main outputs, the stage levels");
-    {
+    TEST_PART {
         namespace desk = remote::desk;
         // the new commands are understood, anything else is not
         { auto c = remote::parseCommand ("{\"cmd\":\"wact\",\"what\":\"Mark1\"}"); CHECK (c.name == "wact" && c.what == "mark1" && remote::isWindowAct (c.what)); }
@@ -11613,10 +11712,10 @@ int main()
         CHECK (desk::peakDb (0.0f) == -100 && desk::peakDb (1.0f) == 0 && desk::peakDb (0.5f) == -6 && desk::peakDb (100.0f) == 6);
         Project none;                                                                   // (no mixers, no inputs: nothing to draw, nothing to move)
         CHECK (desk::mixersToVar (none).getArray()->size() == 6); CHECK (! (bool) (*desk::mixersToVar (none).getArray())[0]["has"]); CHECK (! desk::mixOutStep (none, 0, 1.0f)); CHECK (desk::inputsToVar (none).getArray()->size() == (int) none.inputs.size());
-    }
+    } ();
 
     SECTION ("2.90 the selection box in the spectrogram windows: a side changes only its own axis, only a real corner changes both");
-    {
+    TEST_PART {
         using boxedit::IRect; using boxedit::edgesAt;
         const IRect big { 100, 100, 200, 150 };
         CHECK (edgesAt (big, 100, 175) == 1 && edgesAt (big, 300, 175) == 2 && edgesAt (big, 200, 100) == 4 && edgesAt (big, 200, 250) == 8);
@@ -11660,10 +11759,10 @@ int main()
                 if ((e & 3) && (e & 12) && std::min (w, h) < 6) noSmallCorners = false;
             }
         CHECK (noSmallCorners);
-    }
+    } ();
 
     SECTION ("2.90 playing from the middle of a plug-in lane: the parameter takes the lane's value in the first block, not at the next point");
-    {
+    TEST_PART {
         struct FakeFx : InsertProcessor
         {
             std::atomic<int> sets { 0 }, setsP0 { 0 }; float val[2] { 0.5f, 0.5f };
@@ -11721,10 +11820,10 @@ int main()
         e.process (in, 1, out, 2, 256);
         CHECK (fxp->val[0] == 1.0f);
         e.stopPlayback();
-    }
+    } ();
 
     SECTION ("2.90 lane rows: a track, an Int Bus or an Ext Bus can show several lanes; the lanes play and are written whatever the rows show");
-    {
+    TEST_PART {
         EditDef ed;
         const juce::Uuid node;
         CHECK (ed.laneRowCount (node) == 1 && ed.laneRows.empty());
@@ -11822,11 +11921,11 @@ int main()
         CHECK (e1.hasAutomation());
         e1.lanes[0].pts.clear(); e1.lanes[1].pts.clear();
         CHECK (! e1.hasAutomation());
-    }
+    } ();
 
     tmp.deleteRecursively();
     SECTION ("2.98 the sweep: lane rows survive Undo, the room-tone mark is an undo step, a failed Open keeps the open project, a new project forgets the layouts");
-    {
+    TEST_PART {
         Project q; q.setInputCount (2); q.setOutputCount (2); q.tracks.clear();
         const auto tA = q.addTrack ("A", TrackFormat::Mono, 0).id;
         const auto twId = q.takeWindows.front()->id;
@@ -11870,10 +11969,10 @@ int main()
             b.createDefaultDesign();
             CHECK (b.layouts.empty());
         }
-    }
+    } ();
 
     SECTION ("2.98 the sweep: De-click on a short area at 96 and 192 kHz, and its report; a long Denoise box in pieces");
-    {
+    TEST_PART {
         // a short area (30 ms or less) round an obvious click: mended at every rate (at 96 kHz an area of over 1500 samples used to be handed to the
         // prediction, which refused it, so nothing at all was done), and the report says so (it used to keep the counts of the De-click before)
         for (double sr : { 48000.0, 96000.0, 192000.0 })
@@ -11935,10 +12034,10 @@ int main()
             };
             for (double t : { 5.0, 14.6, 15.1, 24.0 }) CHECK (hissDb (ch[0], t, t + 0.3) < hissDb (x, t, t + 0.3) - 8.0);
         }
-    }
+    } ();
 
     SECTION ("2.99 clips moved from one track to another in a take window (an import that put them on tracks of their own)");
-    {
+    TEST_PART {
         Project q; q.setInputCount (8); q.setOutputCount (2); q.tracks.clear();
         const auto spot1 = q.addTrack ("SPOT1", TrackFormat::Mono, 0).id;
         const auto spot2 = q.addTrack ("SPOT2", TrackFormat::Mono, 1).id;
@@ -12042,10 +12141,10 @@ int main()
         CHECK (q.findTrack (v2) != nullptr && q.findTrack (ltc) != nullptr && q.findTrack (rooms) != nullptr);
         CHECK (q.missingTracksOf (*q.findEdit (edId)).empty());          // (the edit's audio is all on tracks that are still there: nothing to ask about)
         CHECK (q.removeEmptyTracks ({ v1 }) == 0);                       // (gone already)
-    }
+    } ();
 
     SECTION ("2.99 the track named in a name, with the numbers at its end taken off (an import that added the piece and take numbers)");
-    {
+    TEST_PART {
         Project q; q.setInputCount (8); q.setOutputCount (2); q.tracks.clear();
         const auto ab = q.addTrack ("AB", TrackFormat::Stereo, 0).id;
         const auto spot1 = q.addTrack ("SPOT1", TrackFormat::Mono, 2).id;
@@ -12060,10 +12159,10 @@ int main()
         CHECK (is ("Rorate Caeli AB 20 19", ab, 2) && q.trackNamedIn ("Rorate Caeli AB 20 19", 1) == nullptr);                       // (the channels, when asked)
         CHECK (Project::withoutEndNumbers ("Rorate Caeli AB 20 19") == "Rorate Caeli AB" && Project::withoutEndNumbers ("SPOT4") == "SPOT4"
                && Project::withoutEndNumbers (" ROOM 414 01 ") == "ROOM" && Project::withoutEndNumbers ("Take_003") == "Take");
-    }
+    } ();
 
     SECTION ("2.99 undoing a move after the old track was deleted: the clips and the edit's pieces stay where they are (not on a track that is gone)");
-    {
+    TEST_PART {
         Project q; q.setInputCount (4); q.setOutputCount (2); q.tracks.clear();
         const auto spot1 = q.addTrack ("SPOT1", TrackFormat::Mono, 0).id;
         const auto v1 = q.addTrack ("VivienneSPOT1", TrackFormat::Mono, 1).id;
@@ -12102,10 +12201,10 @@ int main()
             q.undoTick (false, true);
             CHECK (q.undo() && w->findGroup (g2.id) != nullptr && w->findGroup (g2.id)->files[0].trackId == v1b);
         }
-    }
+    } ();
 
     SECTION ("2.101 a snip (F1): an unnumbered join with a normal 30 ms crossfade, kept through saves, undo, splits and fixes");
-    {
+    TEST_PART {
         Project q; q.setInputCount (4); q.setOutputCount (2); q.tracks.clear();
         const auto t1 = q.addTrack ("SPOT1", TrackFormat::Mono, 0).id;
         auto& tw = q.addTakeWindow ("Piece"); const auto twId = tw.id;
@@ -12175,10 +12274,10 @@ int main()
             e->regions[(size_t) snip].fixIn = false; e->regions[(size_t) snip - 1].fixOut = false;
             e->showFxJoins = true;
         }
-    }
+    } ();
 
     SECTION ("3.35.0 glue: a snip taken away as though it had never been made - the moment rolled out comes back, the volume, fades and the next join kept");
-    {
+    TEST_PART {
         Project q; q.setInputCount (4); q.setOutputCount (2); q.tracks.clear();
         const auto t1 = q.addTrack ("SPOT1", TrackFormat::Mono, 0).id;
         auto& tw = q.addTakeWindow ("Piece"); const auto twId = tw.id;
@@ -12238,10 +12337,10 @@ int main()
         CHECK (e->glueSnip (1, why) == 0);
         q.changed(); q.undoTick (false, true);
         CHECK (q.undo() && q.findEdit (edId)->regions.size() == 3 && q.findEdit (edId)->isSnipJoin (1));
-    }
+    } ();
 
     SECTION ("2.101 the pitch pipe's keyboard sound: true pitch, a strike that settles to a steady held level, a quick release");
-    {
+    TEST_PART {
         PitchPipeVoices v;
         v.prepare (48000.0); v.setLevelDb (-14.0f); v.setKeyboard (true);
         CHECK (v.isKeyboard());
@@ -12271,10 +12370,10 @@ int main()
         CHECK (blocksSounding >= 20 && blocksSounding <= 32 && ! v.sounding());           // gone in about 0.3 s
         // back to the reed
         v.setKeyboard (false); CHECK (! v.isKeyboard());
-    }
+    } ();
 
     SECTION ("2.102 undo keeps copies of the windows: a big edit's step is quick, and undo / redo put it back exactly");
-    {
+    TEST_PART {
         Project q; q.setInputCount (4); q.setOutputCount (2); q.tracks.clear();
         std::vector<juce::Uuid> ids; for (int t = 0; t < 8; ++t) ids.push_back (q.addTrack ("T" + juce::String (t), TrackFormat::Mono, t % 4).id);
         auto& tw = q.addTakeWindow ("Piece");
@@ -12302,10 +12401,10 @@ int main()
         q.findEdit (edId)->regions[20].startSample += 5; q.changed(); q.undoTick (false, true);
         CHECK (q.undo() && Project::undoHash (*q.findEdit (edId)) == after);
         CHECK (q.undo() && Project::undoHash (*q.findEdit (edId)) == before);
-    }
+    } ();
 
     SECTION ("2.102 a save in two halves: the snapshot on the message thread, the writing on any thread; a failed write is saved again");
-    {
+    TEST_PART {
         const auto dir = tmp.getChildFile ("twohalves"); dir.deleteRecursively(); dir.createDirectory();
         Project q; q.setInputCount (2); q.setOutputCount (2); q.tracks.clear();
         const auto ta = q.addTrack ("A", TrackFormat::Mono, 0).id;
@@ -12353,10 +12452,10 @@ int main()
         }
         auto job4 = q.prepareSave (true);                                              // nothing changed: only the project file to write
         CHECK (job4 != nullptr && job4->windows.empty());
-    }
+    } ();
 
     SECTION ("2.102 the background saver: jobs written in order on a thread of its own, their results taken in by drain()");
-    {
+    TEST_PART {
         const auto dir = tmp.getChildFile ("bgsave"); dir.deleteRecursively(); dir.createDirectory();
         Project q; q.setInputCount (2); q.setOutputCount (2); q.tracks.clear();
         const auto ta = q.addTrack ("A", TrackFormat::Mono, 0).id;
@@ -12383,10 +12482,10 @@ int main()
         CHECK (! dir.getChildFile ("Edit Windows/First.fmedit").existsAsFile() && ! dir.getChildFile ("Edit Windows/Edit.fmedit").existsAsFile());     // (renamed: the old files tidied away in turn)
         Project r2; juce::String le; CHECK (r2.load (q.projectFile, le));
         CHECK (r2.findEdit (edId) != nullptr && r2.findEdit (edId)->name == "Second");
-    }
+    } ();
 
     SECTION ("2.102 a play that does not wait: silence, and the position held, until the first moments are read; then the sound");
-    {
+    TEST_PART {
         const auto f = makeConstWav (tmp.getChildFile ("prime.wav"), 0.25, 3);
         PlaySegment s; s.trackIndex = 0; s.file = f; s.rate = 48000.0; s.begin = 0; s.end = 3 * 48000;
         auto ps = std::make_unique<PlaybackSession> (std::vector<int> { 1 }, std::vector<PlaySegment> { s }, 0, 3 * 48000, 48000.0, 512);
@@ -12408,10 +12507,10 @@ int main()
         PlaySegment soon = far; soon.begin = 48000; soon.end = 2 * 48000; soon.srcOffset = -48000;
         { auto p2 = std::make_unique<PlaybackSession> (std::vector<int> { 1 }, std::vector<PlaySegment> { s, far }, 0, 12 * 48000, 48000.0, 512); CHECK (p2->open().isEmpty()); }
         { auto p3 = std::make_unique<PlaybackSession> (std::vector<int> { 1 }, std::vector<PlaySegment> { s, soon }, 0, 12 * 48000, 48000.0, 512); CHECK (p3->open().startsWith ("Cannot read")); }
-    }
+    } ();
 
     SECTION ("2.102 Stop hands the play to a thread of its own, which frees it once the audio thread has left it");
-    {
+    TEST_PART {
         Project q; q.setInputCount (2); q.setOutputCount (2); q.tracks.clear();
         q.addTrack ("A", TrackFormat::Mono, 0);
         AudioEngine e (q);
@@ -12441,10 +12540,10 @@ int main()
         e.stopPlayback();                                                               // (nothing plays: it waits for the one handed off)
         CHECK (e.sessionsWaitingToBeFreed() == 0);
         blocks.join();
-    }
+    } ();
 
     SECTION ("2.102 the edit's visual guide: saved and read back, part of undo (Show is not), never in the edit's play or length; played alone by segmentsForGuide");
-    {
+    TEST_PART {
         const auto dir = tmp.getChildFile ("guide"); dir.deleteRecursively(); dir.createDirectory();
         Project q; q.setInputCount (4); q.setOutputCount (2); q.tracks.clear();
         const auto spot = q.addTrack ("SPOT1", TrackFormat::Mono, 0).id;
@@ -12503,10 +12602,10 @@ int main()
         e->guide.trackId = juce::Uuid(); CHECK (guideTrackIndex (q, e->guide) == 1);
         e->guide.trackName = "Gone"; CHECK (guideTrackIndex (q, e->guide) == 1);
         e->guide.numChannels = 6; CHECK (guideTrackIndex (q, e->guide) == -1 && segmentsForGuide (q, *e).empty());
-    }
+    } ();
 
     SECTION ("3.41.0 the visual guide stays where it was put: adding pieces (at the end, in the middle, at a place) and moving the edit's start never move it");
-    {
+    TEST_PART {
         EditDef e; e.id = juce::Uuid(); e.sampleRate = 48000.0;
         auto piece = [] (juce::int64 len) { EditRegion r; r.id = juce::Uuid(); r.takeId = juce::Uuid(); r.takeName = "001"; r.sampleRate = 48000.0; r.srcIn = 48000; r.srcOut = 48000 + len; r.sourceLength = 48000 * 60;
                                              RegionFile f; f.trackId = juce::Uuid(); f.trackName = "A"; f.file = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("g.wav"); r.files.push_back (f); return r; };
@@ -12523,10 +12622,10 @@ int main()
         e.rippleAfter (0, 48000); CHECK (e.guide.start == 48000 * 4);
         e.leadIn = true; e.leadInSeconds = 2.0; e.anchorStart(); CHECK (e.guide.start == 48000 * 4);   // the edit moved to start at 2 s: the guide did not
         CHECK (e.regions.front().fadeInBegin() == 48000 * 2);
-    }
+    } ();
 
     SECTION ("3.42.0 edit versions: freezing, the names, saving and reading back, and undo leaving the frozen versions alone");
-    {
+    TEST_PART {
         using namespace editversions;
         const auto dir = tmp.getChildFile ("versions"); dir.deleteRecursively(); dir.createDirectory();
         Project q; q.setInputCount (2); q.setOutputCount (2);
@@ -12583,10 +12682,10 @@ int main()
         // the last freeze undone: the version comes off, its comments come back onto the live edit at the same music
         CHECK (unfreezeLast (*e3) && e3->versions.empty() && e3->versionNumber() == 1 && e3->subheading == "first cut" && e3->feedback.size() == 1 && std::abs (e3->feedback[0].seconds - 12.0) < 1.0e-6);
         CHECK (! unfreezeLast (*e3));
-    }
+    } ();
 
     SECTION ("3.47.0 a damaged project file's bar numbers are not believed past five digits");
-    {
+    TEST_PART {
         Project p; p.createDefaultDesign();
         auto& tw = p.addTakeWindow ("W"); tw.pieceBars = 66666;
         TakeGroup g; g.id = juce::Uuid(); g.number = 1; g.sampleRate = 48000.0; g.lengthSamples = 48000; g.barIn = 5; g.barOut = 77777; tw.groups.push_back (g);
@@ -12596,10 +12695,10 @@ int main()
         const TakeWindowDef* bw = nullptr; for (auto& w : back.takeWindows) if (w->name == "W") bw = w.get();
         CHECK (bw != nullptr && bw->groups.size() == 1);
         if (bw != nullptr && bw->groups.size() == 1) CHECK (bw->groups[0].barIn == 5 && bw->groups[0].barOut == 99999 && bw->pieceBars == 99999);
-    }
+    } ();
 
     SECTION ("3.47.0 Delete, R and glue take what lies over the music with them, and an undo brings it back with the music");
-    {
+    TEST_PART {
         Project q; q.createDefaultDesign();
         auto& tw = q.addTakeWindow ("W");
         const auto eid = q.addEdit ("E", tw.id).id;
@@ -12652,10 +12751,10 @@ int main()
         for (size_t j = 2; j < E().regions.size(); ++j) E().regions[j].startSample -= 24000;
         E().markers[2].seconds = 18.5;                                                          // (the marker 5 s into C, where C is now)
         CHECK (E().glueSnip (1, why) == 0 && E().regions.size() == 3 && at (E().regions[2].startSample, 14.0) && near (E().markers[2].seconds, 19.0));
-    }
+    } ();
 
     SECTION ("3.47.0 sliding, shuffling and re-ordering pieces: what lies over them goes with them, and an undo brings it back");
-    {
+    TEST_PART {
         using editversions::Riders;
         auto piece = [] (juce::int64 len) { EditRegion r; r.id = juce::Uuid(); r.takeId = juce::Uuid(); r.takeName = "t"; r.sampleRate = 48000.0; r.srcIn = 48000 * 30; r.srcOut = 48000 * 30 + len; r.sourceLength = 48000 * 600;
                                             RegionFile f; f.trackId = juce::Uuid(); f.file = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("t.wav"); r.files.push_back (f); return r; };
@@ -12739,10 +12838,10 @@ int main()
         // a marker added during a drag is left alone
         fill();
         { const Riders r (E()); E().slideRegion (2, S, false, false); E().markers.push_back (mark (22.0)); r.carry (E()); CHECK (near (E().markers[4].seconds, 22.0) && near (E().markers[2].seconds, 21.0)); }
-    }
+    } ();
 
     SECTION ("3.42.0 edit versions: a comment on an earlier version is shown where its music is now");
-    {
+    TEST_PART {
         using namespace editversions;
         EditDef a; a.id = juce::Uuid(); a.sampleRate = 48000.0;
         const auto takeA = juce::Uuid(), takeB = juce::Uuid();
@@ -12760,10 +12859,10 @@ int main()
         EditDef c = a; c.regions[1].srcIn += 48000 * 2; c.regions[1].startSample += 48000 * 2;   // the second piece's start trimmed 2 s (the music that was there is gone)
         CHECK (std::abs (mapSeconds (a, c, 15.0, &fl) - 15.0) < 1.0e-6 && ! fl);          // 5 s into take B is still 5 s into take B, at the same place
         CHECK (std::abs (mapSeconds (a, c, 11.0, &fl) - 11.0) < 1.0e-6 && fl);            // 1 s into take B is gone: floating
-    }
+    } ();
 
     SECTION ("3.42.0 edit versions: what changed between two versions, and each change put back");
-    {
+    TEST_PART {
         using namespace editversions;
         const double S = 48000.0;
         EditDef a; a.id = juce::Uuid(); a.sampleRate = S;
@@ -12833,10 +12932,10 @@ int main()
         CHECK (ch7.size() == 1 && ch7[0].kind == Change::Kind::Moved && ch7[0].text.contains ("moved here from"));
         CHECK (putBack (h, a, ch7[0]).isEmpty());
         CHECK (compare (a, h).empty() && h.regions.size() == 4 && h.regions[1].takeName == "B" && h.regions[2].takeName == "C" && h.regions[3].startSample == a.regions[3].startSample);
-    }
+    } ();
 
     SECTION ("3.42.0 edit versions: every mixer setting that differs is listed, and put back one at a time");
-    {
+    TEST_PART {
         using namespace editversions;
         Project q; q.setInputCount (4); q.setOutputCount (2); q.addTrack ("Violin spot", TrackFormat::Mono, 0); q.addTrack ("Main pair", TrackFormat::Stereo, 1); q.syncMixers();
         CHECK (q.tracks.size() >= 1 && ! q.mixers.empty());
@@ -12884,10 +12983,10 @@ int main()
         CHECK (compareMix (after, after, nameOf).empty());
         }
         mixDone:;
-    }
+    } ();
 
     SECTION ("3.44.0 De-Hummer: finds a buzz (as one series), a wandering whistle and the mains, leaves a decaying note alone, takes them out and nothing else");
-    {
+    TEST_PART {
         // 6 s at 96 kHz, like the user's room mics: a buzz at 30.18 Hz with harmonics 7, 11, 12, 15, 16, 20, 21, 28 and 42 - 49; a whistle at 1439 Hz
         // that wanders +-1.5 Hz; the mains' 100 Hz; a note at 216 Hz (A at 432) sounding for the first 1.3 s and decaying; and hiss under it all.
         const double sr = 96000.0; const int n = (int) (6.0 * sr);
@@ -12994,10 +13093,10 @@ int main()
         FixSpec spec; spec.kind = FixSpec::Kind::Dehum; spec.hum = p;
         std::vector<std::vector<float>> chans { x }; audioops::applyFix (chans, sr, (long) a, (long) b, spec, (long) (0.02 * sr));
         CHECK (spec.shortName() == "de-hum" && std::equal (chans[0].begin(), chans[0].end(), y.begin()));
-    }
+    } ();
 
     SECTION ("2.102 a window never takes a file another window has, so a save never tidies away a file it has just written");
-    {
+    TEST_PART {
         const auto dir = tmp.getChildFile ("ownedpaths"); dir.deleteRecursively(); dir.createDirectory();
         Project q; q.setInputCount (2); q.setOutputCount (2);
         q.projectFile = dir.getChildFile ("Owned.fermata"); q.name = "Owned";
@@ -13011,10 +13110,10 @@ int main()
         Project r; juce::String le; CHECK (r.load (q.projectFile, le));
         CHECK (r.loadNotes.isEmpty());                                                     // every window file the project lists is there
         CHECK (r.findTakeWindow (aId) != nullptr && r.findTakeWindow (aId)->name == "R" && r.findTakeWindow (bId) != nullptr && r.findTakeWindow (bId)->name == "P");
-    }
+    } ();
 
     SECTION ("2.103 ReTimEr: the time map (glides, inverse, length) and the stretch it asks for");
-    {
+    TEST_PART {
         using retime::TimeMap;
         const double sr = 48000.0;
         for (int k = 0; k < 4; ++k)
@@ -13097,10 +13196,10 @@ int main()
             worstMs = juce::jmax (worstMs, std::abs (num / den - want) / sr * 1000.0);
         }
         CHECK (worstMs < 1.5);                                                             // every click where the map puts it (to within a millisecond or so)
-    }
+    } ();
 
     SECTION ("2.103 ReTimEr: the plan - where it is cut, what is made again, what moves, what stays");
-    {
+    TEST_PART {
         using namespace retime;
         const double sr = 48000.0;
         auto sec = [sr] (double s) { return (juce::int64) std::llround (s * sr); };
@@ -13449,10 +13548,10 @@ int main()
             CHECK (makePlan (e, marks (12, 20, 1.1), dir, len60, isLtc).error.contains ("waiting"));
             CHECK (! makePlan (e, marks (12, 20, 1.1), dir, [] (const juce::File&) { return (juce::int64) -1; }, isLtc).ok());   // a file that cannot be read
         }
-    }
+    } ();
 
     SECTION ("2.103 undo keeps the insert point in front of the same piece when the number of pieces before it changes");
-    {
+    TEST_PART {
         Project q; q.setInputCount (2); q.setOutputCount (2); q.tracks.clear();
         const auto tr = q.addTrack ("A", TrackFormat::Mono, 0).id;
         auto& tw = q.addTakeWindow ("P"); const auto twId = tw.id;
@@ -13476,10 +13575,10 @@ int main()
         CHECK (q.redo());
         e = q.findEdit (edId);
         CHECK (e->regions.size() == 4 && e->insertIndex == 3 && e->regions[3].id == cId);
-    }
+    } ();
 
     SECTION ("2.103 ReTimEr: end to end - the new files, where the music lands in them, cancelling leaves nothing");
-    {
+    TEST_PART {
         using namespace retime;
         const double sr = 48000.0;
         auto sec = [sr] (double s) { return (juce::int64) std::llround (s * sr); };
@@ -13550,10 +13649,10 @@ int main()
             CHECK (diff < 2.0e-3);
             CHECK (p.note.contains ("hands back") && std::abs (e2.regions[2].startSample - sec (15.6)) <= sec (0.03));   // it handed back in the breath
         }
-    }
+    } ();
 
     SECTION ("3.0.0 tool pass: damaged and foreign input from outside is read safely and quickly (what the fuzz test found)");
-    {
+    TEST_PART {
         // ---- text from outside: real UTF-8 is UTF-8; anything else is the Windows code page, with nothing swallowed and nothing read past the end
         {
             auto t = [] (const char* s) { return textFromBytes (s, std::strlen (s)); };
@@ -13742,10 +13841,10 @@ int main()
             CHECK (r.error.contains ("embedded") && r.error.contains ("linked") && juce::Time::getMillisecondCounterHiRes() - t0 < 500.0);
             f.deleteFile();
         }
-    }
+    } ();
 
     SECTION ("3.1.2 AudioJob: start() while the last job still runs asks it to stop and waits for it (never kills it); only the new job's onDone is heard");
-    {
+    TEST_PART {
         auto* job = new AudioJob();
         std::atomic<int> oldSawCancel { 0 }, oldFinished { 0 }, newRan { 0 }, oldDone { 0 }, newDone { 0 };
         job->start ([&] (AudioJob& j) -> juce::String
@@ -13769,10 +13868,10 @@ int main()
         CHECK (oldDone == 0 && newDone == 1);                                           // the replaced job's onDone was dropped, the new one's delivered
         job->release();                                                                 // (it deletes itself on the message thread)
         pumpMessages (300);
-    }
+    } ();
 
     SECTION ("3.1.3 checked file writes: a write the drive refuses is an error, not a short file that says it went well");
-    {
+    TEST_PART {
         // the checked writers: bytes exact, line breaks as JUCE's writer made them (so the saved files come out as before)
         const auto f = tmp.getChildFile ("checked.txt");
         juce::String err;
@@ -13848,10 +13947,10 @@ int main()
                 CHECK (e.isEmpty());
             }
         }
-    }
+    } ();
 
     SECTION ("3.1.3 the second drive's copy is kept when the main recording fails: lag is judged by the main file's size, and a main file that cannot be read back at the end leaves the copy as it is");
-    {
+    TEST_PART {
         BackupCopier bc;
         bc.maxLagSeconds.store (0.2);
         const auto src = tmp.getChildFile ("bc-src.wav"), dst = tmp.getChildFile ("bc copies").getChildFile ("bc-src.wav");
@@ -13889,10 +13988,10 @@ int main()
         BackupCopier::cancel (job3);
         for (int w = 0; w < 300 && bc.busy() > 0; ++w) juce::Thread::sleep (10);
         CHECK (bc.busy() == 0 && bc.takeBinned().isEmpty() && ! tmp.getChildFile ("bc copies").getChildFile ("bc-src3.wav").exists());
-    }
+    } ();
 
     SECTION ("3.46.1 the second drive: a file of the same name that is already there (another recording's copy) is never deleted or written over");
-    {
+    TEST_PART {
         // A project of the same name on another drive - or one started again after its main drive failed - gives its takes the same file names. The
         // copier used to delete what was at that place on the second drive before it wrote (and a take that never started deleted it too): the copy of
         // the earlier recording, perhaps the only one left.
@@ -13955,10 +14054,10 @@ int main()
         const auto notes5 = bc.takeBinned();
         CHECK (bc.busy() == 0 && notes5.size() == 1 && notes5[0].contains ("no second copy"));
         CHECK (own.existsAsFile() && own.getSize() == ownSize && folder.getNumberOfChildFiles (juce::File::findFiles, "*.wav") == before5);
-    }
+    } ();
 
     SECTION ("3.1.3 a take whose later track's file cannot be made leaves nothing behind: no header-only files, no second-drive copies, no notice");
-    {
+    TEST_PART {
         Project q;
         q.projectFile = tmp.getChildFile ("Partial").getChildFile ("Partial.fermata");
         q.projectFile.getParentDirectory().createDirectory();
@@ -13985,10 +14084,10 @@ int main()
         e.stopRecording(); e.waitForFinishedTakes (5000); e.reapFinishedTakes();
         CHECK (qw.groups.size() == 1 && qw.groups[0].number == 1 && folder.getNumberOfChildFiles (juce::File::findFiles, "*.wav") == 2);
         e.setBackupFolder ({});
-    }
+    } ();
 
     SECTION ("3.1.4 a take is not an undo step: Ctrl+Z after a recording undoes the edit before it and leaves the take and its counter alone");
-    {
+    TEST_PART {
         Project q;
         q.projectFile = tmp.getChildFile ("UndoRec").getChildFile ("UndoRec.fermata");
         q.projectFile.getParentDirectory().createDirectory();
@@ -14027,10 +14126,10 @@ int main()
         e.stopRecording(); e.waitForFinishedTakes (5000); e.reapFinishedTakes();
         q.undoTick (false, true);
         CHECK (q.undo (juce::Uuid::null()) && qw.defaultLabel == "Second" && qw.groups.size() == 3 && qw.nextNumber == next + 3);
-    }
+    } ();
 
     SECTION ("3.1.4 undo puts a take's files back (a track's clips taken out of the window, a fix's files) when they are still on the disk, with its LTC row and waiting marks; a mastering edit is a step of its own");
-    {
+    TEST_PART {
         Project q;
         q.projectFile = tmp.getChildFile ("UndoFiles").getChildFile ("UndoFiles.fermata");
         q.projectFile.getParentDirectory().createDirectory();
@@ -14080,10 +14179,10 @@ int main()
         CHECK (q.undoDepth() == depthBefore + 1);
         CHECK (q.undo (juce::Uuid::null()) && q.mastering.tailSeconds == 0.0);
         CHECK (q.redo (juce::Uuid::null()) && q.mastering.tailSeconds == 2.5);
-    }
+    } ();
 
     SECTION ("3.1.4 an Open that fails (a file that is not a Fermata project) leaves the open project as it was: its window files keep their names on the next save");
-    {
+    TEST_PART {
         const auto folder = tmp.getChildFile ("OpenFails"); folder.createDirectory();
         Project q;
         q.projectFile = folder.getChildFile ("Kept.fermata");
@@ -14112,10 +14211,10 @@ int main()
         // a file that does not exist says so (and leaves the project alone just the same)
         juce::String e3;
         CHECK (! q.load (folder.getChildFile ("Nowhere.fermata"), e3) && e3.contains ("does not exist") && q.windowFiles.size() == filesBefore.size());
-    }
+    } ();
 
     SECTION ("3.1.4 a bounce whose render copy could not start one of the mix's plug-ins is refused with its name (a bypassed one, or one the copy has, is no reason)");
-    {
+    TEST_PART {
         struct NamedLat : LatencyInsert
         {
             NamedLat (const juce::String& n, int l) : LatencyInsert (l), nm (n) {}
@@ -14214,10 +14313,10 @@ int main()
             }
             bq.insertFactory = realFactory;
         }
-    }
+    } ();
 
     SECTION ("3.46.0 two pieces through one mixer in one render: the first piece's reverb is not under the start of the second");
-    {
+    TEST_PART {
         // a "reverb": every sample rings on, falling 60 dB in about two seconds (the same plug-in instance for every piece that goes through its mixer)
         struct Ring : InsertProcessor
         {
@@ -14274,10 +14373,10 @@ int main()
             CHECK (first > 0.2f);                                        // the music, through the ring
             CHECK (second >= 0.0f && second < 2.0e-5f);                  // nothing of it in the second piece (it began at about 0.48 there: the ring of the first, carried over)
         }
-    }
+    } ();
 
     SECTION ("3.1.5 the audio device stops and starts again during a take: at the same rate the take goes on (and says so); at another rate the take is ended with what it has, its files at the old rate");
-    {
+    TEST_PART {
         /** The device as the engine sees it when JUCE starts it again: only its rate and buffer size matter here. */
         struct FakeDevice : juce::AudioIODevice
         {
@@ -14370,10 +14469,10 @@ int main()
         stopNow();
         CHECK (qw.groups.size() == 3 && std::abs (qw.groups[2].sampleRate - 96000.0) < 0.5);
         e.audioDeviceStopped();
-    }
+    } ();
 
     SECTION ("3.53.0 recording reliability: silence owed without an overrun; the device's stop in the take as silence, with its event; a late block's event; the take's notes kept safe and given back; stay awake");
-    {
+    TEST_PART {
         {   // TakeWriter::addSilence: silence in its place, the file as long as the time that passed, and nothing counted as lost
             juce::TimeSliceThread tst ("test writer gap");
             auto f = tmp.getChildFile ("gap-silence.wav");
@@ -14584,10 +14683,10 @@ int main()
         }
         // Windows asked to stay awake: said once per change
         CHECK (CoreReservation::keepAwake (true) && ! CoreReservation::keepAwake (true) && CoreReservation::keepAwake (false) && ! CoreReservation::keepAwake (false));
-    }
+    } ();
 
     SECTION ("3.54.0 the working mixer kept in a file while an older version's settings are in it");
-    {
+    TEST_PART {
         Project p;
         p.projectFile = tmp.getChildFile ("MixerStash").getChildFile ("MixerStash.fermata");
         p.projectFile.getParentDirectory().createDirectory();
@@ -14619,10 +14718,10 @@ int main()
         Project none;                                                      // a project with no folder yet: nothing to write, and that is not a failure
         none.retireAllMixers(); auto& nm = none.addMixer ("M");
         CHECK (none.mixerStashFile (nm.id) == juce::File() && none.stashMixer (nm, juce::var()));
-    }
+    } ();
 
     SECTION ("3.54.0 the score's bars: staves, systems and barlines found on a drawn page (stems are not barlines), counted and put right, kept in a file; one start and one end bracket at a barline");
-    {
+    TEST_PART {
         // ---- a page drawn here: a piano system (two staves, barlines through both) and a single line ----
         const int W = 1000, H = 1400;
         std::vector<unsigned char> px ((size_t) W * H, 255);
@@ -14776,10 +14875,10 @@ int main()
         CHECK (scorebars::pieceBarsToGive (39, 40, 38) == 40);                  // the user typed over what fermata gave: theirs stays
         CHECK (scorebars::pieceBarsToGive (39, 0, 38) == 0);                    // ... and so does a box the user emptied
         CHECK (scorebars::pieceBarsToGive (0, 12, 12) == 12 && scorebars::pieceBarsToGive (0, 0, 0) == 0);        // (no bars found: nothing is given)
-    }
+    } ();
 
     SECTION ("3.55.0 the score: a scanned page laid level, a 4 over 4 that is not a barline, printed bar numbers read and believed only when they make sense, marks on clear paper, a PDF written");
-    {
+    TEST_PART {
         // ---- a page drawn here: two piano systems; above each system's start a printed bar number, drawn from the digit shapes themselves ----
         const int W = 1200, H = 1500;
         std::vector<unsigned char> px ((size_t) W * H, 255);
@@ -15042,10 +15141,10 @@ int main()
             }
             juce::ignoreUnused (text);
         }
-    }
+    } ();
 
     SECTION ("3.2.0 export for video edit: the gating rule, a generator that starts mid-frame, the timecode read at a sample, and the three files");
-    {
+    TEST_PART {
         using namespace videoexport;
         const double rate = 48000.0;
         auto S = [rate] (double sec) { return (juce::int64) std::llround (sec * rate); };
@@ -15172,10 +15271,10 @@ int main()
             CHECK (planFor (vp, ed, st).noLtcTrack);
             ltcTrack.isLtc = true;
         }
-    }
+    } ();
 
     SECTION ("3.3.0 export AAF: the compound file and its objects read back (Fermata's own reader), the clips, crossfades, links and source timecode");
-    {
+    TEST_PART {
         const double rate = 48000.0;
         auto S = [&] (double sec) { return (juce::int64) std::llround (sec * rate); };
         const auto folder = tmp.getChildFile ("aaf-export"); folder.deleteRecursively(); folder.createDirectory();
@@ -15331,10 +15430,10 @@ int main()
             const auto res2 = aafexport::exportAaf (plan2, st, fm, nullptr, nullptr);
             CHECK (res2.error.isEmpty() && res2.files == 4 && res2.withoutCode == 4 && res2.notes.size() == 1);     // (the LTC files are audio files like any other then)
         }
-    }
+    } ();
 
     SECTION ("3.4.0 take matching: the same place found in other takes of a made-up piece - slower, partial, rubato, transposed, in a wet room; saved and read back");
-    {
+    TEST_PART {
         // the piece: 60 bars of chords (a bass note and a four-note arpeggio each), played at any tempo, from any bar, in any key
         struct Bar { int root; bool minor; int pattern; };
         std::vector<Bar> bars;
@@ -15367,13 +15466,18 @@ int main()
             }
             return out;
         };
-        auto roomed = [&] (const std::vector<float>& dry, unsigned seed, double tail)      // a reverb (a decaying noise tail) and noise at -35 dB
+        // 4.2.33: the reverb's loop below runs 150 thousand million times. Under the thread check every one of its three memory accesses is
+        // watched, and this one generator of test sound took well over an hour (ten minutes under the address check). It is a plain loop
+        // over two lists in one thread, so it is left unwatched, and it walks the lists by pointer (the same sums in the same order: the
+        // sound is the same to the last bit). Everything that is tested with the sound is watched as before.
+        auto roomed = [&] (const std::vector<float>& dry, unsigned seed, double tail) TEST_UNWATCHED      // a reverb (a decaying noise tail) and noise at -35 dB
         {
             std::mt19937 rng (seed); std::normal_distribution<double> g (0.0, 1.0);
             const size_t irLen = (size_t) (tail * rate);
             std::vector<float> ir (irLen); for (size_t i = 0; i < irLen; ++i) ir[i] = (float) (g (rng) * std::exp (-3.0 * (double) i / (double) irLen) * 0.02);
             std::vector<float> out (dry.size() + irLen, 0.0f);
-            for (size_t k = 0; k < irLen; k += 8) { const float w = k == 0 ? 1.0f : ir[k] * 8.0f; if (std::abs (w) < 1.0e-5f) continue; for (size_t i = 0; i < dry.size(); ++i) out[i + k] += dry[i] * w; }
+            const float* in = dry.data(); const size_t n = dry.size();
+            for (size_t k = 0; k < irLen; k += 8) { const float w = k == 0 ? 1.0f : ir[k] * 8.0f; if (std::abs (w) < 1.0e-5f) continue; float* at = out.data() + k; for (size_t i = 0; i < n; ++i) at[i] += in[i] * w; }
             for (auto& v : out) v += (float) (g (rng) * 0.018);
             return out;
         };
@@ -15466,10 +15570,10 @@ int main()
             CHECK (scorebars::guessBars (fps[3], fps[0], 0, 0, takematch::align (fps[3], fps[0])).barIn == 0);              // (a reference with no bars says nothing)
             CHECK (scorebars::guessBars (takematch::Fingerprint(), fps[0], 1, 60, takematch::Alignment()).barOut == 0);
         }
-    }
+    } ();
 
     SECTION ("3.5.0 the ripple moves everything (markers, flags, overdubs, marks, playhead, fixed automation - not the guide since 3.41.0) on insert and on replace; every version of a passage found; joins refined");
-    {
+    TEST_PART {
         const double rate = 48000.0; const juce::int64 S = 48000;
         auto piece = [&] (juce::int64 in, juce::int64 out, const juce::String& take)
         {
@@ -15612,10 +15716,10 @@ int main()
             const auto got = takematch::refineJoin (fm, { wa, 0 }, sa, { wb, 0 }, sbTrue + 37, 0.1, 0.06, &sim);
             CHECK (std::abs (got - sbTrue) <= 240 && sim > 0.7);
         }
-    }
+    } ();
 
     SECTION ("3.6.0 consonants: copied per track and channel (the consonant itself, not the vowel), kept as files, pasted on top at the right sample - in a take file and across a piece's start");
-    {
+    TEST_PART {
         const double rate = 48000.0;
         const long N = (long) (1.2 * rate);
         std::mt19937 rng (5); std::normal_distribution<float> gauss (0.0f, 1.0f);
@@ -15753,10 +15857,10 @@ int main()
             }
             CHECK (ps.shortName() == "consonant");
         }
-    }
+    } ();
 
     SECTION ("3.7.0 take matching on real-choir terms: notes in their octaves, the choir's tuning followed (a quarter-tone flat either side of the line), silence says nothing, the marked part placed exactly");
-    {
+    TEST_PART {
         const double rate = 48000.0;
         struct Bar { int root; bool minor; int pattern; };
         std::vector<Bar> bars; { std::mt19937 rng (91); for (int b = 0; b < 40; ++b) bars.push_back ({ (int) (rng() % 12), (rng() % 3) == 0, (int) (rng() % 5) }); }
@@ -15839,10 +15943,10 @@ int main()
             for (int i = 0; i < 13; ++i) mo.writeFloat (0.1f);
             CHECK (f.replaceWithData (mo.getData(), mo.getDataSize()) && ! takematch::load (back, f));
         }
-    }
+    } ();
 
     SECTION ("3.8.0 live sample-rate conversion: a 96 kHz project plays on a 48 kHz device - the engine at the project's rate, the device's sound converted (clean, a fixed delay), recording refused");
-    {
+    TEST_PART {
         const double PI2 = 2.0 * juce::MathConstants<double>::pi;
         // the converter on its own: a tone comes through (error far below the tone), what is above the new half rate goes, nothing is mirrored up
         auto through = [&] (double inRate, double outRate, double f, std::vector<float>& outv)
@@ -16032,10 +16136,10 @@ int main()
         // prepared without a device (an offline render, the tests): no converter
         e.prepare (48000.0, 256);
         CHECK (! e.isConverting() && e.getDeviceRate() == 48000.0);
-    }
+    } ();
 
     SECTION ("3.8.0 the take chart: the piece's bars, which bars how many takes have (duds never count), the runs and their wording, saved with the window");
-    {
+    TEST_PART {
         TakeWindowDef w;
         auto add = [&] (int number, int in, int out, bool dud = false) { TakeGroup g; g.id = juce::Uuid(); g.number = number; g.barIn = in; g.barOut = out; g.dud = dud; w.groups.push_back (g); };
         CHECK (coverage::lastBar (w) == 0 && coverage::runs (w).empty());
@@ -16074,10 +16178,10 @@ int main()
         Project back; CHECK (back.fromVar (q.toVar()) && back.takeWindows.front()->pieceBars == 120);
         tw2.pieceBars = 0;
         Project back0; CHECK (back0.fromVar (q.toVar()) && back0.takeWindows.front()->pieceBars == 0);
-    }
+    } ();
 
     SECTION ("3.9.0 the project's own sample rate: chosen, saved, it wins over the takes', an old project goes by its takes, and Record refuses another rate");
-    {
+    TEST_PART {
         CHECK (Project::kProjectRates[0] == 44100.0 && Project::kProjectRates[1] == 48000.0 && Project::kProjectRates[2] == 96000.0 && Project::kProjectRates[3] == 192000.0);
         Project q; q.projectFile = tmp.getChildFile ("Rate.fermata");
         CHECK (q.sampleRate == 0.0 && q.audioRate() == 0.0 && ! q.hasTakes());
@@ -16116,10 +16220,10 @@ int main()
         CHECK (e.startRecording (*r.takeWindows.front()) == "No tracks are record-armed");     // (the rate is not what stops it now)
         e.setProjectRate (0.0);
         CHECK (e.startRecording (*r.takeWindows.front()) == "No tracks are record-armed");
-    }
+    } ();
 
     SECTION ("3.10.0 the take chart in the take sheet: drawn after each piece's takes in the PDF, its runs of bars as a CSV, a piece with no bars says so");
-    {
+    TEST_PART {
         Project q; q.projectFile = tmp.getChildFile ("Chart sheet.fermata");
         q.addTakeWindow ("Requiem");
         auto& w = *q.takeWindows.back();
@@ -16191,10 +16295,10 @@ int main()
             if (v.size() >= 4 && v[v.size() - 3] < 34.0) inside = false;          // (the rect's bottom edge, measured from the page's foot)
         }
         CHECK (inside);
-    }
+    } ();
 
     SECTION ("3.11.0 the coverage colours: crimson none, bright red one, red-orange two, darkish yellow three, green from four (light) to ten (dark), the same beyond");
-    {
+    TEST_PART {
         auto c = [] (int n) { return coverage::colourFor (n); };
         auto same = [] (coverage::Rgb a, coverage::Rgb b) { return a.r == b.r && a.g == b.g && a.b == b.b; };
         auto sum = [] (coverage::Rgb a) { return a.r + a.g + a.b; };
@@ -16219,10 +16323,10 @@ int main()
         const auto crimson = takesheet::coverageColour (0);
         char want[64]; std::snprintf (want, sizeof (want), "%.2f", (double) crimson.r);
         CHECK (s4.find (want) != std::string::npos);
-    }
+    } ();
 
     SECTION ("3.12.0 the no-take pinstripe on the printed chart: clipped to the crimson boxes (balanced), only where a bar has no take");
-    {
+    TEST_PART {
         Project q; q.addTakeWindow ("Gloria");
         auto& w = *q.takeWindows.back();
         for (int i = 0; i < 3; ++i) { TakeGroup g; g.id = juce::Uuid(); g.number = i + 1; g.sampleRate = 48000.0; g.lengthSamples = 48000 * 20; g.barIn = 1; g.barOut = 20 + 10 * i; w.groups.push_back (g); }
@@ -16242,10 +16346,10 @@ int main()
             const auto mb = doc.toPdf(); const std::string s5 ((const char*) mb.getData(), mb.getSize());
             CHECK (countOf (s5, " re W n\n") == 1 && countOf (s5, "\nQ\n") == 1);
         }
-    }
+    } ();
 
     SECTION ("3.12.1 the printed chart's ALL line is at the top, above the bar numbers and the takes");
-    {
+    TEST_PART {
         Project q; q.addTakeWindow ("Sanctus");
         auto& w = *q.takeWindows.back();
         for (int i = 0; i < 2; ++i) { TakeGroup g; g.id = juce::Uuid(); g.number = i + 1; g.sampleRate = 48000.0; g.lengthSamples = 48000 * 20; g.barIn = 1; g.barOut = 30; w.groups.push_back (g); }
@@ -16265,9 +16369,9 @@ int main()
         const double yAll = yOf ("ALL"), yRuler = yOf ("10"), yTake = yOf ("Take 1"), yKey = yOf ("Takes per bar:");
         CHECK (yAll > 0.0 && yRuler > 0.0 && yTake > 0.0 && yKey > 0.0);
         CHECK (yAll > yRuler && yRuler > yTake && yTake > yKey);                 // top to bottom: ALL, the bar numbers, the takes, the key
-    }
+    } ();
     SECTION ("3.13.0 a hybrid CPU's big cores: at most half of them are kept for the audio");
-    {
+    TEST_PART {
         auto V = [] (std::initializer_list<int> l) { return std::vector<int> (l); };
         // a laptop Core Ultra 5: 2 big cores with hyper-threading (logical 0-3), 10 small ones (logical 4-13)
         std::vector<CpuCore> cores;
@@ -16307,18 +16411,18 @@ int main()
         CHECK (CoreReservation::get().releaseLeftovers (s) == 0 && ! CoreReservation::isLaptop());
         const auto a = SystemLoad::take(), b = SystemLoad::take();
         CHECK (! a.ok && SystemLoad::describe (a, b, true).isEmpty() && SystemLoad::powerText().isEmpty());
-    }
+    } ();
     SECTION ("3.17.0 the freeze-report helper's arguments, and where the threads are");
-    {
+    TEST_PART {
         CHECK (crashreport::isHelperCall (juce::StringArray { "--fermata-dump", "123", "\"C:\\x.dmp\"" }) && ! crashreport::isHelperCall (juce::StringArray { "Mass.fermata" }));
         CHECK (crashreport::helperMain (juce::StringArray { "--fermata-dump" }) == 3);                 // (no process or file)
         CHECK (crashreport::helperMain (juce::StringArray { "--fermata-dump", "0", "x.dmp" }) == 3);
         CHECK (crashreport::helperMain (juce::StringArray { "--fermata-dump", "123", "x.dmp" }) == 8); // (not Windows here)
         juce::String why; CHECK (crashreport::writeViaHelper ("freeze", why) == juce::File() && why.isNotEmpty());
         CHECK (crashreport::describeThreads (1).isEmpty());
-    }
+    } ();
     SECTION ("3.16.0 the edit begins at 0:00 (or its lead-in), everything moving with it");
-    {
+    TEST_PART {
         EditDef e; e.sampleRate = 48000.0;
         auto piece = [] (juce::int64 start, juce::int64 len) { EditRegion r; r.id = juce::Uuid(); r.sampleRate = 48000.0; r.sourceLength = 48000 * 60; r.srcIn = 48000; r.srcOut = 48000 + len; r.startSample = start; return r; };
         e.regions.push_back (piece (0, 480000)); e.regions.push_back (piece (480000, 480000));
@@ -16369,9 +16473,9 @@ int main()
         auto& tw = p.addTakeWindow ("W");
         auto& ed = p.addEdit ("E", tw.id); ed.leadIn = true; ed.leadInSeconds = 2.37;
         Project back; CHECK (back.fromVar (p.toVar()) && back.edits.size() == 1 && back.edits[0]->leadIn && std::abs (back.edits[0]->leadInSeconds - 2.37) < 1e-9);
-    }
+    } ();
     SECTION ("3.16.0 Find other versions: a take's bars over its music");
-    {
+    TEST_PART {
         takematch::Fingerprint fp; fp.fps = 20.0;
         fp.loudness.assign (20 * 15, -90.0f);                                     // 15 s: silence, 10 s of music from 2 s, silence
         for (int i = 40; i < 240; ++i) fp.loudness[(size_t) i] = -20.0f;
@@ -16383,9 +16487,9 @@ int main()
         const auto none = takematch::barMapOf (takematch::Fingerprint(), 5, 8, 20.0);     // no fingerprint: the whole take
         CHECK (none.from == 0.0 && none.to == 20.0 && none.barAt (19.9) == 8);
         takematch::BarMap noBars; CHECK (! noBars.valid() && ! noBars.hasAny (1, 100));
-    }
+    } ();
     SECTION ("3.14.0 crash reports: the folder, newest first, only five kept");
-    {
+    TEST_PART {
         const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("fermata-crash-test");
         dir.deleteRecursively();
         crashreport::install (dir, "3.14.0");
@@ -16408,10 +16512,10 @@ int main()
         all = crashreport::allReports();
         CHECK (all.size() == 5 && all.getLast().getFileName().contains ("crash 2") && dir.getChildFile ("notes.txt").existsAsFile());
         dir.deleteRecursively();
-    }
+    } ();
 
     SECTION ("3.18.0 take matching is switched on per take window, and saved with it");
-    {
+    TEST_PART {
         Project q;
         auto& w = *q.takeWindows.front();
         CHECK (! w.takeMatching);                                                           // off until switched on
@@ -16422,10 +16526,10 @@ int main()
         auto v = q.toVar();                                                                 // a project saved before 3.18.0 has no such field: off
         if (auto* tws = v["takeWindows"].getArray()) for (auto& t : *tws) if (auto* d = t.getDynamicObject()) d->removeProperty ("takeMatching");
         { Project back; CHECK (back.fromVar (v) && ! back.takeWindows.front()->takeMatching); }
-    }
+    } ();
 
     SECTION ("3.18.0 take matching: only the take windows switched on, never while held, and how far it has got");
-    {
+    TEST_PART {
         const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("fermata-takematch-318");
         dir.deleteRecursively(); dir.createDirectory();
         Project q;
@@ -16476,10 +16580,10 @@ int main()
         CHECK (tm.progress (&w).total == 3 && tm.progress (&w).ready == 2);                       // (one window asked for: on or not)
         tm.stop();
         dir.deleteRecursively();
-    }
+    } ();
 
     SECTION ("3.18.2 an id that means 'none' starts null (a juce::Uuid made without a value is a new RANDOM id, never null: the 3.17.2 fault)");
-    {
+    TEST_PART {
         CHECK (! juce::Uuid().isNull() && juce::Uuid::null().isNull());                  // (the fact the rest of this section rests on)
         CHECK (juce::Uuid (juce::String()).isNull());                                          // (an id missing from a file reads as null, not random ...)
         CHECK (! juce::Uuid (juce::String ("not an id")).isNull());                            // (... a garbled one reads as a junk id: "not found" wherever it is looked up, never "none")
@@ -16499,10 +16603,10 @@ int main()
         e.lanes.push_back (l);
         auto a1 = automationPlanFor (q, e), a2 = automationPlanFor (q, e, false, juce::Uuid::null());
         CHECK ((a1 == nullptr) == (a2 == nullptr) && (a1 == nullptr || a1->items.size() == a2->items.size()));
-    }
+    } ();
 
     SECTION ("3.18.2 a new project starts clean; a garbled cache file never asks for gigabytes");
-    {
+    TEST_PART {
         Project q;
         q.ignoredMissing.insert ("C:/gone/a.wav"); q.windowBounds["take:x"] = "1 2 3 4"; q.filesMoved = true;
         q.createDefaultDesign();
@@ -16524,10 +16628,10 @@ int main()
             CHECK (! t.loadFrom (in) && t.isEmpty());
         }
         dir.deleteRecursively();
-    }
+    } ();
 
     SECTION ("3.18.3 take matching keeps at most kResident fingerprints in memory; the others come back from the Analysis folder");
-    {
+    TEST_PART {
         const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("fermata-takematch-resident");
         dir.deleteRecursively(); dir.createDirectory();
         Project q; q.projectFile = dir.getChildFile ("R.fermata");
@@ -16558,10 +16662,10 @@ int main()
         CHECK (al != nullptr && tm.alignmentFor (ids[0], ids[1]) == al);                           // (kept by the files' keys, not by a pointer)
         tm.stop();
         dir.deleteRecursively();
-    }
+    } ();
 
     SECTION ("3.18.4 a narrow take still shows its bars: shorter forms, letters left off the end, and a bar number never cut in half");
-    {
+    TEST_PART {
         CHECK ((barsLabelForms (17, 39) == std::vector<juce::String> { "Bar 17 - 39", "17 - 39", "17-39", "17-", "17" }));
         CHECK ((barsLabelForms (5, 5) == std::vector<juce::String> { "Bar 5", "5" }) && barsLabelForms (5, 0).size() == 2 && barsLabelForms (0, 9).empty());
         CHECK (barsLabelForms (17, 39).front() == barsLabel (17, 39) && barsLabelForms (5, 0).front() == barsLabel (5, 0));
@@ -16593,10 +16697,10 @@ int main()
             CHECK (w7 (a) <= room && b.length() >= a.length());
             CHECK (w7 (fitLabel (lostForms, true, room, w7)) <= room && w7 (fitLabel (roomTone, true, room, w7)) <= room);
         }
-    }
+    } ();
 
     SECTION ("3.18.6 one minutes:seconds helper writes exactly what the five old ones wrote");
-    {
+    TEST_PART {
         // the old ones, as they were: the consonants (2 decimals), Find other versions (1), the comment flags, the Align window, the recording monitor
         const auto oldDecimals = [] (double seconds, int d) { const int m = (int) (seconds / 60.0); const double s = seconds - 60.0 * m; return juce::String (m) + ":" + (s < 10.0 ? "0" : "") + juce::String (s, d); };
         const auto oldFlags = [] (double seconds) { const auto t = (juce::int64) std::floor (juce::jmax (0.0, seconds)); return juce::String (t / 60) + ":" + juce::String (t % 60).paddedLeft ('0', 2); };
@@ -16617,10 +16721,10 @@ int main()
                 || timefmt::minSecText (t) != oldAlign (t) || timefmt::minSecText ((double) (int) t) != oldMonitor ((int) t)) { CHECK (false); break; }
         }
         CHECK (checked == 19 && timefmt::minSecText (-3.0) == "0:00" && timefmt::minSecText (125.0) == "2:05" && timefmt::minSecText (65.3, 1) == "1:05.3");
-    }
+    } ();
 
     SECTION ("3.19.0 Save this window: what the person kept of each window, what changed since, and going back to it (recordings since stay)");
-    {
+    TEST_PART {
         Project q; q.setInputCount (2); q.setOutputCount (2); q.tracks.clear();
         q.addTrack ("A", TrackFormat::Mono, 0); q.addTrack ("B", TrackFormat::Mono, 1);
         q.takeWindows.clear(); q.edits.clear();
@@ -16691,10 +16795,10 @@ int main()
         w.groups[0].dud = true; q.changed(); q.undoTick (false, true);
         CHECK (q.revertWindowToKept (w.id, juce::Uuid::null(), 48000.0, 512) && ! w.groups[0].dud);
         CHECK (q.undo() && w.groups[0].dud);
-    }
+    } ();
 
     SECTION ("3.20.0 the edit mixer's Match edit: strips of tracks not in the edit are hidden, those in it come back; a project-track edit shows all");
-    {
+    TEST_PART {
         Project q; q.setInputCount (4); q.setOutputCount (2); q.tracks.clear();
         for (auto* n : { "A", "B", "C", "D" }) q.addTrack (n, TrackFormat::Mono, 0);
         q.takeWindows.clear(); q.edits.clear();
@@ -16715,10 +16819,10 @@ int main()
         e.trackIds.clear();                                                      // an edit with no rows of its own uses every project track
         const auto all = q.matchMixerToEdit (m, e);
         CHECK (all.first == 0 && all.second == 2 && m.hiddenStrips.empty());
-    }
+    } ();
 
     SECTION ("3.21.1 a mixer nobody touched is not 'changed' at quit: plug-ins rewriting their saved data, automation and new tracks do not count");
-    {
+    TEST_PART {
         // a plug-in whose saved state is different every time it is asked (as many are: meters, analysis, a time stamp), with one real setting
         struct Restless : InsertProcessor
         {
@@ -16767,10 +16871,10 @@ int main()
         // going back, and the kept state following
         m.stripFor (A)->gainDb.set (-9.0f);
         CHECK (q.revertWindowToKept (m.id, juce::Uuid::null(), 48000.0, 512) && std::abs (m.stripFor (A)->gainDb.get()) < 1e-6f && q.windowsChangedSinceKept().empty());
-    }
+    } ();
 
     SECTION ("3.22.0 Edit in RX: files with handles and markers, the In RX piece, files coming back one track at a time, later saves, saved with the project, the save watch");
-    {
+    TEST_PART {
         const double sr = 48000.0; const juce::int64 S = 48000;
         auto dir = tmp.getChildFile ("EditInRx"); dir.deleteRecursively(); dir.createDirectory();
         // the source files: a float one (2 ch) and a 24-bit one (1 ch), 10 s each
@@ -16939,10 +17043,10 @@ int main()
             CHECK (sw.ready ({ look ("b", 2, 10), look ("a", 3, 10) }, seen).empty());                          // b back, just written
             CHECK (sw.ready ({ look ("b", 2, 10), look ("a", 3, 10) }, seen).size() == 2);                      // both, together
         }
-    }
+    } ();
 
     SECTION ("3.46.1 a file taken out of the project is deleted only once a save made WITHOUT it is on the disk (Noise mode's Undo)");
-    {
+    TEST_PART {
         // Noise mode's fixes are in the edit at once, so the automatic save writes them; Undo deleted their files there and then, and until the next save
         // (or for good, after "Quit without saving") the project file named audio that was gone.
         auto f = [] (const char* n) { return juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile (n); };
@@ -16965,10 +17069,10 @@ int main()
         td::OnceSavedBin never;                                         // no save at all (the program closes without one): nothing is ever handed back
         never.add ({ f ("e.wav") });
         CHECK (never.saved (0).empty() && never.size() == 1);
-    }
+    } ();
 
     SECTION ("3.23.0 the send dials leave out where the fader already sends: Main by default, the main Ext Bus back (first) when the fader goes elsewhere");
-    {
+    TEST_PART {
         Project q; q.setInputCount (4); q.setOutputCount (4); q.tracks.clear(); q.buses.clear();
         q.takeWindows.clear(); q.edits.clear();
         const auto A = q.addTrack ("A", TrackFormat::Mono, 0).id, B = q.addTrack ("B", TrackFormat::Mono, 1).id;
@@ -17006,10 +17110,10 @@ int main()
         CHECK (d.size() == 1 && d[0] == cans);
         CHECK (q.sendDialBuses (m, mainB).empty());
         juce::ignoreUnused (B);
-    }
+    } ();
 
     SECTION ("3.23.0 / 3.35.1 the time ruler: the shortest step whose labels are at least 64 px apart, never far more; the fainter lines divide it");
-    {
+    TEST_PART {
         using timefmt::rulerSteps;
         CHECK (rulerSteps (300.0).step == 0.5 && rulerSteps (300.0).minor == 0.25 && rulerSteps (100.0).step == 1.0 && rulerSteps (100.0).minor == 0.5);  // (close in: as before)
         CHECK (rulerSteps (30.0).step == 5.0 && rulerSteps (4.65).step == 15.0 && rulerSteps (4.65).minor == 5.0);       // (3.35.1: the edit of 6 1/2 minutes across a wide screen: every 15 s, not every minute)
@@ -17025,10 +17129,10 @@ int main()
             if (r.minor < r.step && (r.minor * pps < 10.0 || std::fmod (r.step, r.minor) != 0.0)) minorOk = false;
         }
         CHECK (apart && notTooFar && minorOk);
-    }
+    } ();
 
     SECTION ("3.23.0 a stereo track from two mono tracks: the files joined exactly, the takes and the edits' pieces follow, the mono tracks go");
-    {
+    TEST_PART {
         const double sr = 48000.0; const juce::int64 S = 48000;
         auto dir = tmp.getChildFile ("StereoJoin"); dir.deleteRecursively(); dir.createDirectory();
         juce::AudioFormatManager fm; fm.registerBasicFormats();
@@ -17233,10 +17337,10 @@ int main()
             // a snapshot that names neither track comes back as it is
             CHECK (stereojoin::joinedMix (vm, juce::Uuid(), juce::Uuid(), juce::Uuid()) == vm);
         }
-    }
+    } ();
 
     SECTION ("3.25.0 marks 1 / 2: dragging one never passes the other; Ctrl + Alt + click picks the marked tracks one by one");
-    {
+    TEST_PART {
         double in = 2.0, out = 5.0;
         moveMark (in, out, true, 3.0);  CHECK (in == 3.0 && out == 5.0);           // mark 1 later: the range is shorter
         moveMark (in, out, true, 7.0);  CHECK (std::abs (in - 4.999) < 1e-9);      // never past mark 2
@@ -17255,10 +17359,10 @@ int main()
         // the edit window's P marks every track (the tracks of an earlier Ctrl + Alt selection go)
         EditDef e; e.fixTracks = { t1 }; e.fixIn = 1.0; e.fixOut = 2.0;
         CHECK (! e.fixUses (t2));
-    }
+    } ();
 
     SECTION ("3.26.0 automation changed while an edit plays is heard at once: the new plan takes over between two blocks, and what only the old one drove is let go of");
-    {
+    TEST_PART {
         Project q; q.setInputCount (2); q.setOutputCount (2); q.tracks.clear(); q.buses.clear();
         const auto ta = q.addTrack ("A", TrackFormat::Mono, 0).id;
         const auto ob = q.addBus ("Stem", true).id;
@@ -17337,10 +17441,10 @@ int main()
             lanes[0].pts[0].time = 9500; CHECK (lanesSignature (lanes) != f);           // a point fixed in time: its time counts
             lanes.push_back (AutoLane()); CHECK (lanesSignature (lanes) != f);
         }
-    }
+    } ();
 
     SECTION ("3.26.0 Virtual Master stems: chosen buses come out as files of their own, rendered with the master, at the master's gain");
-    {
+    TEST_PART {
         Project sp; sp.projectFile = tmp.getChildFile ("StemTest.fermata");
         sp.setInputCount (2); sp.setOutputCount (2); sp.tracks.clear();
         const auto tv = sp.addTrack ("violin", TrackFormat::Mono, 0).id, tc = sp.addTrack ("cello", TrackFormat::Mono, 1).id;
@@ -17426,10 +17530,10 @@ int main()
             CHECK (d3.stemIds.empty() && ! none.toVar().hasProperty ("stems"));
         }
         folder.deleteRecursively();
-    }
+    } ();
 
     SECTION ("3.27.0 compressed waveforms: the drawn size only - quiet passages bigger, full level still full, the sign kept");
-    {
+    TEST_PART {
         CHECK (waveshape::exponentFor (0) == 1.0f && waveshape::exponentFor (9) == 1.0f);
         CHECK (waveshape::apply (0.3f, 1.0f) == 0.3f && waveshape::apply (-0.3f, waveshape::exponentFor (0)) == -0.3f);          // off: unchanged
         for (int k = 1; k <= 3; ++k)
@@ -17445,10 +17549,10 @@ int main()
         CHECK (waveshape::apply (ppp, waveshape::exponentFor (1)) < waveshape::apply (ppp, waveshape::exponentFor (2))
                && waveshape::apply (ppp, waveshape::exponentFor (2)) < waveshape::apply (ppp, waveshape::exponentFor (3)));
         CHECK (std::abs (waveshape::apply (ppp, waveshape::exponentFor (2)) - 0.158f) < 0.01f && std::abs (waveshape::apply (ppp, waveshape::exponentFor (3)) - 0.316f) < 0.01f);
-    }
+    } ();
 
     SECTION ("3.27.0 a control taken over by automation goes back where it was when its lane loses its points (deleted, or Ctrl+Z)");
-    {
+    TEST_PART {
         struct FakeFx : InsertProcessor
         {
             float val[2] { 0.25f, 0.5f };
@@ -17509,10 +17613,10 @@ int main()
         CHECK (sp.save (er));
         Project sq; CHECK (sq.load (sp.projectFile, er));
         CHECK (sq.edits.size() == 1 && sq.edits[0]->autoBefore.size() == 1 && std::abs (sq.edits[0]->autoBefore["k|fader|m"] + 4.5f) < 1e-4f);
-    }
+    } ();
 
     SECTION ("3.27.1 the third code sweep: a cut piece keeps waiting for its files; a fix never lands on a piece that is out; a fixed part forgets its program's file; the new join's curves");
-    {
+    TEST_PART {
         const double sr = 48000.0; const juce::int64 S = 48000;
         auto dir = tmp.getChildFile ("Sweep3"); dir.deleteRecursively(); dir.createDirectory();
         const auto srcA = makeConstWav (dir.getChildFile ("A.wav"), 0.2, 10);
@@ -17588,10 +17692,10 @@ int main()
             juce::String err; q.name = "Sweep3"; CHECK (q.save (err));
             Project q3; CHECK (q3.load (q.projectFile, err));
         }
-    }
+    } ();
 
     SECTION ("3.27.1 renaming a take moves every edit piece and guide onto the new file names; an undo never points a piece at a file that is gone");
-    {
+    TEST_PART {
         auto dir = tmp.getChildFile ("Rename"); dir.deleteRecursively(); dir.createDirectory();
         Project q; q.setInputCount (2); q.setOutputCount (2); q.tracks.clear(); q.takeWindows.clear(); q.edits.clear();
         q.projectFile = dir.getChildFile ("Rename.fermata");
@@ -17622,10 +17726,10 @@ int main()
         CHECK (q.undo (juce::Uuid::null()));
         auto* e2 = q.findEdit (e.id);
         CHECK (e2 != nullptr && e2->regions.size() == 1 && e2->regions[0].files[0].file.existsAsFile() && e2->regions[0].files[1].file.existsAsFile() && e2->guide.file.existsAsFile());
-    }
+    } ();
 
     SECTION ("3.27.1 the take window's piece bars come back with Ctrl+Z; a relink and a stereo join keep every window");
-    {
+    TEST_PART {
         Project q; q.setInputCount (2); q.setOutputCount (2); q.tracks.clear(); q.takeWindows.clear(); q.edits.clear();
         q.projectFile = tmp.getChildFile ("PieceBars.fermata");
         q.addTrack ("A", TrackFormat::Mono, 0);
@@ -17634,10 +17738,10 @@ int main()
         w.pieceBars = 52; q.changed(); q.undoTick (false, true);
         CHECK (q.undo (juce::Uuid::null()) && w.pieceBars == 40);
         CHECK (q.redo (juce::Uuid::null()) && w.pieceBars == 52);
-    }
+    } ();
 
     SECTION ("3.27.1 a plug-in added since a mixer was kept goes again when the mixer is put back (and Undo of a paste takes a pasted plug-in out again)");
-    {
+    TEST_PART {
         struct Plain : InsertProcessor
         {
             void prepare (double, int, int) override {}
@@ -17664,10 +17768,10 @@ int main()
         MixParts all; all.clearEmptySlots = true;
         q.applyMix (m, snap, 48000.0, 512, all);
         CHECK (m.stripFor (A)->slots[1].isLoaded() && ! m.stripFor (A)->slots[3].isLoaded() && told == 3);
-    }
+    } ();
 
     SECTION ("3.27.1 the Mastering renders: a render that cannot be stored is an error (never the old render passed off as new); renders of edits that are gone go; the list is written only when it changed");
-    {
+    TEST_PART {
         auto dir = tmp.getChildFile ("Renders3"); dir.deleteRecursively(); dir.createDirectory();
         MasterRenders store (dir);
         const juce::Uuid id1, id2;
@@ -17693,10 +17797,10 @@ int main()
         c["E/x"] = "2";
         MasterRenderParts d = a; d["E/new"] = "3";
         CHECK (masterRenderOnlyVolatileDiffers (a, b, id1) && ! masterRenderOnlyVolatileDiffers (a, c, id1) && ! masterRenderOnlyVolatileDiffers (a, d, id1) && ! masterRenderOnlyVolatileDiffers (d, a, id1));
-    }
+    } ();
 
     SECTION ("3.27.1 a cancelled DDP leaves the previous set whole (nothing half written in the person's folder)");
-    {
+    TEST_PART {
         std::vector<juce::File> files; std::vector<juce::int64> frames;
         juce::WavAudioFormat wavf;
         for (int i = 0; i < 2; ++i)
@@ -17718,10 +17822,10 @@ int main()
         CHECK (ddp::writeFileset (folder, dd, pq, files, juce::File(), nullptr, &cancel) == "Cancelled.");
         CHECK (ddp::verifyFileset (folder, rep) && folder.getChildFile ("IMAGE.DAT").getSize() == imageSize);
         CHECK (folder.getParentDirectory().findChildFiles (juce::File::findDirectories, false, "ddpcancel (writing)*").isEmpty());
-    }
+    } ();
 
     SECTION ("3.27.1 a damaged header that would hang or crash the reader is refused (thousands of channels; an AIFF with 0 bits); a fingerprint cache with a NaN rate is refused");
-    {
+    TEST_PART {
         juce::AudioFormatManager fm; registerAudioFormats (fm);
         // a WAV whose format chunk says 2000 channels of 24 bits
         auto wavHeader = [] (juce::uint16 channels, juce::uint16 bits)
@@ -17766,10 +17870,10 @@ int main()
             const auto f2 = tmp.getChildFile ("nan2.fpr"); f2.replaceWithData (mb.getData(), mb.getSize());
             takematch::Fingerprint b2; CHECK (! takematch::load (b2, f2));
         }
-    }
+    } ();
 
     SECTION ("3.27.1 numbers from a damaged project file stay finite: a fader at 1e400 or 'nan' does not reach the mixer, a sample count past 2^63 does not overflow");
-    {
+    TEST_PART {
         Project q; q.setInputCount (2); q.setOutputCount (2); q.tracks.clear(); q.takeWindows.clear(); q.edits.clear();
         q.projectFile = tmp.getChildFile ("Finite.fermata");
         const auto A = q.addTrack ("A", TrackFormat::Mono, 0).id;
@@ -17798,10 +17902,10 @@ int main()
         auto* st = q2.mixers.front()->stripFor (A);
         CHECK (std::isfinite (st->gainDb.get()) && st->gainDb.get() <= 60.0f && std::isfinite (st->pan.get()));
         CHECK (q2.edits.size() == 1 && q2.edits[0]->lanes.size() == 1 && q2.edits[0]->lanes[0].pts.size() == 1 && std::isfinite (q2.edits[0]->lanes[0].pts[0].value));
-    }
+    } ();
 
     SECTION ("3.27.1 a control another play's automation drives is not put back under it; the disk writer never stands still after an overrun; Play only waits for the files it uses");
-    {
+    TEST_PART {
         // the control: two edits with a fader lane on the same track of the same mixer; the first plays, the second's lane goes
         {
             Project q; q.setInputCount (2); q.setOutputCount (2); q.tracks.clear(); q.buses.clear();
@@ -17858,10 +17962,10 @@ int main()
             }
             CHECK (written.load() == offered);                                      // every frame offered reached the "disk": as audio, or as the silence owed for it
         }
-    }
+    } ();
 
     SECTION ("3.28.0 the spectrogram box: drawn from the top down it keeps its height when a side is grabbed; moving it keeps its size and stops at the ends; the note read-out");
-    {
+    TEST_PART {
         using boxedit::order; using boxedit::moveSpan;
         // the bug: drawn from top left (2.625 s, 6807 Hz) down to bottom right (2.954 s, 72 Hz)
         double ax = 2.625, ay = 6807.0, bx = 2.954, by = 72.0;
@@ -17898,10 +18002,10 @@ int main()
         CHECK (tuning::nearestNote (466.16, 440.0) == "Bb4");
         CHECK (tuning::nearestNote (0.0, 440.0).isEmpty() && tuning::nearestNote (-5.0, 440.0).isEmpty() && tuning::nearestNote (std::nan (""), 440.0).isEmpty());
         CHECK (tuning::nearestNote (72.0, 440.0) == "D2 -34 cents");                 // (D2 = 73.42 Hz)
-    }
+    } ();
 
     SECTION ("3.28.1 the Display Organiser places windows by their smallest size: a mixer that cannot be as narrow as its part keeps its right edge on the screen and the edit window makes room");
-    {
+    TEST_PART {
         // the case from the screen: 2560 wide, edit | mixer at 60 %, the mixer's smallest width 1096 > its 1024 part
         std::vector<PlacedWindow> w (2);
         w[0].x = 0; w[0].y = 47; w[0].w = 1536; w[0].h = 1000; w[0].minW = 700; w[0].minH = 480;
@@ -17932,10 +18036,10 @@ int main()
         CHECK (coveredFraction (0, 0, 2560, 500, { { 0, 500, 2560, 500 } }) == 0.0f);   // a take window below it: not covered
         CHECK (coveredFraction (0, 0, 2560, 1000, {}) == 0.0f);
         CHECK (std::abs (coveredFraction (0, 0, 1000, 1000, { { 0, 0, 500, 1000 } }) - 0.5f) < 0.03f);
-    }
+    } ();
 
     SECTION ("3.28.1 import onto the existing audio tracks: the files go on the project's tracks in order, mono on mono and stereo on stereo, whatever they are called");
-    {
+    TEST_PART {
         ImportPlan pl;
         auto add = [&pl] (const char* key, int ch) { ImportTrack t; t.key = key; t.name = key; t.channels = ch; pl.tracks.push_back (t); };
         add ("Piece2 mic 01", 1); add ("Piece2 mic 02", 1); add ("Piece2 AB", 2); add ("Piece2 mic 03", 1);
@@ -17950,10 +18054,10 @@ int main()
         // no project tracks at all: nothing mapped; a stereo file never goes on a mono track
         CHECK (existingTrackIndices ({}, pl).empty());
         CHECK (existingTrackIndices ({ 1, 1 }, pl).count ("Piece2 AB") == 0 && existingTrackIndices ({ 1, 1 }, pl).size() == 2);
-    }
+    } ();
 
     SECTION ("3.29.0 the selection as rectangles: boxes added and parts taken out; the room tone from the quietest moments of a box with music in it");
-    {
+    TEST_PART {
         using denoise::SelRect; using denoise::selectionRects; using denoise::selected;
         // one box
         auto r1 = selectionRects ({ SelRect { 1.0, 3.0, 100.0, 1000.0, true } });
@@ -18019,10 +18123,10 @@ int main()
             std::vector<float> tiny ((size_t) (0.15 * sr), 0.01f);
             CHECK (denoise::learnProfile ({ tiny }, sr, quiet).valid());
         }
-    }
+    } ();
 
     SECTION ("3.30.0 the offline jobs' threads scale with the machine: the processors less the audio's less one, never more than the items; every item done once, an error or a cancel stops the rest");
-    {
+    TEST_PART {
         using workers::threadsFor;
         CHECK (threadsFor (12, 24, 6) == 12 && threadsFor (40, 24, 6) == 17 && threadsFor (12, 14, 6) == 7);     // the studio PC: 24 threads, 6 reserved, one for the windows -> 17, so all 12 tracks at once (4.2.18: 40 tracks get all 17 - it stopped at 16); a 14-thread one: 7
         CHECK (threadsFor (12, 24, 0) == 12 && threadsFor (40, 24, 0) == 23);        // nothing reserved: 23, but never past the items (4.2.18: all 23 - it stopped at 16)
@@ -18051,10 +18155,10 @@ int main()
             CHECK (err == "Cancelled." && started.load() < 100);
         }
         CHECK (workers::forEach (0, [] (int) { return juce::String ("never"); }, [] { return false; }).isEmpty());
-    }
+    } ();
 
     SECTION ("3.30.1 the fourth sweep: an exception in a worker is an error, not the end of the program; the rectangles are as long in time as they can be; a neighbour without a size limit keeps a usable size; the memory cap");
-    {
+    TEST_PART {
         // (both of these ended the test program before 3.30.1)
         const auto e1 = workers::forEach (8, [] (int i) -> juce::String { if (i == 3) throw std::bad_alloc(); return {}; }, [] { return false; }, 4);
         CHECK (e1.contains ("memory"));
@@ -18078,10 +18182,10 @@ int main()
         std::vector<PlacedWindow> w (3);
         w[0] = { 0, 0, 533, 900, 0, 0 }; w[1] = { 533, 0, 534, 900, 0, 0 }; w[2] = { 1067, 0, 533, 900, 1096, 0 };
         CHECK (placeInCells (w, 0, 0, 1600, 900) == 1 && w[2].pright() == 1600 && w[2].pw == 1096 && w[1].pw >= 160 && w[1].px == 533 && w[0].pw == 504);     // (the left one ends where the mixer now starts)
-    }
+    } ();
 
     SECTION ("3.39.0 surround buses (part 1): the formats, the panner, the fold-downs, the plug-in channel order; the format in the project; slot layouts; the Atmos links left out of a render copy");
-    {
+    TEST_PART {
         using namespace td::surround;
         auto power = [] (const float* g, int n) { float t = 0; for (int i = 0; i < n; ++i) t += g[i] * g[i]; return t; };
         int nl = 0; const auto* lays = allLayouts (nl);
@@ -18238,10 +18342,10 @@ int main()
         }
         qm.busFor (verb)->slots[3].set (std::make_unique<Recorder> (juce::String()), 48000.0, 512);     // (one with no description: never re-created, never reported - as before)
         CHECK (q.pluginsMissingFrom (*q.cloneForRender (48000.0, 512), qm.id).isEmpty());
-    }
+    } ();
 
     SECTION ("3.39.0 surround buses (part 2): the engine - a 9.1.6 bus fed through the panner, folds, outputs per speaker and the headphone pair, delay compensation, meters, taps, plug-in positions, a wide bounce");
-    {
+    TEST_PART {
         using namespace td::surround;
         // a mono spot (input 0), a stereo pair (inputs 1-2), a 9.1.6 Int Bus (the reverb), a 7.1.4 Int Bus, a 9.1.6 + headphones Ext Bus, a stereo Ext Bus
         Project q;
@@ -18444,10 +18548,10 @@ int main()
             for (int v : seen) CHECK (v == 1);
         }
         CHECK (vst3Rank (juce::AudioChannelSet::wideRight) == 51 && vst3Rank (juce::AudioChannelSet::discreteChannel0) == -1);
-    }
+    } ();
 
     SECTION ("3.40.0 the post-fader slot: after the fader and the mute, only while the project's switch is on; the meters, the output and post-fader sends take it, pre-fader sends do not; its delay is compensated; saved under its own key");
-    {
+    TEST_PART {
         // a plug-in that remembers the loudest sample it was given (and halves the sound, so it shows where it sits), with a description so it is saved
         struct Probe : InsertProcessor
         {
@@ -18605,10 +18709,10 @@ int main()
             CHECK (sPair->slots[kPostSlot].isLoaded());
             sPair->slots[kPostSlot].clear (48000.0, 64);
         }
-    }
+    } ();
 
     SECTION ("3.40.0 fermata's own Dolby Atmos master (ADM BWF): the layouts, the axml against the profile's rules, the chna, the file's chunks, the PCM in the right tracks, RF64, the LFE low-pass, the names");
-    {
+    TEST_PART {
         using namespace td::adm; using surround::Spk;
         auto childrenNamed = [] (const juce::XmlElement* e, const char* tag) { int n = 0; for (auto* c : e->getChildWithTagNameIterator (tag)) { juce::ignoreUnused (c); ++n; } return n; };
         // the layouts: a 9.1.6 bus is the largest bed the profile allows that it holds whole - 7.1.2 (its top middles are the bed's Lts / Rts) - plus 6 objects
@@ -18837,7 +18941,7 @@ int main()
                 auto sample = [&] (int track, juce::int64 frame)
                 {
                     const size_t at = dataAt + ((size_t) frame * 26 + (size_t) track) * 3;
-                    const int v = (int) b[at] | ((int) b[at + 1] << 8) | ((int) ((juce::int8) b[at + 2]) << 16);
+                    const int v = (int) b[at] | ((int) b[at + 1] << 8) | ((int) ((juce::int8) b[at + 2]) * 65536);      // (times, not << 16: shifting a negative number left is not defined before C++20 - the address check's one report, 4.2.33)
                     return (float) v / 8388608.0f;
                 };
                 const juce::int64 mid = expectFrames / 2;
@@ -18903,10 +19007,10 @@ int main()
             auto level = [] (double hz) { LfeLowPass f; f.design (120.0, 48000.0); double pk = 0.0; for (int i = 0; i < 96000; ++i) { const double y = f.run (std::sin (2.0 * 3.14159265358979323846 * hz * i / 48000.0)); if (i > 48000) pk = juce::jmax (pk, std::abs (y)); } return 20.0 * std::log10 (pk); };
             CHECK (level (30.0) > -0.2 && level (120.0) > -3.5 && level (120.0) < -2.5 && level (1000.0) < -70.0);
         }
-    }
+    } ();
 
     SECTION ("3.50.0 volume areas: on top of the pieces' own levels, across joins, with the music; old changes turned into areas");
-    {
+    TEST_PART {
         const juce::int64 S = 48000;
         Project q; q.setInputCount (3); q.setOutputCount (2); q.tracks.clear(); q.buses.clear();
         const juce::Uuid tA = q.addTrack ("A", TrackFormat::Mono, 0).id, tB = q.addTrack ("B", TrackFormat::Mono, 1).id, tS = q.addTrack ("Spot", TrackFormat::Mono, 2).id;     // two tracks and a spot
@@ -19042,10 +19146,10 @@ int main()
             CHECK (takeOutGroup (E(), "g", a) && a.from == S * 8 && a.to == S * 13 && a.fadeIn == 0.5 && a.fadeOut == 0.5 && a.db.size() == 1 && std::abs (a.dbOf (tS) - 3.0f) < 0.01f);
             CHECK (p0.gains.empty() && p1.gains.size() == 1 && p1.gains[0].group.isEmpty() && p1.gains[0].role == 0 && std::abs (p1.gains[0].db[2] - 1.0f) < 0.01f && std::abs (p1.gains[0].db[0] - 1.0f) < 0.01f);
         }
-    }
+    } ();
 
     SECTION ("3.51.0 the conversation: the editor's answers saved, every version's comments in the listening copy where their music is now, one colour a person; an edit's score in the PDFs folder");
-    {
+    TEST_PART {
         using namespace editversions;
         const auto dir = tmp.getChildFile ("conversation"); dir.deleteRecursively(); dir.createDirectory();
         Project q; q.setInputCount (2); q.setOutputCount (2);
@@ -19181,10 +19285,10 @@ int main()
         CHECK (q.undo());
         auto* e3 = q.findEdit (e.id);
         CHECK (e3 != nullptr && e3->regions.size() == 3 && e3->score == "Lion full score.pdf" && e3->scoreTop == 4.0 && e3->feedback.size() == 1);
-    }
+    } ();
 
     SECTION ("3.52.0 a listening copy of a frozen version: its own pieces and its own mixer settings, rendered in the render's copy of the project; the edit as it is now is not touched");
-    {
+    TEST_PART {
         const auto dir = tmp.getChildFile ("frozencopy"); dir.deleteRecursively(); dir.createDirectory();
         Project mp; mp.projectFile = dir.getChildFile ("Frozen.fermata");
         mp.setInputCount (2); mp.setOutputCount (2); mp.tracks.clear();
@@ -19367,10 +19471,10 @@ int main()
             if (two.size() == 2 && two[0].notes.size() == 2 && two[1].notes.size() == 1) CHECK (two[0].notes[1].id == "r1" && std::abs (two[0].notes[1].seconds - 7.0) < 1.0e-6 && two[1].notes[0].id == "c2" && std::abs (two[1].notes[0].seconds - 9.0) < 1.0e-6);
             CHECK (one.size() == 1 && one[0].version == 1 && one[0].current && one[0].notes.size() == 1 && one[0].notes[0].id == "c1" && std::abs (one[0].notes[0].seconds - 4.0) < 1.0e-6);
         }
-    }
+    } ();
 
     SECTION ("3.56.0 MIDI timecode: quarter frames read back to the time they were sent at, 29.97 told from 30 by speed, a locate, LTC made to follow it");
-    {
+    TEST_PART {
         // drop-frame numbering both ways, across the tenth-minute rule
         bool same = true;
         for (long long n = 0; n < 2589408LL && same; n += 997) { int h, m, s, f; timecodeFields (n, 30, true, h, m, s, f); same = frameIndexOf (h, m, s, f, 30, true) == n; }
@@ -19445,10 +19549,10 @@ int main()
             }
             CHECK (close);
         }
-    }
+    } ();
 
     SECTION ("3.67.0 MIDI timecode, the timing: a steadied block clock, a source that drifts followed without a break, a jump followed, a late message not taken for one, the offset measured");
-    {
+    TEST_PART {
         const double fps = 25.0;
         // the blocks' clock: now() read 0 to 1.5 ms late at every block comes out steady, a clock 0.01% fast is followed, a 100 ms gap is taken at once
         {
@@ -19625,10 +19729,10 @@ int main()
             CHECK (std::abs (mtc::daySpan (a.positionSeconds(), b.positionSeconds()) - 0.012) < 0.0001);
             CHECK (dec.frames().size() > 1495 && analyseLtc (dec.frames(), sr).jumps == 0 && std::abs (analyseLtc (dec.frames(), sr).fps - 25.0) < 0.001);
         }
-    }
+    } ();
 
     SECTION ("3.57.0 an import laid out like a take window: each mic onto the track it went on there (renamed, made stereo), and a window's takes moved onto another window's tracks");
-    {
+    TEST_PART {
         using namespace tracklayout;
         auto SL = [] (const juce::Uuid& t, int side) { Slot x; x.track = t; x.side = side; return x; };
         // the names as compared
@@ -19861,10 +19965,10 @@ int main()
             CHECK (q.findEdit (eid) != nullptr && q.findEdit (eid)->regions[0].files.size() == 3);
             CHECK (q.trackHasAudio (l2) && q.trackHasAudio (r2));
         }
-    }
+    } ();
 
     SECTION ("3.58.0 buses and VCAs moved sideways among a mixer's strips: the order, a drag, back again, the strip it follows going, saved");
-    {
+    TEST_PART {
         Project q;
         q.setInputCount (8); q.setOutputCount (4);
         q.tracks.clear();
@@ -19982,10 +20086,10 @@ int main()
             const auto o = order (itemsOf (q, mq), circle);
             CHECK (o.size() == itemsOf (q, mq).size() && indexOf (o, ib2) >= 0 && indexOf (o, vId) >= 0);
         }
-    }
+    } ();
 
     SECTION ("3.59.0 the live feed for WaveColour while recording: the ring, falling behind, silence, and a take's feed matching its file");
-    {
+    TEST_PART {
         // the ring on its own
         AudioEngine::LiveFeed f;
         f.prepare (48000.0, juce::File());
@@ -20076,10 +20180,10 @@ int main()
                 CHECK (worst < 1e-5);                                        // (24-bit in the file)
             }
         }
-    }
+    } ();
 
     SECTION ("3.60.0 automation snap: on by default, saved only when off, kept by a reload; a point put on the line changes nothing it plays");
-    {
+    TEST_PART {
         auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("fermata_test_snap");
         dir.deleteRecursively(); dir.createDirectory();
         Project q;
@@ -20134,10 +20238,10 @@ int main()
         CHECK (worst < 1e-4f);
         CHECK (std::abs (copy.valueAt ((juce::int64) 25 * 48000, 0.0f) + 6.0f) < 1e-4f);     // (half way from -3 to -9)
         dir.deleteRecursively();
-    }
+    } ();
 
     SECTION ("3.60.0 stereo-linked preamps: the right takes the left's settings, either one sets both, unlinking, saved, a second pair replaces the first");
-    {
+    TEST_PART {
         struct Recorder : PreampDriver
         {
             std::vector<std::pair<int, PreampSettings>> sent;
@@ -20183,10 +20287,10 @@ int main()
         CHECK (q.inputs[6].preamp.gainDb == 40.0f);                          // unlinked: only its own
         q.preampDriver = std::make_shared<NullPreampDriver>();
         dir.deleteRecursively();
-    }
+    } ();
 
     SECTION ("3.62.0 import source tracks to project folders: audio played from outside the folder copied in (checked), the project pointed at the copies, the originals untouched");
-    {
+    TEST_PART {
         auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("fermata_test_gather");
         dir.deleteRecursively(); dir.createDirectory();
         const auto outside = dir.getChildFile ("Elsewhere"); outside.getChildFile ("Other").createDirectory();
@@ -20285,10 +20389,10 @@ int main()
         Project other; other.projectFile = dir.getChildFile ("H").getChildFile ("H.fermata");
         CHECK (gather::apply (other, pl) == 0);
         dir.deleteRecursively();
-    }
+    } ();
 
     SECTION ("3.68.0 video: the file's timecode track, a Sony XML file, LTC on the camera's sound, placing by timecode, lining up by sound, saved with the edit");
-    {
+    TEST_PART {
         using namespace videosync;
         auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("fermata_test_video");
         dir.deleteRecursively(); dir.createDirectory();
@@ -20486,10 +20590,10 @@ int main()
             CHECK (! q.undoText (e2).contains ("\"video") && ! q.undoText (e2).contains ("showVideo"));
         }
         dir.deleteRecursively();
-    }
+    } ();
 
     SECTION ("3.68.0 video: the camera's sound heard with the edit - a track of its own in the play, any rate, onto the outputs after the mixers");
-    {
+    TEST_PART {
         const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("fermata_camsound_test");
         dir.deleteRecursively(); dir.createDirectory();
         const double pi2 = juce::MathConstants<double>::twoPi;
@@ -20627,7 +20731,45 @@ int main()
             e.stopPlayback();
         }
         dir.deleteRecursively();
-    }
+    } ();
+
+    SECTION ("4.2.33: a take's file is looked at once more when it has been finished");
+    TEST_PART {
+        using wavrepair::Finished;
+        auto dir = tmp.getChildFile ("finished"); dir.deleteRecursively(); dir.createDirectory();
+        const auto f = makeConstWav (dir.getChildFile ("take.wav"), 0.25, 2);                   // 2 s, mono, 24 bit: 96000 frames, 3 bytes each
+        CHECK (wavrepair::inspect (f, false).ok && wavrepair::inspect (f, false).frames == 96000 && ! wavrepair::inspect (f, false).wasBroken);
+        auto c = wavrepair::checkFinished (f, 96000, 1, 0);
+        CHECK (c.held == Finished::whole && c.frames == 96000);                                  // as it was written
+        CHECK (wavrepair::checkFinished (dir.getChildFile ("not there.wav"), 0).held == Finished::whole);     // nothing was recorded: not looked at
+        // the final header did not reach the disk: every byte of audio is there, the header says a second less -> put right, nothing is missing
+        juce::MemoryBlock good; CHECK (f.loadFileAsData (good));
+        auto bytes = good;
+        int dataAt = -1; for (int i = 12; i + 8 < 4096 && i + 8 < (int) bytes.getSize(); ++i) if (std::memcmp ((const char*) bytes.getData() + i, "data", 4) == 0) { dataAt = i; break; }
+        CHECK (dataAt > 0);
+        if (dataAt > 0)
+        {
+            const juce::uint32 less = 48000u * 3u;
+            auto* d = (unsigned char*) bytes.getData() + dataAt + 4;
+            d[0] = (unsigned char) (less & 0xff); d[1] = (unsigned char) ((less >> 8) & 0xff); d[2] = (unsigned char) ((less >> 16) & 0xff); d[3] = (unsigned char) ((less >> 24) & 0xff);
+            CHECK (f.replaceWithData (bytes.getData(), bytes.getSize()) && wavrepair::inspect (f, false).frames == 48000);
+            c = wavrepair::checkFinished (f, 96000, 1, 0);
+            CHECK (c.held == Finished::mended && c.frames == 96000);
+            CHECK (wavrepair::inspect (f, false).frames == 96000 && ! wavrepair::inspect (f, false).wasBroken);
+            CHECK (wavrepair::checkFinished (f, 96000, 1, 0).held == Finished::whole);          // (looked at again: nothing to do)
+        }
+        // the end of the file is not there (the drive filled, or went, while the last of it was written): 10,000 frames short
+        CHECK (f.replaceWithData (good.getData(), good.getSize() - 30000));
+        c = wavrepair::checkFinished (f, 96000, 1, 0);
+        CHECK (c.held == Finished::cutShort && c.frames == 86000);
+        CHECK (wavrepair::inspect (f, false).frames == 86000 && ! wavrepair::inspect (f, false).wasBroken);     // (and what is there plays: its header says so now)
+        // the file cannot be read at all: tried again, then said
+        f.replaceWithText ("this is not audio, though it is long enough to be taken for the start of a file");
+        CHECK (wavrepair::checkFinished (f, 96000, 2, 1).held == Finished::unreadable);
+        f.deleteFile();
+        CHECK (wavrepair::checkFinished (f, 96000, 2, 1).held == Finished::unreadable);
+        dir.deleteRecursively();
+    } ();
 
     std::printf (failures == 0 ? "\nALL TESTS PASSED\n" : "\n%d FAILURE(S)\n", failures);
     return failures == 0 ? 0 : 1;

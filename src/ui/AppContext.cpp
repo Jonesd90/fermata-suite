@@ -736,7 +736,7 @@ void AppContext::autosaveIfIdle()
     // happens on a thread of its own, so a save never holds anything up now - this only keeps even the snapshot out of the way.
     if (saveHold > 0) return;                                               // (a preview's files are in the take's file list: not what the project file should say)
     if (skipFinalSave || closingProgram) return;                              // (3.91.0: nothing more goes into the backup once the program is closing)
-    if (! project.backupDirty.load() || project.projectFile == juce::File() || backupQuestionOpen) return;     // (3.91.0: the automatic save is the backup's; not while the question about an older backup is open)
+    if (! project.backupDirty.load() || project.projectFile == juce::File() || backupAwaitsAnswer()) return;     // (3.91.0: the automatic save is the backup's; not while the question about an older backup is open)
     if (engine.isRecording()) return;                                    // never while recording (Record and Stop save at once)
     if (saver != nullptr && saver->isBusy()) return;
     const auto now = juce::Time::getMillisecondCounter();
@@ -1347,6 +1347,18 @@ bool AppContext::saveNow (bool quick, juce::String* errorOut, bool keepAll)
         return false;
     }
     if (project.projectFile == juce::File()) return true;
+    // 4.2.33 (the whole-program check, saving): NO automatic save while the question about a newer backup is still open. The first automatic
+    // save of a session clears what the session before left in the backup folder and writes the project as it is now (Project::
+    // prepareBackupSave) - and while that question is unanswered, the backup folder holds the only copy of everything done since the last
+    // save. The 30-second autosave has waited for the answer since 3.91.0; the automatic saves that come "at once" did not: the one after a take
+    // (recorded from a remote or a controller while the question was on the screen), after the project's sample rate is chosen (asked at the
+    // same moment as the backup question, and answered first), after a new window is made. Any of them left "Open the backup" opening the
+    // last save. The save is not lost: the project stays marked, and the autosave writes it once the question has been answered.
+    if (quick && backupAwaitsAnswer())
+    {
+        if (! backupHoldLogged) { backupHoldLogged = true; juce::Logger::writeToLog ("Automatic save held back: the question about the newer backup has not been answered yet"); }
+        return true;
+    }
     lastAutosaveMs = juce::Time::getMillisecondCounter();
     if (saver != nullptr) saver->drain();                // (what the saver has finished is taken in first: a failed save is written again)
     bool ok = true;
@@ -1831,9 +1843,9 @@ bool AppContext::openBackupProject (const juce::File& bak)
     return openProject (target);
 }
 
-void AppContext::offerNewerBackup()
+void AppContext::offerNewerBackup (const juce::String& couldNot)
 {
-    if (project.projectFile == juce::File() || ! project.backupIsNewer()) return;
+    if (project.projectFile == juce::File() || ! project.backupIsNewer()) { backupQuestionOpen = false; return; }
     const auto file = project.projectFile;
     const auto when = project.backupProjectFile().getLastModificationTime(), saved = file.getLastModificationTime();
     juce::Logger::writeToLog ("Opening: an automatic backup newer than the project was found (" + when.toString (true, true) + "; the project was saved " + saved.toString (true, true) + ")");
@@ -1841,9 +1853,13 @@ void AppContext::offerNewerBackup()
     // recordings placed in their take windows, or left on the disk only
     const int newTakes = project.takesOnlyInBackup();
     juce::Logger::writeToLog ("Opening: the backup has " + juce::String (newTakes) + " take(s) recorded after the last save");
-    backupQuestionOpen = true;
+    backupQuestionFor = project.projectFile; backupQuestionOpen = true; backupHoldLogged = false;
     auto box = juce::MessageBoxOptions().withIconType (juce::MessageBoxIconType::QuestionIcon).withTitle ("A newer automatic backup");
-    const juce::String head = "Fermata was not closed properly last time, or was ended before this project was saved.\n\n"
+    // 4.2.33: when "Open the backup" could not be done (a file of the backup that cannot be read just now, a drive that refuses the writing),
+    // the question is asked again with the reason at its head - the error used to be shown and the question was
+    // over, and the next automatic save, a minute later, cleared the backup that had just been asked for.
+    const juce::String head = (couldNot.isNotEmpty() ? "THE BACKUP COULD NOT BE PUT IN PLACE:\n" + couldNot + "\n\nYou can try again, or keep your last save.\n\n" : juce::String())
+                              + "Fermata was not closed properly last time, or was ended before this project was saved.\n\n"
                               "Your last save: " + saved.toString (true, true, false) + "\nThe automatic backup: " + when.toString (true, true, false) + "\n\n";
     if (newTakes > 0)
         box = box.withMessage (head + juce::String (newTakes) + (newTakes == 1 ? " take was" : " takes were") + " recorded after your last save. Nothing recorded is lost: the audio is on the disk.\n\n"
@@ -1865,7 +1881,13 @@ void AppContext::offerNewerBackup()
                                       {
                                           waitForSaves();
                                           juce::String err;
-                                          if (! Project::putBackupInPlace (file, err)) { showError ("Open the backup", "The backup could not be put in place, so the project is as you last saved it.\n\n" + err); return; }
+                                          if (! Project::putBackupInPlace (file, err))
+                                          {
+                                              juce::Logger::writeToLog ("The newer backup could not be put in place (asked again): " + err);
+                                              backupQuestionFor = file; backupQuestionOpen = true;       // (no automatic save in between: it would clear the backup)
+                                              juce::MessageManager::callAsync ([this, file, err, alive] { if (*alive && project.projectFile == file) offerNewerBackup (err); });
+                                              return;
+                                          }
                                           juce::Logger::writeToLog ("The newer backup was put in place of the project and is opened");
                                           project.dirty = false; project.backupDirty = false;
                                           openProject (file);
@@ -1976,7 +1998,12 @@ bool AppContext::openProject (const juce::File& file)
     openSteps = &steps;
     struct ClearSteps { AppContext& a; ~ClearSteps() { a.openSteps = nullptr; } } clearSteps { *this };
     bouncedAnsweredFor.clear();                      // (4.1.0: the question about the bounce folder's name has had its answer for this opening)
+    backupQuestionOpen = false;
     if (! project.load (file, err)) { showError ("Could not open project", err); return false; }
+    // 4.2.33: from this moment - not from the moment the question is drawn, a little later - no automatic save may touch the backup folder if it
+    // holds a backup newer than the project (see saveNow). Reading the project can itself mark it as changed (a take that was still being
+    // recorded when the program stopped gets its markers back: exactly the case in which there is a newer backup).
+    backupQuestionFor = project.projectFile; backupQuestionOpen = project.backupIsNewer(); backupHoldLogged = false;
     const auto tRead = juce::Time::getMillisecondCounterHiRes();
     openStep ("project files read and set up (tracks, mixers, plug-ins)");
     project.insertFactory = realFactory;
@@ -2066,7 +2093,7 @@ bool AppContext::openProject (const juce::File& file)
     }
     juce::MessageManager::callAsync ([this]
     {
-        if (! hasProject()) return;
+        if (! hasProject()) { backupQuestionOpen = false; return; }
         offerNewerBackup();                              // (3.91.0)
         if (project.audioRate() <= 0.0) askProjectRate ("This project has no sample rate yet. Choose the rate its takes will be recorded at.");
         else offerDeviceRate();

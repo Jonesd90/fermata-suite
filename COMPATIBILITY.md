@@ -461,3 +461,12 @@ copies it like everything else, which is fine.
     `AudioEngine::ltcMidiInOffset`, `PlaybackSession::getShuttleSpeed`, `Turn::toLevel` (`ScoreBars.h`), `aafwrite::auidBytes (String)`,
     `WaveColorCache::sizeQuestionsAsked`, `wavestore::loadThumbnail`; `src/ui/FermataLookAndFeel.h` - one line with two equal branches.
     `tools/tool-checks.sh`: the test programs of the address and thread checks are compiled at -O0 -g1.
+  - Still contract 3 (fermata 4.2.33, fermata:Live 0.10.62): nothing in the project file changed. The whole-program check, part 2
+    (recording and saving), in shared files: `src/core/WavRepair.h` - `wavrepair::checkFinished` (a finished take's file is looked at
+    once more: whole, header put right, cut short, or unreadable); `src/core/AudioEngine.cpp/.h` - the finisher calls it for every
+    track of a take (`Finishing::endNote`, `Finishing::rate`); a file that is short or unreadable is reported through the existing
+    "stopped taking data while it was finished" path. `src/core/FileSync.h` - `filesync::readTextPatiently`: a file that is there, is
+    not empty and reads as nothing is asked for again (three tries, 150 ms apart) before `readJsonWithBackup` takes it as damaged;
+    fermata:Live reads its own files through the same function. `src/core/Project.cpp` - `Project::putBackupInPlace` reads and checks
+    the whole backup before it writes anything. `tests/core_test.cpp` is split into 265 functions (`TEST_PART`); `tools/tool-checks.sh`
+    is as it was before 4.2.32 again.

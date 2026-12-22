@@ -537,6 +537,84 @@ public:
             // 4.2.32 (the whole-program check: "use less processing power for the same result"): what the program costs while NOTHING happens -
             // a take window, an edit window and a mixer open, nothing playing, nobody touching it. The processor time the whole program (every
             // thread) uses over 20 s is written to the log, so a change can be measured against the build before it. (FIT_ONLY=idle.)
+            // 4.2.33 (the whole-program check, saving): while a backup newer than the project waits for the person's answer, no automatic save may
+            // write into the backup folder - the first of a session clears it. A copy of the project is given a newer backup by hand (the
+            // project's own file, a window file that only the backup has, and a window file that is EMPTY - one that cannot be read) and is
+            // opened as the program opens a project, and then: (1) from the moment the project is read the hold is on; (2) an automatic save
+            // asked for now - as the one after a take is - writes nothing, and the backup's files are as they were; (3) "Open the backup" is
+            // pressed: it is refused because of the empty file, the project's file is as it was, the question is asked again with the
+            // reason, and the hold is still on; (4) "keep my last save" is answered and the hold lets go; (5) the next automatic save is
+            // written. The project the check began with is opened again at the end. (A copy, because opening a project saves the one that is
+            // open first, and that save - rightly - clears the open project's own backup.)
+            add ("backup-held", [this]
+            {
+                auto& p = app.project;
+                const auto orig = p.projectFile;
+                juce::String err; app.saveNow (false, &err, true); app.waitForSaves();
+                const auto copyDir = orig.getParentDirectory().getSiblingFile (orig.getParentDirectory().getFileName() + " backup-held");
+                copyDir.deleteRecursively();
+                const bool copied = orig.getParentDirectory().copyDirectoryTo (copyDir);
+                const auto file = copyDir.getChildFile (orig.getFileName());
+                const auto bDir = copyDir.getChildFile (td::Project::kBackupFolderName);
+                const auto b = bDir.getChildFile (file.getFileName());
+                const auto only = bDir.getChildFile ("Edit Windows").getChildFile ("only in the backup.fmedit");
+                const auto empty = bDir.getChildFile ("Edit Windows").getChildFile ("cut off.fmedit");
+                bDir.deleteRecursively(); only.getParentDirectory().createDirectory();
+                juce::Thread::sleep (1100);                                  // (a file time a whole second after the project's)
+                const bool made = copied && b.replaceWithText (file.loadFileAsString()) && only.replaceWithText ("{}") && empty.replaceWithText ("");
+                const auto bWas = b.loadFileAsString(), fileWas = file.loadFileAsString();
+                const bool opened = app.openProject (file);
+                const bool heldAtOnce = app.backupAwaitsAnswer();
+                p.markDirty();
+                app.saveNow (true);
+                // answers the backup's question with the given button (1 = "Open the backup", 0 = the last button, "keep my last save") and every other box with 0
+                auto answer = [] (int button)
+                {
+                    int questions = 0;
+                    for (int i = juce::ModalComponentManager::getInstance()->getNumModalComponents(); --i >= 0;)
+                        if (auto* c = juce::ModalComponentManager::getInstance()->getModalComponent (i))
+                        {
+                            const bool q = c->getName().containsIgnoreCase ("automatic backup");
+                            if (q) ++questions;
+                            c->exitModalState (q ? button : 0);
+                        }
+                    return questions;
+                };
+                juce::Timer::callAfterDelay (1500, [this, orig, copyDir, file, fileWas, b, only, bWas, made, opened, heldAtOnce, answer]
+                {
+                    app.waitForSaves();
+                    const bool untouched = only.existsAsFile() && b.loadFileAsString() == bWas && app.project.backupDirty.load();
+                    const int asked = answer (1);                                               // "Open the backup"
+                    juce::Timer::callAfterDelay (800, [this, orig, copyDir, file, fileWas, b, only, bWas, made, opened, heldAtOnce, untouched, asked, answer]
+                    {
+                        // refused: nothing of the project changed, the backup still there, the question open again, the hold still on
+                        const bool refused = file.loadFileAsString() == fileWas && app.project.projectFile == file && only.existsAsFile() && b.loadFileAsString() == bWas
+                                             && app.backupAwaitsAnswer();
+                        const int askedAgain = answer (0);                                       // "Keep my last save"
+                        juce::Timer::callAfterDelay (600, [this, orig, copyDir, b, only, made, opened, heldAtOnce, untouched, asked, refused, askedAgain]
+                        {
+                            const bool letGo = ! app.backupAwaitsAnswer();
+                            app.project.markDirty();
+                            app.saveNow (true);
+                            juce::Timer::callAfterDelay (1500, [this, orig, copyDir, b, only, made, opened, heldAtOnce, untouched, asked, refused, askedAgain, letGo]
+                            {
+                                app.waitForSaves();
+                                const bool writtenAfter = b.existsAsFile() && ! only.existsAsFile();
+                                const bool ok = made && opened && heldAtOnce && untouched && asked == 1 && refused && askedAgain == 1 && letGo && writtenAfter;
+                                juce::Logger::writeToLog (juce::String ("check: backup-held - a newer backup made by hand: ") + (made ? "yes" : "NO") + "; the project opened: " + (opened ? "yes" : "NO")
+                                                          + "; automatic saves held from the moment it was read: " + (heldAtOnce ? "yes" : "NO")
+                                                          + "; an automatic save asked for while the question was open left the backup as it was: " + (untouched ? "yes" : "NO")
+                                                          + "; the question was there (" + juce::String (asked) + ") and \"Open the backup\", with a file of the backup that cannot be read, changed nothing and kept the hold: " + (refused ? "yes" : "NO")
+                                                          + "; the question was asked again (" + juce::String (askedAgain) + "), answered, and the hold let go: " + (letGo ? "yes" : "NO")
+                                                          + "; the next automatic save was written: " + (writtenAfter ? "yes" : "NO") + " - " + (ok ? "as it should be" : "WRONG"));
+                                app.project.forgetBackup();
+                                app.openProject (orig);
+                                copyDir.deleteRecursively();
+                            });
+                        });
+                    });
+                });
+            }, {}, false, 9000);
             add ("idle", [this, take, edit, mixer]
             {
                 if (app.showTakeWindow) app.showTakeWindow (take);

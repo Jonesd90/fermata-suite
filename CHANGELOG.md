@@ -6,6 +6,115 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.2.33
+Built 22 December 2026 (the conversation for both programs; built with Claude Fable). The second part of the check of the whole program:
+recording and saving read closely, the test file split so that the memory and thread checks run over all of it again, and the six
+pre-delivery checks on the finished code.
+
+Asked for on 22 December 2026: "Carry on, include the checks"
+
+**How it was.** Part 1 (4.2.32) ran the automatic checks over everything and read the audio thread, playback, the background threads,
+starting and closing. Two things were left over from it: the memory check and the thread check could not get through the core tests,
+because the test file had grown into one function of 20,000 lines that those tools could not compile in an hour; and the readers' fuzz
+test and the long-session test had not been run. This part is the second of the plan's nine areas (`docs/CODE-SWEEP-BRIEF.md`):
+everything between the audio arriving and the files being safe on the disk - the take's writer and its end, the second drive's copy, a
+device that stops under a take, the save and its window files, the automatic backup and its question, a project that is opened after
+fermata was stopped, the copy of a project, the search for moved files.
+
+### What was found, most serious first
+- **A newer automatic backup could be cleared before you had answered the question about it.** When fermata was stopped without a save,
+  the next opening asks "A newer automatic backup - open it, or keep your last save?". The automatic save every minute waited for that
+  answer, but the automatic saves that are made AT ONCE did not: after a take, after the project's sample rate is chosen (that question
+  comes up at the same moment, and is answered first), after a new window, after a save in the background. The first automatic save of a
+  session clears what the session before left in the backup folder - so "Open the backup" or "Last save + new recordings", answered a
+  moment later, could find nothing there. And one case needed no click at all: a take that was still being recorded when fermata
+  stopped gets its markers back as the project is read, which marks the project as changed - exactly when there is a newer backup. Now
+  no automatic save of any kind is made from the moment the project has been read until the question is answered (the log says
+  "Automatic save held back" once). A save you make yourself is as before.
+- **"Open the backup" with a backup file that could not be read.** Each file of the backup was read and written over the project's file
+  in one go, with no look at what had been read. A backup file that could not be read just then (held by another program, a drive that
+  had gone) or that was cut off by the very stop that made the backup necessary came back as an empty text, and that was written over
+  the good file. Nothing was lost - the file it replaced is kept beside it as .bak, and the next opening falls back to it with a note -
+  but you had asked for the backup and got a patchwork. Now the whole backup is read first, and nothing is put in place unless all of
+  it read properly; the message names the file and says that nothing was changed.
+- **And the question is asked again when the backup could not be put in place.** The error used to be shown and the question was over;
+  a minute later the automatic save cleared the backup that had just been asked for. Now the same question comes back with the reason
+  at its head ("THE BACKUP COULD NOT BE PUT IN PLACE: ..."): try again, or keep your last save.
+- **A take's file was never looked at again once it had been finished.** While a take is recorded every write is checked, and a file
+  that refuses data is reported at once. But the last step - the last buffered sound, and the header that says how long the file is -
+  was taken on trust: a file that fails while it is being closed says nothing. Now each file is looked at once more when its take has
+  been finished (it takes milliseconds, on the background thread that finishes takes, never the audio thread). As long as it should be:
+  nothing more. Header behind the sound (the sound is all there): the header is put right, and the log says so. Shorter than what was
+  written, or not readable: the take is marked cut short and you are told at once, as for any file that stops taking data - while the
+  players are still there - with the log saying how many seconds the file holds of how many were written.
+- **A project file that another program was holding for a moment was taken as damaged.** A file that is there and not empty but reads
+  as nothing is being held - a virus scanner, a cloud folder's own program - not damaged. fermata took it as damaged at once: it loaded
+  the save before it and put the good file aside as ".damaged" (nothing lost, and a note said so, but you were working from the older
+  save). Now such a file is asked for again, twice, a moment apart, before that is believed. The same for the files of a backup.
+
+### Read closely and found sound
+- The take's writer: the buffer between the audio thread and the disk, what happens when the disk falls behind (the gap is counted,
+  marked and written as silence of the right length), a write that fails, the header written during the take so that a stopped
+  recording keeps its sound; the end of a take; the second drive's copy and how it catches up.
+- The audio device stopping, or coming back at another rate, under a take.
+- The save: the picture taken on the message thread and written on another; every file written beside the old one and checked before
+  it takes its place; the old one kept as .bak; a write that fails half way; which window files a save writes at all.
+- **Every value a save writes is read back, and no change to a take window or an edit is missed by a save.** A window's file is only
+  written when the window has changed, which is judged from a fingerprint of the window - a value that the fingerprint leaves out would
+  be a change that is silently not saved. Every saved value of a take window and of an edit (159 of them) was changed one at a time:
+  each one either moves the fingerprint or is a value that loading sets right anyway (13). This is now a permanent test, so a value
+  added later cannot be left out without the tests saying so. Saving a project that has just been opened writes the same files again.
+- Opening a project after a stop: recordings that were cut off are found and their headers put right; a take's markers and notes come
+  back; the automatic backup's takes are found and can be placed.
+- Saving a copy of a project (every file is read back and compared before the copy is called good) and the search for audio files
+  that have been moved.
+- No left-over code was found in this area, and nothing worth making lighter: the recording path already does one pass over the
+  sound, off the audio thread.
+
+### The tests
+- **The test file is checkable again.** `tests/core_test.cpp` was one function of 20,000 lines; each of its 265 parts is now a function
+  of its own. What is tested is the same, in the same order. The memory check now compiles the file in under nine minutes, at the
+  tool's normal settings, so the stop-gap in `tools/tool-checks.sh` from 4.2.32 is taken out again (the file is as it was before).
+- New tests: the finished take's file (whole; nothing recorded; header behind the sound - put right; 30,000 bytes short - cut short,
+  with what it holds; not a sound file; missing); a backup with a window file that is empty, blank, cut off half way or not a project
+  file at all, and a backup whose project file is cut off - refused each time, the project's own files exactly as they were, the backup
+  still there - and whole again: put in place as before; a file that reads as nothing twice and then reads - read at the third asking;
+  one that never reads - given up after three; an empty or missing file - not waited for; every saved value changed one at a time.
+- A new self-check in the off-screen program (`backup-held`): a project with a newer backup, one of whose files cannot be read, is
+  opened - automatic saves are held from the moment it is read; one asked for (as after a take) leaves the backup as it was; "Open the
+  backup" is refused, changes nothing and the question comes back; "Keep my last save" lets the hold go and the next automatic save is
+  written. Run once with the hold taken out of the code, it said WRONG, as it should.
+
+### Checked here
+- **The six pre-delivery checks, on the finished code:** the compatibility check (passed), fermata:Live's recorder tests (passed), the
+  Windows-code check (OK), fermata:Live's recorder under the memory check, the thread check and the realtime guard (0 reports each,
+  tests passed), the whole sandbox check - the core tests, the compatibility, stress and other tests, built and run from nothing
+  (all passed), and the syntax check of all 50 files of window code (clean).
+- **The memory and undefined-behaviour check over ALL the core tests** - the first time since the test file outgrew the tool: ALL TESTS
+  PASSED, and one report, in the test file itself (a test that reads a 24-bit sample back shifted a negative number left, which the
+  language does not define before C++20; it is now a multiplication). Nothing in the program's own code. The stress, time format,
+  remote hub and ReHarmoniSer tests under it: nothing reported.
+- **The thread check over ALL the core tests:** ALL TESTS PASSED, 0 reports; the stress test and the remote hub test: 0 reports. For
+  this run the test's own reverb generator (a plain loop that runs 150 thousand million times, in one thread) is left unwatched and
+  walks its lists by pointer - under the thread check it alone would have taken well over an hour; its sound is the same to the last
+  bit, and everything tested with the sound is watched as before.
+- **The readers' fuzz test** (random and damaged files into every reader: WAV, iXML, AAF, the project's JSON, the remote protocol,
+  LTC, the caches ... - 12 readers, 60 s each, under the memory check): nothing found.
+- **The long-session test:** 2 simulated hours - 40 takes, 105 automatic saves (0 failed), 13,880 undo steps: passed; memory in use
+  6.8 MB at the start and 7.1 MB at the end, nothing left in any list.
+- **The core tests** on the finished code: ALL TESTS PASSED (in the sandbox check, and under the thread check).
+- **The off-screen program at 1920 x 1040:** the new self-check `backup-held` - "as it should be", and WRONG with the hold taken out.
+- The key-map tests passed. The changes were searched for names from your recordings, screenshots and logs: none.
+
+**Not checked here, and why:**
+- Nothing in this build could be run on Windows, and no real drive was made to fail: the finished-take check and the held-file
+  re-reading are tested with files made to look that way (a header behind its sound, a file cut short, a reader that returns nothing
+  twice).
+- The memory check's full run was made before two small changes to the test file (the multiplication above and the unwatched reverb
+  generator); the thread check and the plain run of the core tests were made after them.
+- The wording and layout of the question when it comes back with "THE BACKUP COULD NOT BE PUT IN PLACE" was not looked at as a
+  picture; that it comes back, and what it does, is in the self-check.
+
 ## 4.2.32
 Built 21 December 2026 (the conversation for both programs; built with Claude Fable). An fx join with a different take on one side is a
 numbered edit point. And the first part of a check of the whole program, with Fable in charge: the automatic checks over everything, and

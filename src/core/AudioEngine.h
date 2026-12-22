@@ -766,6 +766,8 @@ private:
         juce::String report;                                        // the take's line for the log (the finisher adds how long the closing took)
         std::atomic<bool> done { false };
         std::atomic<bool> failedAtEnd { false };                    // 3.27.1: a file refused what was left in its buffer while it was finished (the drive full, or gone)
+        juce::String endNote;                                       // 4.2.33: what looking at the finished files again found (the finisher's; read once 'done' is set)
+        double rate = 0.0;                                          //         (the take's sample rate, for saying lengths in seconds)
     };
     std::vector<std::unique_ptr<Finishing>> finishing;
     std::vector<std::pair<juce::Uuid, juce::Uuid>> finishFailures;     // (collected by reapFinishedTakes)
