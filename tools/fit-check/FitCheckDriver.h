@@ -22,6 +22,7 @@
 #include "../../src/ui/GridEditor.h"                                       // 3.86.0 (designer-tracks: several rows selected)
 #include "../../src/reharmoniser/ReHarmoniserEditor.h"                     // 3.87.0 (reharmoniser-voices: its check steps)
 #include <set>
+#include <ctime>
 #include "../../src/ui/TakeVersions.h"
 
 namespace td::fitcheck
@@ -139,6 +140,8 @@ public:
             add ("plugins-elsewhere", [this] { pluginsElsewhere(); });          // (4.2.28: in the log only - it opens nothing)
             add ("editwindow-levels", [this, edit] { if (app.showEdit) app.showEdit (edit); juce::Timer::callAfterDelay (600, [] { if (auto* w = findEditWindow()) w->checkStep ("level-labels"); }); });     // (4.2.29)
             add ("editwindow-sendlanes", [this, edit] { if (app.showEdit) app.showEdit (edit); juce::Timer::callAfterDelay (600, [] { if (auto* w = findEditWindow()) w->checkStep ("send-lanes"); }); });     // (4.2.28)
+            // 4.2.32: the versions strip draws when what it shows changes, not ten times a second (EditWindowComponent::checkStep "strip")
+            add ("editwindow-strip", [this, edit] { freezeOnce (edit); if (app.showEdit) app.showEdit (edit); juce::Timer::callAfterDelay (900, [] { if (auto* w = findEditWindow()) w->checkStep ("strip"); }); }, {}, false, 6500);
             add ("editwindow-keys", [this, edit] { if (app.showEdit) app.showEdit (edit); juce::Timer::callAfterDelay (600, [] { if (auto* w = findEditWindow()) w->checkStep ("keys"); }); });
             add ("editwindow-folded", [this, edit] { foldAll (edit); if (app.showEdit) app.showEdit (edit); foldAll (edit, false); });              // 3.72.0: its lanes folded
             add ("editwindow-tall", [this, edit] { tallLanes (edit); if (app.showEdit) app.showEdit (edit); tallLanes (edit, false); });              // 3.79.0: its lanes dragged taller
@@ -531,6 +534,26 @@ public:
                 juce::Timer::callAfterDelay (700, [] { if (auto* c = findTrim()) c->checkStep ("waves"); });
             }, { "Loop" });
             add ("space-quickstop", [this] { juce::Logger::writeToLog (app.checkQuickStopFinish()); });
+            // 4.2.32 (the whole-program check: "use less processing power for the same result"): what the program costs while NOTHING happens -
+            // a take window, an edit window and a mixer open, nothing playing, nobody touching it. The processor time the whole program (every
+            // thread) uses over 20 s is written to the log, so a change can be measured against the build before it. (FIT_ONLY=idle.)
+            add ("idle", [this, take, edit, mixer]
+            {
+                if (app.showTakeWindow) app.showTakeWindow (take);
+                if (app.showEdit) app.showEdit (edit);
+                if (app.showMixer) app.showMixer (mixer);
+                juce::Timer::callAfterDelay (5000, []
+                {
+                    const auto c0 = std::clock(); const double t0 = juce::Time::getMillisecondCounterHiRes();
+                    juce::Timer::callAfterDelay (20000, [c0, t0]
+                    {
+                        const double cpuMs = 1000.0 * (double) (std::clock() - c0) / (double) CLOCKS_PER_SEC, wallMs = juce::Time::getMillisecondCounterHiRes() - t0;
+                        juce::Logger::writeToLog ("check: idle - with a take window, an edit window and a mixer open and nothing happening, the whole program used "
+                                                  + juce::String (cpuMs, 0) + " ms of processor time in " + juce::String (wallMs / 1000.0, 1) + " s ("
+                                                  + juce::String (100.0 * cpuMs / juce::jmax (1.0, wallMs), 2) + " % of one core)");
+                    });
+                });
+            }, {}, false, 27000);
             // 4.2.24: the Trim window's two stream buttons and its shuttle dial (TrimComponent::checkStep "dial")
             if (! region.isNull()) add ("trim-dial", [this, edit]
             {

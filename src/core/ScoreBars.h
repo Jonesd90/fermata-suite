@@ -135,7 +135,6 @@ struct Turn
     Turn() = default;
     Turn (int w, int h, double degrees) : cx (w * 0.5), cy (h * 0.5), c (std::cos (degrees * 3.14159265358979 / 180.0)), s (std::sin (degrees * 3.14159265358979 / 180.0)) {}
     void toPage (double x, double y, double& px, double& py) const noexcept { px = cx + (x - cx) * c - (y - cy) * s; py = cy + (x - cx) * s + (y - cy) * c; }
-    void toLevel (double px, double py, double& x, double& y) const noexcept { x = cx + (px - cx) * c + (py - cy) * s; y = cy - (px - cx) * s + (py - cy) * c; }
 };
 
 /** How far the page is turned (degrees): the turn at which its UPRIGHT strokes - barlines, stems - are most sharply upright, each falling

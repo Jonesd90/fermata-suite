@@ -154,6 +154,7 @@ AppContext::AppContext()
     };
     spaceBelongsToRecordingHook() = [this] { return spacePressSkipped(); };      // (4.2.23: a recording's Space as before - and one press is one action)
     keyWatch.onPress = [this] (juce::uint32 at) { watchedSpacePressed (at); };
+    keyWatch.active = [this] { return engine.isPlaying(); };                     // (4.2.32: it rests while nothing plays - watchedSpacePressed does nothing then)
     keyWatch.start();
     talkbackPoller.startTimerHz (60);
     preampTicker.fn = [this] { preampMemoryTick(); };
@@ -1390,13 +1391,6 @@ bool AppContext::saveNow (bool quick, juce::String* errorOut, bool keepAll)
     props.getUserSettings()->setValue ("lastProject", project.projectFile.getFullPathName());
     props.saveIfNeeded();
     return ok;
-}
-
-bool AppContext::saveWindow (const juce::Uuid& id)
-{
-    if (! project.keepWindow (id)) return false;
-    juce::String err;
-    return saveNow (false, &err, false) || (showSaveError (err, false), false);
 }
 
 /** 3.91.0: lets go of everything since the last save - every window that changed goes back to what was kept then (as the unticked windows of the

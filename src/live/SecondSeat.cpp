@@ -164,7 +164,6 @@ public:
         setVisible (true);
     }
 
-    bool isFor (const juce::ComboBox* c) const noexcept { return combo.getComponent() == c; }
     bool over (juce::Point<float> screen) const        { return getScreenBounds().toFloat().contains (screen); }
     void hoverAt (juce::Point<float> screen)
     {

@@ -27,18 +27,10 @@ inline bool readHeader (juce::InputStream& i, juce::int32 magic, const juce::Fil
     return i.readInt() == magic && i.readInt64() == audio.getSize() && i.readInt64() == audio.getLastModificationTime().toMilliseconds();
 }
 
-/** Fills a thumbnail from the Waveforms folder. False if there is no (valid) saved one: the caller then reads the audio as usual. */
-inline bool loadThumbnail (WaveThumb& t, const juce::File& folder, const juce::File& audio)
-{
-    const auto f = fileFor (folder, audio, ".fwave2");
-    if (! f.existsAsFile()) return false;
-    juce::FileInputStream in (f);
-    if (! in.openedOk() || ! readHeader (in, kMagicThumb, audio)) return false;
-    return t.loadFrom (in);
-}
-/** 4.2.8: the same without anything on the calling thread (WaveThumb::loadInBackground): one of the thumbnail's background readers looks in the
-    Waveforms folder and, when there is no (valid) saved outline, reads the audio. 'then (fromFolder)' on the message thread, as soon as it is
-    known which - the ThumbSaver is told there (markDone / markPending). */
+/** Fills a thumbnail from the Waveforms folder, or - when there is no (valid) saved outline there - by reading the audio. 4.2.8: with nothing
+    on the calling thread (WaveThumb::loadInBackground): one of the thumbnail's background readers does the looking and the reading. 'then
+    (fromFolder)' on the message thread, as soon as it is known which - the ThumbSaver is told there (markDone / markPending). (4.2.32: the
+    loader this took the place of, which read the saved outline on the calling thread, had been left here unused: taken out.) */
 inline void loadThumbnailInBackground (WaveThumb& t, const juce::File& folder, const juce::File& audio, std::function<void (bool fromFolder)> then)
 {
     t.loadInBackground (audio, [folder, audio] () -> std::unique_ptr<juce::InputStream>

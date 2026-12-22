@@ -334,10 +334,9 @@ bool BounceComponent::buildSettings (BounceSettings& bs, juce::String& error) co
             }
             return true;
         }
-        const bool ioSet = false;                                                          // (the separate Bounce I / O flags are gone: the 1 and 2 flags are used)
         const bool fixSet = w->findGroup (w->editTake) != nullptr && w->editIn >= 0 && w->editOut > w->editIn;
         const bool wantRange = ioButton.getToggleState();
-        const auto takeId = (wantRange && ! ioSet && fixSet) ? w->editTake : ((! w->editTake.isNull()) ? w->editTake : w->cursorTake);
+        const auto takeId = (wantRange && fixSet) ? w->editTake : ((! w->editTake.isNull()) ? w->editTake : w->cursorTake);
         auto* g = w->findGroup (takeId);
         if (g == nullptr) { error = "Click in a take first (or set the 1 / 2 flags in one), then press Bounce Out."; return false; }
         bs.sampleRate = g->sampleRate;
@@ -347,7 +346,7 @@ bool BounceComponent::buildSettings (BounceSettings& bs, juce::String& error) co
         else
         {
             const double a = w->editIn, b = w->editOut;
-            if (! ioSet && ! fixSet) { error = "Set marks 1 and 2 in the take first (keys 1 and 2, or P for a whole take)."; return false; }
+            if (! fixSet) { error = "Set marks 1 and 2 in the take first (keys 1 and 2, or P for a whole take)."; return false; }
             bs.items.push_back ({ base, (juce::int64) std::llround (a * g->sampleRate), (juce::int64) std::llround (b * g->sampleRate) });
         }
     }

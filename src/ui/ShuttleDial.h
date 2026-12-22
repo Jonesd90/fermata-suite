@@ -28,7 +28,6 @@ public:
 
     bool held() const noexcept { return holding; }
     float speed() const noexcept { return holding ? shuttle::speedForAngle (pointer) : 0.0f; }
-    float pointerDegrees() const noexcept { return pointer; }
 
     /** For tools/fit-check: as a hand would - taken hold of (if it is not), the pointer turned to 'degrees', and let go if asked. */
     void checkTurn (float degrees, bool letGo)

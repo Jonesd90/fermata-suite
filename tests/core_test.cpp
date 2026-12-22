@@ -23,6 +23,7 @@
 #include "../src/core/ProjectCopy.h"
 #include "../src/core/Ltc.h"
 #include "../src/core/Mtc.h"
+#include "../src/core/KeyWatch.h"
 #include "../src/core/VideoExport.h"
 #include "../src/core/AafWrite.h"
 #include "../src/core/AafExport.h"
@@ -3244,6 +3245,19 @@ int main()
         gdb[5] = -60.0f; eng.setStageMix (gdb, gpan, 0.0f, 0.0f); rig.run (eng, 6);
         auto offm = rig.measure (eng);
         CHECK (offm[2] < 1e-6 && offm[3] < 1e-6);                                               // all the way down is off
+        {   // 4.2.32: given the same again (as fermata's poller does sixty times a second) nothing is worked out or stored - and the next change is still heard
+            for (int k = 0; k < 5; ++k) eng.setStageMix (gdb, gpan, 0.0f, 0.0f);
+            rig.run (eng, 6);
+            auto same = rig.measure (eng);
+            CHECK (same[2] < 1e-6 && same[3] < 1e-6);
+            gdb[5] = 0.0f; eng.setStageMix (gdb, gpan, 0.0f, 0.0f); rig.run (eng, 6);
+            auto back = rig.measure (eng);
+            CHECK (back[2] > cr[2] * 0.9f && back[3] > cr[3] * 0.9f);
+            eng.setStageMix (gdb, gpan, 0.0f, -6.0f); rig.run (eng, 6);                         // only one of the single figures is another one
+            auto lower = rig.measure (eng);
+            CHECK (lower[2] > cr[2] * 0.48f && lower[2] < cr[2] * 0.52f);
+            gdb[5] = -60.0f; eng.setStageMix (gdb, gpan, 0.0f, 0.0f); rig.run (eng, 6);          // (as it was left before this block)
+        }
         eng.setCrMic (false); eng.setStageMix (std::vector<float> (8, 10.0f), {}, 10.0f, 10.0f); rig.run (eng, 6);
         { auto hot = rig.measure (eng); CHECK (hot[2] < 1e-9 && hot[3] < 1e-9); }                  // even with every stage fader up, live mics never reach TB when the CR mic is closed
         eng.setStageMix ({}, {}, 0.0f, 0.0f); eng.setCrMic (false); rig.run (eng, 4);
@@ -9256,6 +9270,100 @@ int main()
             const auto nb = e.regions[1].fadeInBegin(), na = e.regions[0].fadeOutFinish();
             CHECK (nb == before.regions[1].fadeInBegin() && na == before.regions[0].fadeOutFinish());       // the fades stayed at the same times
         }
+        // 4.2.32: a fix join with a different take on one side is an edit point. A fix marks both pieces of its join; when the piece on one side is
+        // replaced by another take, the mark left on the piece that stayed no longer makes a fix join - and is taken off (settleFixJoins, with
+        // commitAllJoins): the join is numbered, and follows its crossfade like any other
+        {
+            auto named = [&] (juce::int64 srcIn, juce::int64 len, juce::int64 start, const juce::String& name, const juce::Uuid& take)
+            {
+                auto r = mk (srcIn, len, start); r.takeName = name; r.takeId = take; return r;
+            };
+            const juce::Uuid four, one, made;
+            EditDef e; e.sampleRate = 48000.0;
+            // take 004: a repaired piece and the rest of the take after it (a fix join between them), then an edit into take 001
+            e.regions.push_back (named (0, 48000 * 5, 0, "004 - Kyrie (repair)", four));
+            e.regions.push_back (named (48000 * 5, 48000 * 10, 48000 * 5, "004 - Kyrie", four));
+            e.regions.push_back (named (48000 * 3, 48000 * 5, 48000 * 15, "001 - Kyrie", one));
+            e.setDefaultJoinFades (1); e.setDefaultJoinFades (2);
+            e.regions[0].fixOut = e.regions[1].fixIn = true;
+            CHECK (e.isFixJoin (1) && ! e.isFixJoin (2) && e.settleFixJoins() == 0);                        // as the fix made it: stays
+            CHECK (e.editNumberAt (1) == 0 && e.editNumberAt (2) == 2);
+            CHECK (EditDef::takeFamilyName ("004 - Kyrie (repair)") == "004 - Kyrie" && EditDef::takeFamilyName ("004 - Kyrie (repair) (retimed 104.0%)") == "004 - Kyrie"
+                   && EditDef::takeFamilyName ("(untitled)").isEmpty() && EditDef::takeFamilyName ("  A (b) ") == "A");      // (a name that is nothing but brackets counts as no name: see below)
+            // the repaired piece is replaced by take 001: the piece that stayed still says "fix" at its start - on its own that is no fix join now
+            EditDef x = e;
+            x.regions[0] = named (0, 48000 * 5, 0, "001 - Kyrie", one);
+            CHECK (! x.isFixJoin (1) && x.regions[1].fixIn);
+            CHECK (x.settleFixJoins() == 1 && ! x.regions[1].fixIn && ! x.regions[0].fixOut && x.editNumberAt (1) == 2 && x.editNumberAt (2) == 3);
+            CHECK (x.settleFixJoins() == 0);
+            // ... and with its crossfade moved off the mark it is committed, being an edit point
+            EditDef m = e;
+            m.regions[0] = named (0, 48000 * 5, 0, "001 - Kyrie", one);
+            m.regions[0].outStart = 0.5; m.regions[0].outEnd = 0.76; m.regions[1].inStart = 0.5; m.regions[1].inEnd = 0.76;
+            m.regions[0].sourceLength = 48000 * 60;
+            const auto J = m.editPointSample (1);
+            CHECK (m.commitAllJoins() == 1 && m.regions[1].startSample == J && ! m.regions[1].fixIn);
+            // both sides marked, but two different takes (the pieces between two fixes were taken out): an edit point
+            EditDef two = e;
+            two.regions[2].fixIn = true; two.regions[1].fixOut = true;
+            CHECK (two.isFixJoin (2) && two.settleFixJoins() == 1 && ! two.isFixJoin (2) && two.isFixJoin (1) && two.editNumberAt (2) == 2);
+            // a piece made anew from the take (retimed: an id of its own) beside the take it was made from is still that take's music
+            EditDef rt = e;
+            rt.regions[0] = named (0, 48000 * 5, 0, "004 - Kyrie (retimed 104.0%)", made);
+            rt.regions[0].fixOut = true;
+            CHECK (rt.isFixJoin (1) && rt.settleFixJoins() == 0 && rt.isFixJoin (1));
+            // takes not known (no ids, no names): the marks are believed
+            EditDef un = e;
+            for (auto& r : un.regions) { r.takeId = juce::Uuid::null(); r.takeName = {}; }
+            CHECK (un.settleFixJoins() == 0 && un.isFixJoin (1));
+            // a piece waiting for its corrected audio is left until it is back
+            EditDef wt = e;
+            wt.regions[0] = named (0, 48000 * 5, 0, "001 - Kyrie", one); wt.regions[0].fixOut = false;
+            wt.regions[1].waiting.files.push_back (juce::File()); wt.regions[1].waiting.from = 0; wt.regions[1].waiting.to = 48000;
+            CHECK (wt.regions[1].waiting.active() && wt.settleFixJoins() == 0 && wt.regions[1].fixIn);
+            // pieces with no take name and no take known (the off-screen check's project has such pieces, and found this): the corrected part
+            // is named " (repair)" alone - still the same music as the nameless piece it was cut from
+            CHECK (EditDef::takeFamilyName (" (repair)").isEmpty() && EditDef::takeFamilyName ("(repair)").isEmpty() && EditDef::takeFamilyName ("").isEmpty());
+            CHECK (EditDef::takeFamilyName ("Take (2) (repair)") == "Take" && EditDef::takeFamilyName ("  Take  ") == "Take" && EditDef::takeFamilyName ("Take (unfinished") == "Take (unfinished");
+            EditDef nn; nn.sampleRate = 48000.0;
+            nn.regions.push_back (named (0, 48000 * 5, 0, {}, juce::Uuid::null()));
+            nn.regions.push_back (named (48000 * 5, 48000 * 2, 48000 * 5, " (ReTouch)", juce::Uuid::null()));
+            nn.regions.push_back (named (48000 * 7, 48000 * 5, 48000 * 7, {}, juce::Uuid::null()));
+            nn.regions[0].fixOut = nn.regions[1].fixIn = nn.regions[1].fixOut = nn.regions[2].fixIn = true;
+            CHECK (nn.settleFixJoins() == 0 && nn.isFixJoin (1) && nn.isFixJoin (2));
+        }
+        // 4.2.32, the whole-program check. (1) A MIDI timecode port that is asked for and is not there: the system's list of ports is read for it
+        // once in two seconds, not at every asking (fermata asks sixty times a second). Another name, or a port opened meanwhile: at once.
+        {
+            mtc::PortRetry r;
+            CHECK (r.mayLook ("rtpMIDI", 1000));                                                            // never looked for: at once
+            r.notThere ("rtpMIDI", 1000);
+            CHECK (! r.mayLook ("rtpMIDI", 1016) && ! r.mayLook ("rtpMIDI", 2999) && r.mayLook ("rtpMIDI", 3000));
+            CHECK (r.mayLook ("another port", 1016));
+            r.notThere ("rtpMIDI", 3000); r.clear();
+            CHECK (r.mayLook ("rtpMIDI", 3001));                                                            // a port was opened, or none is wanted: the next asking looks
+            mtc::PortRetry w; w.notThere ("p", 0xffffff00u);                                                // the clock wraps: the difference still holds
+            CHECK (! w.mayLook ("p", 0x00000010u) && w.mayLook ("p", 0xffffff00u + mtc::PortRetry::kRetryMs));
+            mtc::PortRetry q; int looks = 0;                                                                // a minute of the poller's askings
+            for (juce::uint32 t = 0; t < 60000; t += 16) if (q.mayLook ("p", t)) { ++looks; q.notThere ("p", t); }
+            CHECK (looks >= 29 && looks <= 31);                                                             // (it was 3750)
+        }
+        // (2) The transport key's watcher rests while a press could do nothing (nothing plays): the key is looked at 25 times a second, not 250.
+        {
+            CHECK (KeyWatch::waitFor (true) == 4 && KeyWatch::waitFor (false) == 40);
+            std::atomic<int> asked { 0 }; std::atomic<bool> playing { false };
+            KeyWatch kw;
+            kw.active = [&] { asked.fetch_add (1); return playing.load(); };
+            kw.start();
+            juce::Thread::sleep (400);
+            const int resting = asked.exchange (0);
+            playing = true;
+            juce::Thread::sleep (400);
+            const int watching = asked.exchange (0);
+            kw.stop();
+            CHECK (resting >= 3 && resting <= 14);                                                          // (about 10 in 0.4 s; never the 100 of before)
+            CHECK (watching >= 3 * juce::jmax (1, resting) || watching >= 40);                              // (about 100 - fewer on a loaded machine, but far more than at rest)
+        }
         // 4.2.31: a join made by an offline fix ("fx") is committed too once its crossfade has been moved away from its mark (here 0.2 s later, in
         // the Trim window: the mark used to stay behind, and the edit and Trim windows drew the join where the sound did not change) - the same
         // sound; as the fix made it (the crossfade centred on the mark, or lying against it inside the corrected audio) it is left alone
@@ -12060,7 +12168,11 @@ int main()
             for (int j = 0; j <= (int) e->regions.size(); ++j) CHECK (e->isHiddenJoin (j) == (j == at));
             CHECK (! e->isHiddenJoin (snip) && ! e->isHiddenJoin (plain) && e->editNumberAt (plain) > 0);
             // a snip that a fix also marked is still a snip: it shows
-            e->regions[(size_t) snip].fixIn = true; CHECK (e->isFixJoin (snip) && ! e->isHiddenJoin (snip)); e->regions[(size_t) snip].fixIn = false;
+            e->regions[(size_t) snip].fixIn = true;
+            CHECK (! e->isFixJoin (snip));                                                          // (4.2.32: one side only is not a fix's mark)
+            e->regions[(size_t) snip - 1].fixOut = true;
+            CHECK (e->isFixJoin (snip) && ! e->isHiddenJoin (snip));
+            e->regions[(size_t) snip].fixIn = false; e->regions[(size_t) snip - 1].fixOut = false;
             e->showFxJoins = true;
         }
     }

@@ -37,6 +37,13 @@ public:
 
     /** The key has just gone down (ON THE WATCHER'S THREAD; 'at': keywatch::tick() then). Set before start(). It must do very little. */
     std::function<void (juce::uint32 at)> onPress;
+    /** 4.2.32 (optional; ON THE WATCHER'S THREAD, so it may only read what any thread may read): false while a press could do nothing - then
+        the key is looked at every kRestMs instead of every kWatchMs. fermata's watcher silences what plays and does nothing else, so with
+        nothing playing it used to wake 250 times a second for nothing, all day. Set before start(). */
+    std::function<bool()> active;
+    static constexpr int kWatchMs = 4, kRestMs = 40;
+    /** How long to wait before the key is looked at again. */
+    static constexpr int waitFor (bool activeNow) noexcept { return activeNow ? kWatchMs : kRestMs; }
 
     /** The key to watch (0: none) and its modifiers. Any thread, any time. */
     void setKey (int virtualKey, bool ctrl, bool shift, bool alt) noexcept
@@ -57,7 +64,7 @@ private:
             const bool down = k > 0 && keywatch::keyIsDown (k, (m & 1) != 0, (m & 2) != 0, (m & 4) != 0);
             if (down && ! was && onPress) onPress (keywatch::tick());
             was = down;
-            wait (4);                                                    // (a few milliseconds: a press is far longer)
+            wait (waitFor (! active || active()));                       // (a few milliseconds while a press matters: a press is far longer)
         }
     }
     std::atomic<int> key { 0 }, mods { 0 };

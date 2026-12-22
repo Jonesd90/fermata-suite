@@ -210,7 +210,7 @@ public:
             return;
         }
         const bool horiz = style == juce::Slider::LinearHorizontal;
-        const auto fill = s.findColour (juce::Slider::trackColourId).isTransparent() ? theme::accent : theme::accent;
+        const auto fill = theme::accent;
         const int p = (int) std::round (pos);
         if (horiz)
         {

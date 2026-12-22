@@ -1335,19 +1335,8 @@ void MainComponent::showProjectMenu()
     m.addItem (1, "New project...");
     m.addItem (2, "Open project...");
     m.addItem (3, "Save");
-    // 3.19.0: the window in use (the take window, edit window or mixer that was in front last) is kept as it is; the others are still asked about at quit
-    juce::Uuid saveWindowId = juce::Uuid::null(); juce::String saveWindowName;      // (3.27.1: null, not a random id - the item is only enabled with a window to save)
-    if (app.listWindows)
-    {
-        int best = -1;
-        for (auto& e : app.listWindows())
-            if (e.open && e.recency > best && (e.kind == "take" || e.kind == "edit" || e.kind == "mixer"))
-            {
-                best = e.recency; saveWindowId = juce::Uuid (e.key.fromFirstOccurrenceOf (":", false, false));
-                saveWindowName = (e.kind == "take" ? "take window " : e.kind == "edit" ? "edit window " : "mixer ") + e.title;
-            }
-    }
     // 3.91.0: "Save this window" is gone - the project's files are written whole, by Save, or not at all. In its place: back to the last save.
+    // (4.2.32: and so is what was left of it - the window in front was still looked up every time this menu opened, for an item that is not there.)
     m.addItem (22, "Go back to the last save...", app.hasProject() && app.project.dirty.load() && ! app.engine.isRecording());
     m.addItem (6, "Save as...");
     m.addItem (7, "Create copy of entire project...");
@@ -1391,7 +1380,7 @@ void MainComponent::showProjectMenu()
         m.addSubMenu ("UI style", style);
     }
     m.addCustomItem (11, std::make_unique<desk::SwatchRow> (desk::themeIndex(), picked), nullptr, "Colour theme");
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&projectButton), [this, workKey, picked, saveWindowId, saveWindowName] (int r)
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&projectButton), [this, workKey, picked] (int r)
     {
         if (r == 22)
         {

@@ -228,8 +228,6 @@ public:
         }
     }
     const std::vector<char>& chosen() const { return mask; }
-    /** For tools/fit-check only: unticks or ticks row i, as a click would. */
-    void checkClick (int i, bool only) { if (i >= 0 && i < (int) rows.size()) { if (only) rows[(size_t) i]->only.triggerClick(); else rows[(size_t) i]->tick.triggerClick(); } }
 private:
     static constexpr int kRowH = 24, kTop = 70;
     struct Row { juce::ToggleButton tick; juce::TextButton only { "Only" }; };
@@ -3536,7 +3534,6 @@ public:
             refreshControls();
         });
     }
-    const std::vector<char>& pictureChannelsNow() const { return inPic; }
 private:
     /** The picture of 'tr' - the sound as it is, or as it was before or after a fix - made from the channels chosen now and put wherever that sound's
         picture is kept; then 'then'. (Nothing is shown here: 'then' does that.) */

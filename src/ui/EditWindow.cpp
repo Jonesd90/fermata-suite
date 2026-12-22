@@ -258,7 +258,8 @@ public:
     {
         return "Show or hide the \"fx\" joins: the little crossfades that ReTouch, Noise mode, a pitch correction or a gain box leave in the edit. "
                "Not ticked: their lines and \"fx\" tags are gone and the pieces either side look like one clip (a piece you click still shows its own orange frame). "
-               "Your edits (the numbered flags) and snips (\"sn\") always show. Nothing of the sound changes.";
+               "Your edits (the numbered flags) and snips (\"sn\") always show. Nothing of the sound changes. "
+               "An fx join stays one only between a take and its own corrected part: put another take on one side of it and it becomes a numbered edit.";   // (4.2.32)
     }
     bool foldGesture = false;                                       // the mouse went down on a triangle, a folded lane or the LANES key
     // ---- 3.79.0: a lane's height, by dragging the line under it (LaneFold.h: onJoin) - the guide, the tuning lane, the video lane
@@ -5484,8 +5485,10 @@ public:
         freezeButton.setBounds (x, r.getY(), 128, r.getHeight()); x += 134;
         changesButton.setBounds (x, r.getY(), juce::jmin (170, juce::jmax (90, w - x - 4)), r.getHeight());
     }
+    int timesDrawn = 0;                                       // (4.2.32, for the fit check: how often it has been drawn)
     void paint (juce::Graphics& g) override
     {
+        ++timesDrawn;
         g.fillAll (theme::panel.darker (0.15f));
         auto* e = edit(); if (e == nullptr) return;
         const double rate = e->sampleRate > 0.0 ? e->sampleRate : 48000.0;
@@ -5645,11 +5648,16 @@ public:
             return;
         }
     }
-    void refreshFromEdit()                                    // (the window: after an import, a freeze from Mastering, an undo)
+    /** 'always' false (4.2.32, the timer): it is drawn again only when what it shows is something else (shownKey), and once a second whatever
+        happens. */
+    void refreshFromEdit (bool always = true)                 // (the window: after an import, a freeze from Mastering, an undo)
     {
         auto* e = edit(); if (e == nullptr) return;
         if ((int) e->versions.size() != lastVersionCount || e->compareWith != lastCompare || tabs.size() != e->versionNumber() || (int) lanes (*e).size() != lastLanes) { rebuildTabs(); if (layoutChanged) layoutChanged(); }
         if (! subheading.hasKeyboardFocus (true) && subheading.getText() != e->subheading) subheading.setText (e->subheading, false);
+        const auto key = shownKey (*e);
+        if (! always && key == lastShownKey && ++ticksSinceDrawn < kDrawAnywayTicks) return;
+        lastShownKey = key; ticksSinceDrawn = 0;
         repaint();
     }
 
@@ -5659,7 +5667,47 @@ private:
     struct TriRect { juce::String id; juce::Rectangle<int> rect; };
     std::vector<TriRect> triRects;                            // (3.72.0: where the lanes' triangles were drawn)
     EditDef* edit() const { return app.project.findEdit (editId); }
-    void timerCallback() override { syncView(); refreshFromEdit(); }
+    void timerCallback() override { syncView(); refreshFromEdit (false); }
+    // 4.2.32 (the whole-program check: "use less processing power for the same result"; measured - two thirds of everything the idle program
+    // did with an edit window open). The strip used to be drawn afresh at every tick of its timer, ten times a second for as long as the edit
+    // window was open: the strip, its keys and boxes, the window behind them, and the lot sent to the screen. It is now drawn when what it shows
+    // is something else - everything paint() reads is in this number: its size and where the timeline is scrolled and zoomed to, which version
+    // is on show, the comments of every lane (each one's text, time, ticks), the pieces the flags are placed by, the folded lanes, and what a
+    // comparison compares (the same two numbers paint() itself goes by). And still once a second regardless, so that whatever this number may
+    // one day fail to cover is a second late at worst, not missing. The window asking (refreshFromEdit()) draws at once, as before.
+    static constexpr int kDrawAnywayTicks = 10;
+    juce::uint64 lastShownKey = 0; int ticksSinceDrawn = 0;
+    juce::uint64 shownKey (EditDef& e) const
+    {
+        juce::uint64 h = 1469598103934665603ull;
+        auto add = [&h] (juce::uint64 v) { h = (h ^ v) * 1099511628211ull; };
+        auto str = [&add] (const juce::String& s) { add ((juce::uint64) s.hashCode64()); };
+        add ((juce::uint64) getWidth()); add ((juce::uint64) getHeight()); add ((juce::uint64) viewport.getViewPositionX());
+        add ((juce::uint64) timeline.xOf (0.0)); add ((juce::uint64) timeline.xOf (3600.0));
+        add ((juce::uint64) timeline.viewing); add ((juce::uint64) bannerLeft); add ((juce::uint64) bannerRight);
+        add ((juce::uint64) e.versionNumber()); add ((juce::uint64) e.compareWith); add (e.showFeedback ? 1u : 0u); add ((juce::uint64) std::llround (e.sampleRate));
+        add ((juce::uint64) theme::panel.getARGB()); add ((juce::uint64) theme::accent.getARGB());
+        auto* shown = timeline.edit();
+        add (shown != nullptr ? piecesSignature (*shown) : 0u);
+        for (auto& ln : lanes (e))
+        {
+            add ((juce::uint64) ln.number); add (isFolded ("comments:" + juce::String (ln.number)) ? 1u : 0u);
+            add (piecesSignature (*ln.from)); add ((juce::uint64) ln.from->feedback.size());
+            for (auto& n : ln.from->feedback)
+            {
+                str (n.key); str (n.who); str (n.bar); str (n.text); str (n.colour); str (n.replyTo);
+                add ((juce::uint64) std::llround (n.seconds * 1000.0)); add ((n.done ? 1u : 0u) | (n.editor ? 2u : 0u)); add ((juce::uint64) n.madeIn);
+            }
+        }
+        if (e.compareWith > 0 && timeline.viewing == 0)
+            if (auto* v = e.version (e.compareWith); v != nullptr && v->edit != nullptr)
+            {
+                add ((juce::uint64) v->number); add (isFolded ("pieces") ? 1u : 0u); add (isFolded ("changes") ? 1u : 0u);
+                add (Project::undoHash (e)); add (Project::undoHash (*v->edit));
+                for (auto& r : v->edit->regions) str (r.takeName);
+            }
+        return h;
+    }
     // ---- 3.54.0: the comments' lanes. Every version that has comments has its lane, whichever version is on show, for as long as the Feedback
     //      key at the top of the window is on (EditDef::showFeedback - the per-version "show its comments lane" of 3.42.0 is gone). While a
     //      frozen version is on show, the working edit's own comments have a lane here too (the timeline's own Feedback line belongs to the
@@ -6315,6 +6363,45 @@ void EditWindowComponent::checkStep (const juce::String& what)
 {
     if (what.startsWith ("overdub-tool:")) { checkOverdubTool (what.fromFirstOccurrenceOf (":", false, false)); return; }      // (4.2.26)
     if (what == "wake-click") { if (wakeOnClick != nullptr && wakeOnClick->wake) wakeOnClick->wake(); return; }               // (4.2.26: what a click anywhere in the window asks for)
+    if (what == "strip")
+    {
+        // 4.2.32 (for tools/fit-check): the versions strip is no longer drawn ten times a second - only when what it shows is something else, and
+        // once a second regardless. Left alone for 3 s it is drawn about 3 times (it was 30); then two things it shows are changed behind its
+        // back, with nobody asking it to draw: the timeline is scrolled, and a comment of a frozen version is ticked off. Each must be on the
+        // screen within its timer's next ticks.
+        if (versionStrip == nullptr || viewportOwner == nullptr) { juce::Logger::writeToLog ("check: strip - WRONG: this edit window has no versions strip"); return; }
+        juce::Component::SafePointer<EditWindowComponent> safe (this);
+        const int d0 = versionStrip->timesDrawn;
+        juce::Timer::callAfterDelay (3000, [safe, d0]
+        {
+            if (safe == nullptr || safe->versionStrip == nullptr) return;
+            const int idle = safe->versionStrip->timesDrawn - d0;
+            const int d1 = safe->versionStrip->timesDrawn;
+            const int xWas = safe->viewportOwner->getViewPositionX();
+            safe->viewportOwner->setViewPosition (xWas + 60, safe->viewportOwner->getViewPositionY());
+            const bool scrolled = safe->viewportOwner->getViewPositionX() != xWas;
+            juce::Timer::callAfterDelay (450, [safe, idle, d1, scrolled]
+            {
+                if (safe == nullptr || safe->versionStrip == nullptr) return;
+                const bool afterScroll = ! scrolled || safe->versionStrip->timesDrawn > d1;
+                const int d2 = safe->versionStrip->timesDrawn;
+                bool ticked = false;
+                if (auto* e = safe->app.project.findEdit (safe->editId))
+                    for (auto& v : e->versions)
+                        if (v.edit != nullptr && ! v.edit->feedback.empty()) { v.edit->feedback.front().done = ! v.edit->feedback.front().done; ticked = true; break; }
+                juce::Timer::callAfterDelay (450, [safe, idle, afterScroll, scrolled, d2, ticked]
+                {
+                    if (safe == nullptr || safe->versionStrip == nullptr) return;
+                    const bool afterTick = safe->versionStrip->timesDrawn > d2;
+                    const bool ok = idle <= 5 && afterScroll && ticked && afterTick;
+                    juce::Logger::writeToLog ("check: strip - left alone for 3 s the versions strip was drawn " + juce::String (idle) + " times (it was 30; once a second now); "
+                                              "drawn again within half a second of the timeline being scrolled: " + (! scrolled ? "(the timeline is too short to scroll here)" : afterScroll ? "yes" : "NO") + "; and of a comment being ticked off: "
+                                              + (! ticked ? "(no frozen version with a comment to tick)" : afterTick ? "yes" : "NO") + " - " + (ok ? "as it should be" : "WRONG"));
+                });
+            });
+        });
+        return;
+    }
     if (timeline != nullptr) timeline->checkStep (what);
 }
 

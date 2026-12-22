@@ -1350,7 +1350,52 @@ struct EditDef
         for (int i = 0; i <= k; ++i) if (! isUnnumberedJoin (i)) ++n;
         return n;
     }
-    bool isFixJoin (int k) const noexcept { return k > 0 && k < (int) regions.size() && (regions[(size_t) k].fixIn || regions[(size_t) k - 1].fixOut); }
+    /** 4.2.32: BOTH pieces carry the mark, as a snip's do - a fix marks both sides of the joins it makes, so a mark on one side only is left
+        over from a neighbour that has gone (it used to count: either side was enough). See settleFixJoins. */
+    bool isFixJoin (int k) const noexcept { return k > 0 && k < (int) regions.size() && regions[(size_t) k].fixIn && regions[(size_t) k - 1].fixOut; }
+    /** A take's name without what fermata adds in brackets for what was done to it ("004 - Kyrie (repair)", "... (retimed 104.0%)"). */
+    static juce::String takeFamilyName (juce::String name)
+    {
+        for (;;)
+        {
+            name = name.trimEnd();
+            if (! name.endsWithChar (')')) break;
+            if (const int at = name.lastIndexOf (" ("); at >= 0) { name = name.substring (0, at); continue; }
+            if (name.trimStart().startsWithChar ('(')) name = {};          // (nothing but what was added: a piece with no name of its own - " (repair)")
+            break;
+        }
+        return name.trim();
+    }
+    /** True when two pieces are the same take's music: the same take (a corrected piece keeps its take), or - for a piece made anew from a take
+        (retimed, tuned: it has an id of its own) and pieces whose take is not known - the same name once what was done to it is left off. */
+    static bool sameTakeFamily (const EditRegion& a, const EditRegion& b)
+    {
+        if (! a.takeId.isNull() && a.takeId == b.takeId) return true;
+        return takeFamilyName (a.takeName) == takeFamilyName (b.takeName);
+    }
+    /** fermata 4.2.32 (asked for on 21 December 2026: "if there is an fx join (which doesn't count as a proper 'edit' in the edit numbers,
+        suddenly has a different take applied to one side of the edit, it SHOULD then become a numbered edit, because we are adding another edit
+        between two different takes"). A fix's join lies inside one take's music: the corrected piece and what is left of the take either side
+        of it. When the piece on one side goes and another take stands there - a version put in its place, a piece inserted, pieces between
+        taken out - the mark of the old join was left on the piece that stayed, and the new join was still called a fix join: not numbered, not
+        counted, skipped by next / previous in the Trim window, hidden with the fx joins, and not committed to its crossfade. Here every join is
+        looked at: a fix mark on one side only, or on both sides of two different takes, is taken off, and the join is an edit point like any
+        other. Called with commitAllJoins (after every change, in the Trim window's copy, and when a project is read). Returns how many joins
+        became edit points. */
+    int settleFixJoins()
+    {
+        int made = 0;
+        for (int k = 1; k < (int) regions.size(); ++k)
+        {
+            auto& a = regions[(size_t) k - 1]; auto& b = regions[(size_t) k];
+            if (! a.fixOut && ! b.fixIn) continue;
+            if (a.fixOut && b.fixIn && sameTakeFamily (a, b)) continue;      // a fix join, as it was made
+            if (a.waiting.active() || b.waiting.active()) continue;         // (a piece waiting for its corrected audio: left until it is back)
+            a.fixOut = false; b.fixIn = false;
+            ++made;
+        }
+        return made;
+    }
     /** Join k is a snip (F1): made inside one take to roll a moment out. Both sides carry the mark (a piece moved away from its snip partner makes a plain edit). */
     bool isSnipJoin (int k) const noexcept { return k > 0 && k < (int) regions.size() && regions[(size_t) k].snipIn && regions[(size_t) k - 1].snipOut; }
     /** Joins that are not edit points: no number, not counted, skipped by next / previous in the Trim window (offline fixes' joins and snips). */
@@ -2065,6 +2110,7 @@ struct EditDef
     /** Commits every join (see commitJoin). Returns how many joins moved. */
     int commitAllJoins()
     {
+        settleFixJoins();                                                    // (4.2.32: a fix join that has become an edit between two takes is one from here on)
         int moved = 0;
         for (int k = 1; k < (int) regions.size(); ++k) if (commitJoin (k) != 0) ++moved;
         return moved;

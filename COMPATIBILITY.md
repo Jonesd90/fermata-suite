@@ -448,3 +448,16 @@ copies it like everything else, which is fine.
     `src/core/Edit.h`: `EditDef::commitJoin` now also commits a join made by an offline fix when its crossfade has been moved off its
     mark (the pieces' edges go to the middle of the crossfade; the sound is the same). A project saved by 4.2.31 and opened by an
     older fermata reads the same and plays the same; an older project opened by 4.2.31 has such joins committed as it loads.
+  - Still contract 3 (fermata 4.2.32, fermata:Live 0.10.61): nothing in the project file changed. `src/core/Edit.h`: a join is a fix
+    join only while BOTH of its pieces carry the fix's mark (`isFixJoin`: `fixIn && fixOut`, was either) and they are the same take
+    (`sameTakeFamily`, `takeFamilyName`); `settleFixJoins()`, run with `commitAllJoins()`, takes the marks off any other join, which is
+    then an ordinary, numbered one. A project saved by 4.2.32 and opened by an older fermata reads and plays the same (such a join is
+    simply an edit point there too); an older project opened by 4.2.32 has such joins settled as it loads. The whole-program check, in
+    shared files: `src/core/Mtc.h` - `mtc::PortRetry` (a MIDI port that is not there is looked for once in two seconds);
+    `src/core/KeyWatch.h` - `KeyWatch::active`, `waitFor` (the watcher rests while its owner says a press could do nothing; fermata
+    only - fermata:Live has no watcher); `src/core/Retime.cpp`, `src/core/StereoJoin.h` - ids that mean "none" are null;
+    `src/ui/DeskLook.h` - the meter scale's marks are two lasting lists; `src/ui/HotKeysLines.h` - the line for "Save this window"
+    (gone since 3.91.0) is now the line for Go back to the last save; taken out, used by neither program:
+    `AudioEngine::ltcMidiInOffset`, `PlaybackSession::getShuttleSpeed`, `Turn::toLevel` (`ScoreBars.h`), `aafwrite::auidBytes (String)`,
+    `WaveColorCache::sizeQuestionsAsked`, `wavestore::loadThumbnail`; `src/ui/FermataLookAndFeel.h` - one line with two equal branches.
+    `tools/tool-checks.sh`: the test programs of the address and thread checks are compiled at -O0 -g1.

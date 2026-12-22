@@ -966,8 +966,14 @@ static void openImportDialog (AppContext& app, const juce::Uuid& wid, const juce
     auto* appPtr = &app;
     const bool launched = juce::Thread::launch ([sh, ticker, appPtr, wid, eid, safeParent]
     {
-        juce::AudioFormatManager fm; td::registerAudioFormats (fm);            // (its own, so nothing is shared with the message thread)
-        sh->sources = inspectFiles (fm, sh->files, sh->problems, [sh] (int d, int) { sh->done = d; return ! sh->cancel.load(); });
+        // (4.2.32: nothing may leave a thread - and whatever happens in here, the message below is still sent: it is what takes the "reading the
+        // files" box off the screen. With no files read it says that none could be.)
+        try
+        {
+            juce::AudioFormatManager fm; td::registerAudioFormats (fm);        // (its own, so nothing is shared with the message thread)
+            sh->sources = inspectFiles (fm, sh->files, sh->problems, [sh] (int d, int) { sh->done = d; return ! sh->cancel.load(); });
+        }
+        catch (...) { sh->sources.clear(); }
         juce::MessageManager::callAsync ([sh, ticker, appPtr, wid, eid, safeParent]
         {
             delete ticker;

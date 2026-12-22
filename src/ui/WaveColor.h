@@ -134,13 +134,11 @@ public:
         const auto now = juce::Time::getMillisecondCounter();
         if (! askNow) if (auto it = sizes.find (path); it != sizes.end() && now - it->second.second < (juce::uint32) kSizeAskMs) return it->second.first;
         const auto size = f.getSize();
-        ++sizeQuestions;
         if (sizes.size() > 20000) sizes.clear();                              // (a very long run over very many files: start again rather than grow for ever)
         sizes[path] = { size, now };
         return size;
     }
     static constexpr int kSizeAskMs = 10000;
-    int sizeQuestionsAsked() const noexcept { return sizeQuestions; }         // (the tests)
 
     std::shared_ptr<const WaveColorData> get (const juce::File& f)
     {
@@ -373,7 +371,6 @@ private:
     std::map<juce::String, std::shared_ptr<const WaveColorData>> done;
     std::set<juce::String> pending;
     std::map<juce::String, std::pair<juce::int64, juce::uint32>> sizes;       // 4.2.23 (message thread): path -> its size, and when the disk was asked
-    int sizeQuestions = 0;
     std::vector<Request> queue;                     // (3.58.0) waiting, the newest at the back
     int running = 0;                                // workers under way (both guarded by m)
     int maxWorkers = 1;

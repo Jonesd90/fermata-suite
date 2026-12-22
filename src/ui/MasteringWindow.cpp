@@ -977,7 +977,9 @@ void MasteringComponent::requestEnvelope (const juce::Uuid& editId)
     juce::Component::SafePointer<MasteringComponent> safe (this);
     juce::Thread::launch ([safe, regs, total, rate, master, bins, id, key]
     {
-        auto env = computeEnvelope (regs, total, rate, bins);
+        std::vector<float> env;
+        try { env = computeEnvelope (regs, total, rate, bins); }           // (4.2.32: nothing may leave a thread; an outline that could not be made is an empty
+        catch (...) {}                                                       //  one, and the edit is no longer marked "being worked out" for ever)
         const double fraction = juce::jlimit (0.05, 1.0, (double) total / master);
         juce::MessageManager::callAsync ([safe, env, id, key, fraction]
         {

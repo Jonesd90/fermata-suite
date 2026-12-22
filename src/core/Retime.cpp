@@ -680,7 +680,7 @@ void applyFit (EditDef& e, const EditRegion& version, juce::int64 from, juce::in
 
 void applyPlan (EditDef& e, const Plan& p)
 {
-    juce::Uuid insertBefore;
+    juce::Uuid insertBefore = juce::Uuid::null();                            // (4.2.32: null, not a new random id - "none" is then really none)
     if (e.insertIndex >= 0 && e.insertIndex < (int) e.regions.size()) insertBefore = e.regions[(size_t) e.insertIndex].id;
     e.regions = p.regions;
     e.overdubs = p.overdubs;

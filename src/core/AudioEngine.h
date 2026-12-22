@@ -373,6 +373,13 @@ public:
         Centre pan is full level on both sides, 0 dB everywhere is the old behaviour. -60 dB means off. Message thread. */
     void setStageMix (const std::vector<float>& inputDb, const std::vector<float>& inputPan, float playbackDb, float outputDb, float clickDb = 0.0f, float pipeDb = 0.0f) noexcept
     {
+        // (4.2.32, the whole-program check: fermata gives this the project's settings sixty times a second, changed or not, and every time the
+        // gain of every one of the 256 inputs there can be was worked out afresh and stored where the audio thread reads it. Given what it was
+        // given last time, it now does nothing. Only this function writes these values.)
+        if (stageMixGiven && inputDb == stageDbGiven && inputPan == stagePanGiven && playbackDb == stageRestGiven[0] && outputDb == stageRestGiven[1]
+            && clickDb == stageRestGiven[2] && pipeDb == stageRestGiven[3]) return;
+        stageDbGiven = inputDb; stagePanGiven = inputPan; stageRestGiven[0] = playbackDb; stageRestGiven[1] = outputDb; stageRestGiven[2] = clickDb; stageRestGiven[3] = pipeDb;
+        stageMixGiven = true;
         auto lin = [] (float db) { return db <= -59.9f ? 0.0f : juce::Decibels::decibelsToGain (db); };
         for (int i = 0; i < kMaxInputs; ++i)
         {
@@ -385,6 +392,7 @@ public:
         aux.setTalkbackLevels (lin (pipeDb), lin (clickDb));                // (the click and the pitch pipe glide to their levels in AuxSounds::talkbackMix)
         stageOut.store (lin (outputDb), std::memory_order_relaxed);
     }
+    std::vector<float> stageDbGiven, stagePanGiven; float stageRestGiven[4] = {}; bool stageMixGiven = false;      // (message thread: what setStageMix was given last)
     /** The loudest sample (absolute) sent to the stage speakers since the last call; then it starts again. Message thread (the red PEAK light). */
     float takeStagePeak() noexcept { return stagePeakSeen.exchange (0.0f); }
     void setCrMic (bool open) noexcept { crOn.store (open); }
@@ -410,7 +418,6 @@ public:
     /** 3.67.0: how late MIDI timecode arrives, in seconds (added to the timecode the LTC is made from; it may be negative). What is left of the
         timing once the driver's own latency is allowed for: the network's and rtpMIDI's delay. Measured with setLtcCompareInput. */
     void setLtcMidiInOffset (double seconds) noexcept { mtcInOffset.store (juce::jlimit (-0.5, 0.5, seconds), std::memory_order_relaxed); }
-    double ltcMidiInOffset() const noexcept { return mtcInOffset.load (std::memory_order_relaxed); }
     /** 3.67.0: measuring that offset. The same timecode comes in as MIDI and as LTC on audio input 'inputChannel': every frame read on that input
         is compared with the LTC made from the MIDI timecode (LtcCompare). -1 stops. The result's mean is what to ADD to the offset in force. */
     void setLtcCompareInput (int inputChannel) noexcept { ltcCmp.arm (inputChannel >= 0 && inputChannel < kLtcFromMidi ? inputChannel : -1); }

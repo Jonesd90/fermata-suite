@@ -222,7 +222,6 @@ public:
     bool isShuttle() const noexcept { return shuttle != nullptr; }
     /** Any thread: times normal speed, negative = backwards, 0 = standing still and silent. The audio thread glides to it over one block. */
     void setShuttleSpeed (float timesNormal) noexcept { shuttleSpeed.store (juce::jlimit (-kShuttleMost, kShuttleMost, timesNormal), std::memory_order_relaxed); }
-    float getShuttleSpeed() const noexcept { return shuttleSpeed.load (std::memory_order_relaxed); }
     static constexpr float kShuttleMost = 8.0f;           // (the dial asks for 4 at most)
     static constexpr float kShuttleQuietUnder = 1.0f / 16.0f;      // slower than this the sound fades away to nothing at a standstill (a held sample is not a sound)
 

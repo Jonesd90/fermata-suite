@@ -392,8 +392,15 @@ public:
         g.setColour (pal().cream); g.setFont (theme::figureFont (8.0f, juce::Font::plain));
         // 3.60.0: 'fine' and tall enough (fermata's input strip with no preamp keys, where the meter runs the strip's length): more marks
         const bool many = fine && b.getHeight() >= 180.0f;
-        for (int db : many ? std::initializer_list<int> { 0, -3, -6, -9, -12, -20, -30, -40, -50 } : std::initializer_list<int> { 0, -9, -20, -40 })
+        // (4.2.32, found by the compiler's warnings in the whole-program check: these were two lists made on the spot and chosen between with
+        // "? :" - the list chosen is copied, but the numbers of such a list live only until the end of the line that made it, so the loop
+        // read numbers that were no longer promised to be there. It happened to work; it is now two lists that last.)
+        static const int kManyMarks[] = { 0, -3, -6, -9, -12, -20, -30, -40, -50 }, kFewMarks[] = { 0, -9, -20, -40 };
+        const int* const marks = many ? kManyMarks : kFewMarks;
+        const int numMarks = many ? (int) (sizeof (kManyMarks) / sizeof (int)) : (int) (sizeof (kFewMarks) / sizeof (int));
+        for (int k = 0; k < numMarks; ++k)
         {
+            const int db = marks[k];
             const float y = b.getBottom() - b.getHeight() * LevelMeter::frac ((float) db);
             g.drawText (juce::String (db), juce::Rectangle<float> (b.getX(), juce::jlimit (b.getY(), b.getBottom() - 10.0f, y - 5.0f), b.getWidth(), 10.0f), juce::Justification::centredLeft, false);
         }

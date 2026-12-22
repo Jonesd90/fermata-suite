@@ -484,7 +484,8 @@ inline bool apply (Project& p, const Plan& plan, juce::String& why)
     mono files back. */
 struct IntoPlan
 {
-    juce::Uuid window, left, right, onto;     // 'left' or 'right' may be null: only one side has a track
+    juce::Uuid window = juce::Uuid::null(), left = juce::Uuid::null(), right = juce::Uuid::null(), onto = juce::Uuid::null();     // 'left' or 'right' may be null: only one
+                                              // side has a track (4.2.32: null until set - a plan nobody filled in used to hold four random ids)
     juce::String ontoName;
     std::vector<FileJob> jobs;
     std::vector<TakeUse> takes;

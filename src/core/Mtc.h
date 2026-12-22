@@ -41,6 +41,23 @@ inline int formatCodeOf (int rateCode, bool pulledDown) noexcept
         default: return pulledDown ? 3 : 4;
     }
 }
+/** 4.2.32 (the whole-program check): a port that is asked for and is not there - rtpMIDI not running yet, or the project opened on another
+    computer - had the system's list of MIDI ports read every time it was asked for, and fermata asks sixty times a second (AppContext's
+    talkback poller, through applyLtc), on the main thread, for as long as the project is open. The list is now read for the same missing name at
+    most once in kRetryMs; a port that comes back is opened within that time, as before without being chosen again. (Times: milliseconds on any
+    one clock; it wraps after 49 days, and the difference still holds.) */
+struct PortRetry
+{
+    static constexpr juce::uint32 kRetryMs = 2000;
+    /** May the system's list be read for this name now? */
+    bool mayLook (const juce::String& name, juce::uint32 nowMs) const noexcept { return ! waiting || name != missed || nowMs - at >= kRetryMs; }
+    /** It was looked for and is not there (or would not open). */
+    void notThere (const juce::String& name, juce::uint32 nowMs) { missed = name; at = nowMs; waiting = true; }
+    /** A port is open, or none is wanted: the next asking looks at once. */
+    void clear() noexcept { waiting = false; }
+private:
+    juce::String missed; juce::uint32 at = 0; bool waiting = false;
+};
 /** LtcGenerator's format code -> the MTC rate code. */
 inline int rateCodeOf (int formatCode) noexcept
 {
@@ -329,6 +346,8 @@ public:
     bool open (const juce::String& name)
     {
         if (name == openName && port != nullptr) return true;
+        const auto now = juce::Time::getMillisecondCounter();
+        if (! retry.mayLook (name, now)) return false;                    // (4.2.32: looked for a moment ago and not there - see mtc::PortRetry)
         close();
         for (auto& d : juce::MidiInput::getAvailableDevices())
             if (d.name == name)
@@ -336,9 +355,10 @@ public:
                 port = juce::MidiInput::openDevice (d.identifier, this);
                 if (port != nullptr) { port->start(); openName = name; timesMissing = 0; openFlag.store (true, std::memory_order_release); return true; }
             }
+        retry.notThere (name, now);
         return false;
     }
-    void close() { openFlag.store (false, std::memory_order_release); if (port != nullptr) { port->stop(); port.reset(); } openName = {}; }
+    void close() { openFlag.store (false, std::memory_order_release); if (port != nullptr) { port->stop(); port.reset(); } openName = {}; retry.clear(); }
     /** Any thread (3.67.0: the audio thread asks every block, and used to read the pointer the message thread was changing). */
     bool isOpen() const noexcept { return openFlag.load (std::memory_order_acquire); }
     /** Message thread, every few seconds: a port that is open here but no longer in the system's list (its rtpMIDI session was taken away) is
@@ -361,6 +381,7 @@ private:
     juce::String openName;
     std::atomic<bool> openFlag { false };
     int timesMissing = 0;
+    mtc::PortRetry retry;
     MtcReader mtcReader;
 };
 
@@ -373,6 +394,8 @@ public:
     bool open (const juce::String& name)
     {
         if (name == openName && port != nullptr) return true;
+        const auto now = juce::Time::getMillisecondCounter();
+        if (! retry.mayLook (name, now)) return false;                    // (4.2.32: see mtc::PortRetry)
         close();
         for (auto& d : juce::MidiOutput::getAvailableDevices())
             if (d.name == name)
@@ -380,9 +403,10 @@ public:
                 port = juce::MidiOutput::openDevice (d.identifier);
                 if (port != nullptr) { openName = name; sending = false; timesMissing = 0; openFlag.store (true, std::memory_order_release); startTimer (1); return true; }
             }
+        retry.notThere (name, now);
         return false;
     }
-    void close() { openFlag.store (false, std::memory_order_release); stopTimer(); port.reset(); openName = {}; }
+    void close() { openFlag.store (false, std::memory_order_release); stopTimer(); port.reset(); openName = {}; retry.clear(); }
     bool isOpen() const noexcept { return openFlag.load (std::memory_order_acquire); }      // (any thread: see MtcInput::isOpen)
     void closeIfGone()                                                                       // (see MtcInput::closeIfGone: missing from the list twice running)
     {
@@ -456,6 +480,7 @@ private:
     juce::String openName;
     std::atomic<bool> openFlag { false };
     int timesMissing = 0;
+    mtc::PortRetry retry;
     // the timer's own
     bool sending = false; int sentCode = -1; long long lastQ = 0, seqBytesFor = -1; juce::uint8 seqBytes[8] = {};
     // stamped by the audio thread

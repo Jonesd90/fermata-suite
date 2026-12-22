@@ -97,7 +97,7 @@ MediaComponent::MediaComponent (AppContext& a) : app (a)
     revealButton.setTooltip ("Open the folder of the highlighted file in Windows Explorer");
     revealButton.onClick = [this]
     {
-        if (auto* it = dynamic_cast<MediaTreeItem*> (tree.getSelectedItem (0))) { if (it->getFile().isDirectory()) it->getFile().revealToUser(); else it->getFile().revealToUser(); }
+        if (auto* it = dynamic_cast<MediaTreeItem*> (tree.getSelectedItem (0))) it->getFile().revealToUser();
         else app.project.projectFile.getParentDirectory().revealToUser();
     };
     addAndMakeVisible (refreshButton); addAndMakeVisible (revealButton);

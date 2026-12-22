@@ -259,8 +259,8 @@ class InfoBox : public juce::Component, public juce::SettableTooltipClient
 {
 public:
     explicit InfoBox (juce::String cap = {}) : caption (std::move (cap)) { setInterceptsMouseClicks (false, false); }
-    void setText (const juce::String& t, juce::Colour c = {}) { if (t != text || c != colour) { text = t; colour = c; repaint(); } }
-    void setFontHeight (float h) { fontH = h; repaint(); }
+    void setText (const juce::String& t, juce::Colour c = {}) { if (t != text || c != colour) { if (t != text) textW = -1; text = t; colour = c; repaint(); } }
+    void setFontHeight (float h) { fontH = h; textW = -1; repaint(); }
     int wantedWidth() const { return captionWidth() + textWidth() + 16; }
     void paint (juce::Graphics& g) override
     {
@@ -279,11 +279,28 @@ public:
     }
 private:
     juce::Font font() const { return juce::Font (theme::figureFont (fontH)); }
-    int captionWidth() const { return caption.isEmpty() ? 0 : juce::roundToInt (juce::GlyphArrangement::getStringWidth (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)), caption)) + 8; }
-    int textWidth() const { return juce::roundToInt (juce::GlyphArrangement::getStringWidth (font(), text)); }
+    // 4.2.32 (the whole-program check, measured: a third of what the idle program did). The main window asks every box for its width thirty times
+    // a second, before and after giving it its text, to see whether the menu bar must be laid out again - and each asking measured the caption and
+    // the text afresh, which means shaping them. The widths are now measured when the text or the font is another one (the font is another one
+    // after a change of UI style), and remembered in between: the same figures, a few hundred text measurements a second fewer.
+    int captionWidth() const
+    {
+        if (caption.isEmpty()) return 0;
+        const juce::Font f (juce::FontOptions (11.0f, juce::Font::bold));
+        if (capW < 0 || f != capFont) { capFont = f; capW = juce::roundToInt (juce::GlyphArrangement::getStringWidth (f, caption)) + 8; }
+        return capW;
+    }
+    int textWidth() const
+    {
+        const auto f = font();
+        if (textW < 0 || f != textFont) { textFont = f; textW = juce::roundToInt (juce::GlyphArrangement::getStringWidth (f, text)); }
+        return textW;
+    }
     juce::String caption, text;
     juce::Colour colour;
     float fontH = 13.0f;
+    mutable int capW = -1, textW = -1;
+    mutable juce::Font capFont { juce::FontOptions() }, textFont { juce::FontOptions() };
 };
 
 /** 3.18.0: the MATCHING box in the top row (what the take matching is doing); a click opens its panel. */
@@ -346,10 +363,15 @@ public:
     /** How wide the driver line (status) is with this text: the stage speaker boxes have the room to the right of it. */
     int statusWidthFor (const juce::String& t) const
     {
+        // (4.2.32: measured when the text or the font is another one, not thirty times a second - see InfoBox::textWidth)
+        const auto f = statusLabel.getFont();
+        if (statusMeasuredW >= 0 && t == statusMeasured && f == statusMeasuredFont) return statusMeasuredW;
         int w = 0;                                                       // (two lines: the wider one; a long notice wraps onto the second)
-        for (auto& l : juce::StringArray::fromLines (t)) w = juce::jmax (w, juce::GlyphArrangement::getStringWidthInt (statusLabel.getFont(), l));
-        return juce::jlimit (60, 620, w + 10);                           // (4.1.0: 620, was 520 - the Manuscript UI's lines are wider; the stage boxes keep their room: see resized)
+        for (auto& l : juce::StringArray::fromLines (t)) w = juce::jmax (w, juce::GlyphArrangement::getStringWidthInt (f, l));
+        statusMeasured = t; statusMeasuredFont = f;
+        return statusMeasuredW = juce::jlimit (60, 620, w + 10);         // (4.1.0: 620, was 520 - the Manuscript UI's lines are wider; the stage boxes keep their room: see resized)
     }
+    mutable juce::String statusMeasured; mutable juce::Font statusMeasuredFont { juce::FontOptions() }; mutable int statusMeasuredW = -1;
     int statusWidth() const { return statusWidthFor (statusLabel.getText()); }
     int lastStatusTextW = -1;
     /** Where the bottom edge of the menu bar is on the screen: the Display Organiser keeps everything else below it. */

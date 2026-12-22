@@ -682,9 +682,6 @@ public:
         The program's own full saves (after an import, a relink, a window deleted, a plug-in scan ...) leave that alone: what the person has not
         decided about is still asked about at quit. */
     bool saveNow (bool quick = false, juce::String* errorOut = nullptr, bool keepAll = false);
-    /** 3.19.0: Project > Save this window - the window (take window, edit or mixer) is kept as it is now (Project::keepWindow), and the project is
-        written as any save writes it, but the OTHER windows are not marked as kept: at quit, those that changed are still asked about. */
-    bool saveWindow (const juce::Uuid& id);
     /** 3.19.0: puts a window back as it was last kept (see Project::revertWindowToKept) and tells everything that shows it. */
     bool revertWindow (const juce::Uuid& id);
     /** Waits until the automatic saves handed to the saver's thread are on the disk, and takes in what they did (a failed one is saved again). */

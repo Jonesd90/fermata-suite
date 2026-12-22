@@ -6,6 +6,125 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.2.32
+Built 21 December 2026 (the conversation for both programs; built with Claude Fable). An fx join with a different take on one side is a
+numbered edit point. And the first part of a check of the whole program, with Fable in charge: the automatic checks over everything, and
+the audio thread, playback, the background threads, starting and closing read closely.
+
+Asked for on 21 December 2026: "Yes, I think if there is an fx join (which doesn't count as a proper 'edit' in the edit numbers, suddenly
+has a different take applied to one side of the edit, it SHOULD then become a numbered edit, because we are adding another edit between two
+different takes. Please could this be updated. I'd also like for the whole code to be checked and any bugs worked out at this point with
+Fable in charge. This should be a really in-depth check of the code to see a few things: And left over old code that is no longer used
+that can be gotten rid of. Any potential errors or things that will cause conflicts, crashes, hangs or similar should be straightened out.
+Any slimlining of useful code to make the program more efficient, ie use less processing power for the same result."
+
+**How it was (the fx join).** A fix - ReTouch, pitch, de-click, the ReTimEr, Export for Processing - cuts the part it corrects out of a
+piece and marks BOTH pieces at each of its joins: "this join was made by a fix, not by an edit". Such a join has no edit number, is hidden
+with the fx joins, and is passed over by next / previous edit point. But a join counted as an fx join when EITHER of its two pieces
+carried the mark. So when one of the two was later replaced by another take, the mark left on the piece that stayed still made the join
+an fx join - between two different takes, with no number (the join in the video of 21 December was one of these).
+
+- **An fx join with a different take on one side is an edit point.** A join is an fx join only while both of its pieces carry the fix's
+  mark and both are the same take (the corrected part and the take it was cut from). When another take is put on one side, the marks
+  come off: the join gets its number - the edit points after it count one higher - it is shown with the edit points, next / previous
+  edit point stops at it, and it sits on the middle of its crossfade like every other (4.2.31). The sound does not change.
+- **In the projects you have:** such joins are found when a project is opened (and after any change to an edit) and become edit points
+  then. An fx join between a take and its own corrected or retimed part stays an fx join, as before. A piece that is still waiting for
+  its corrected audio (Export for Processing) is left alone until the audio is back.
+
+### The check of the whole program, part 1
+This build: the automatic checks run over all of both programs, and the first of the plan's nine areas read closely - the audio thread
+and playback, every background thread, starting and closing. The other areas follow, one build each. What was found, most serious first:
+
+- **A MIDI timecode port that is not there was looked for sixty times a second.** With MIDI timecode in or out chosen in the project and
+  its port missing - rtpMIDI not started yet, or the project opened on another computer - fermata read Windows' whole list of MIDI ports
+  sixty times a second, on the main thread, for as long as the project was open. It now looks once in two seconds; a port that comes
+  back is opened within that time, as before without being chosen again.
+- **Closing could wait for the music finder.** A "give this take up" sent to the Smart Organiser's music finder at the very moment it
+  picked up its next take was lost: it read that take to the end regardless. While closing, that meant three seconds of waiting and
+  then the thread being ended by force. The flag can no longer be lost.
+- **Background work that could be waited for for ever.** If one of these ran out of memory - a very long marked part, above all - it
+  ended without saying so, and what waited for it never stopped waiting: Find other versions reading the marked part across edit
+  points ("searching" for good), its pitch measuring (no line measured again), the Virtual Master's outline of an edit (never drawn),
+  and Import takes' "Reading the audio files" box (never taken off the screen). Each now ends properly and says what it could not do.
+- **The meter scale's figures were read from a list that was no longer promised to exist** (the dB marks beside the input meters). It
+  happened to work with this compiler; it is now right by the rules. Found by the compiler's own warnings.
+- **Two "no id" values that were really random ids** (the ReTimEr's "insert before" piece, a stereo-join plan nobody had filled in).
+  Neither could do harm as the code stands; both are now what they say.
+- **Less work while nothing happens** - measured, with a take window, an edit window and a mixer open and nothing going on. On the
+  test machine the idle program used 7.5 % of one processor core and now uses 3.6 %; the main thread - the one that draws the screen
+  and answers the mouse and the keys - 5.3 % and now 2.1 %. What it had been doing:
+  - **The edit window's versions strip** (the Edit 1 / + Mixer keys and the lanes under them) was drawn afresh ten times a second for
+    as long as an edit window was open - the strip, its keys and boxes, and the window behind them, all sent to the screen again. By
+    far the largest part. It is now drawn when what it shows is something else (a comment, a version, the timeline scrolled or
+    zoomed, a lane folded), and once a second regardless.
+  - **The main window's menu bar** measured the width of the project name, the sample rate, the free disk space and the status line
+    thirty times a second - a few hundred text measurements a second - to see whether anything needed moving. The widths are now
+    measured when a text changes. The next largest part.
+  - **The stage speakers' mix** was worked out afresh sixty times a second, for all 256 inputs there can be, changed or not; now when
+    something in it changes.
+  - **The thread that watches the Space key** (so that Stop is instant while the screen is busy) woke 250 times a second all day.
+    While nothing plays a press can do nothing: it now looks 25 times a second, and 250 again the moment something plays.
+- **Left-over code taken out:** what remained of "Save this window" (gone since 3.91.0: the Project menu still worked out which window
+  was in front every time it opened, for an item that is not there; and the hot keys list still described it - that line now describes
+  Go back to the last save); the waveform outline loader that 4.2.8 replaced; eleven small functions nothing called; two places
+  where both branches of an "if" did the same thing, and a switch that could only ever be off.
+
+### What was checked and found sound (nothing changed)
+- **The audio thread** (`AudioEngine::process` and what it calls): nothing in it allocates, locks, sleeps or touches a file - the
+  realtime check ran the whole of the core tests and the stress test with a guard on the audio thread, and reported nothing. Read
+  by eye: the timecode from MIDI, the Pre-Rec memory, the take's writing, the tempo-map click's hand-over (its lists are freed on the
+  main thread, never the audio thread), the shuttle, the live gain of the Volume box, Play band.
+- **The background threads** (more than fifty kinds in the two programs): listed, and the ones written since the last whole-program
+  check read in full for three things - each rests when it has nothing to do, looks at its stop flag inside long work, and is
+  stopped before what it reads goes (the music
+  finder - see above - the already-used overlay, the key watcher, the shuttle's loader, the pitch measuring).
+- **Closing:** the order in which the services are stopped, the last save, the wait for a take that is still being finished on the
+  disk, and the safety net that ends a closing which hangs (never before the save is written).
+- **Work that comes back later** (72 places where a background job or a timer hands something on to the main thread while pointing at
+  its owner): the ones whose owner is a window or a service that can go while the program runs were each read - every one checks
+  first that its owner is still there; the rest belong to the application itself, which outlives them.
+- **Ids that mean "none"** (the bug of 3.17.2): every id in the program that is made without a value - the two above were the only
+  ones ever asked whether they are "none".
+- **The compiler's bug-finding warnings** over every source file of both programs: 1,172, read by kind. 583 are a name used twice in
+  one function (harmless); 529 "this might be null" - the 94 places in fermata's own code were each looked at: 61 test for it first,
+  the other 33 are the compiler not following a loop; and the handful that were real are in the list above.
+
+### Checked here
+- The core tests, all of them, on the finished code (ALL TESTS PASSED), built with the realtime guard: no allocation, lock, sleep,
+  file or socket call inside the audio thread anywhere in them (the guard's own check - a pretend engine that does all four - reported
+  all four). The stress test the same. New parts of the tests:
+  - **The fx join:** a fix join as made stays one; the corrected piece replaced by another take - the mark on the piece that stayed
+    comes off, and the join is counted (the edit points after it one higher); with its crossfade moved, it is committed like any edit
+    point; both marks but two different takes - both come off; a retimed or tuned part against its own take stays; pieces with no
+    name and no take known stay (the off-screen check's project has such pieces, and caught a first version of the rule that got
+    this wrong); a piece waiting for corrected audio is left.
+  - **The MIDI port:** asked for sixty times a second for a minute and never there, the list is read 30 times (it was 3,750); another
+    name, or after a port has been opened, at once; across the clock's wrap.
+  - **The key watcher:** resting it looks about 10 times in 0.4 s, watching about 100.
+  - **The stage mix:** given the same five times, then something else - the change is heard as before.
+- The address and undefined-behaviour check (the tool that finds memory errors): the stress test, the time format, remote hub and
+  ReHarmoniSer tests - nothing reported. **The core tests under it could not be finished:** this test file has grown into one very
+  long function, and compiled the way the check needs it the compile did not end in an hour; compiled the slow-running way, it ran
+  clean through about four fifths of its sections and was then stopped (one made-up-reverb loop in a test would have taken hours).
+  Nothing was reported as far as it got. Putting this right - the test file in parts - belongs to a later part of the check.
+- The thread-clash check, on the finished code: the stress test (takes, plays, plan rebuilds, plug-in slot and send changes, all
+  against a running audio thread) and the remote hub test - nothing reported. **The core tests under it were not run,** for the same
+  reason as above.
+- **Not run in this build:** the readers' fuzz test and the long-session test, which belong to their own areas of the check. With
+  the two half-done runs above, they are the first things of the next part.
+- The windows, built and opened off screen at 1920 x 1040 on the check project, checking themselves in the log, none wrong: the edit
+  window's versions strip (left alone for 3 s: drawn 5 times, it was 30; drawn again within half a second of the timeline being
+  scrolled, and of a comment being ticked off behind its back - the picture was looked at); Find other versions across an edit
+  point and with Match pitch and Prepare all (10 lines measured, 10 ready, none failed); the Trim window on a fix join (its mark and
+  join line on the crossfade's middle); the main window (the picture was looked at: the menu bar's boxes at their right widths, the
+  meter scales' figures as before); the mastering window, the mixer, the take and edit windows. (Find other versions' status line
+  is still cut short when its text is long - known; its tooltip has all of it.)
+- Idle cost: measured thread by thread, old code and new built the same way and run twice each (the figures above; the two runs of
+  each agreed to within a tenth of a percent on the main thread).
+- The changed windows' source, clean; the Windows-only code; the key map tests; the compatibility check; fermata:Live's recorder
+  tests: all passed. Not checked: anything on Windows itself, real MIDI ports, and listening.
+
 ## 4.2.31
 Built 21 December 2026 (the conversation for both programs; built with Claude Fable). The pitch auditioning tool: Find other versions measures
 how sharp or flat every version is against the marked part, can tune a version to it as it goes in, and makes the versions' audio ahead of

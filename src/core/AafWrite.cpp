@@ -40,7 +40,6 @@ Bytes auidBytes (const char* text)
     for (int i = 8; i < 16; ++i) b[(size_t) i] = hex (i);
     return b;
 }
-Bytes auidBytes (const juce::String& s) { return auidBytes (s.toRawUTF8()); }
 
 /** A SMPTE mob id (32 bytes) with a random material number: the same shape as the ones pyaaf2 and Avid write. */
 Bytes newMobId()

@@ -8,6 +8,22 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.61
+Built 21 December 2026 (the conversation for both programs), with fermata 4.2.32: the first part of a check of the whole of both
+programs. In fermata:Live's own code one small function nothing called was taken out (SecondSeat.cpp); nothing it does has changed.
+
+- **Shared:** `src/core/Edit.h` - a join is an "fx" join only while both of its pieces carry the fix's mark and are the same take;
+  with another take on one side it is a numbered edit point (`isFixJoin`, `settleFixJoins`). Asked for in fermata's edit window;
+  nothing of fermata:Live's own was changed for it.
+- **Shared:** `src/core/Mtc.h` - a MIDI timecode port that is asked for and is not there is looked for once in two seconds, not at
+  every asking (`mtc::PortRetry`).
+- **Shared:** `src/ui/DeskLook.h` - the figures of the meter scale (the dB marks beside the meters, in both programs) were read from
+  a list that was no longer promised to exist; they are now two lists that last. What is drawn is the same.
+- **Shared:** `src/ui/HotKeysLines.h` - fermata's line for "Save this window", which has not existed since 3.91.0, is now its line
+  for Go back to the last save (fermata's key list only).
+- **Shared:** `src/core/KeyWatch.h` (the watcher can rest; fermata's only), `src/core/Retime.cpp` and `src/core/StereoJoin.h` (ids
+  that mean "none" are null), and six functions that neither program called, taken out (COMPATIBILITY.md names them).
+
 ## 0.10.60
 Built 21 December 2026 (the conversation for both programs), with fermata 4.2.31. Nothing of fermata:Live's own changed.
 

@@ -2620,6 +2620,90 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.2.32 - an fx join between two takes is an edit; the fifth sweep, part 1 (21 December 2026, built with Fable)
+
+- **The fx join rule** (`src/core/Edit.h`). `isFixJoin (k)` used to be `regions[k].fixIn || regions[k - 1].fixOut`; every maker of a fix
+  join sets BOTH (`EditFix.h` applyRegionJob, `EditDef::markWaiting`, `Retime.cpp` makePlan), so one flag alone only ever meant "the piece on
+  the other side has been replaced since". It is now `fixIn && fixOut`. A stale single flag would still be saved and would come back as
+  half of a fix join if a later fix happened to mark the other side, so the flags are also taken off: `settleFixJoins()`, called at the
+  top of `commitAllJoins()` (so: `Project::changed()`, loading, `trimcopy::settle`). Per join: no flag - nothing; both flags and
+  `sameTakeFamily (a, b)` - a fix join, kept; a piece that is `waiting.active()` - left until its audio is back (its neighbours are
+  what Export for Processing will join it to); otherwise both flags off. `sameTakeFamily`: the same non-null `takeId`, or the same
+  `takeFamilyName` - the name without the " (...)" endings fermata adds ("(repair)", "(retimed 104.0%)", EditFix.h's
+  `upToFirstOccurrenceOf (" (")` + suffix). Two pieces with no id and no name are not called different (kept). After the flags are
+  off the join is an ordinary one: `commitJoin` moves the pieces' edges onto the middle of the crossfade (4.2.31), which needs no audio
+  the pieces did not already play.
+  The 3.84.0 test that made a fix join with one flag was changed to set both (and now also checks that one alone is not one).
+- **The sweep.** The plan is `docs/CODE-SWEEP-BRIEF.md` (nine areas, six cross-cutting checks); the last whole-program sweep ended at
+  3.30.1, and the repository's own history begins at 3.88.0, so what was written from 3.31 to 3.87 has no diff to read: it was found by
+  its version comments. This build: the tool passes and area A. One build per area follows.
+- **Found and changed** (the user-facing list is in CHANGELOG.md):
+  - `src/core/Mtc.h`: `mtc::PortRetry` - `MtcInput::open` / `MtcOutput::open` return false without reading
+    `Midi*::getAvailableDevices()` when the same name was not there less than `kRetryMs` (2000) ago; `close()` clears it. The asker is
+    `AppContext::applyLtc`, which the 60 Hz `talkbackPoller` runs through `applyTalkback`. Nothing uses `open`'s result.
+  - `src/core/KeyWatch.h`: `active` (optional, called on the watcher's thread) and `waitFor`: 4 ms while it returns true, 40 ms while
+    false. fermata gives `engine.isPlaying()` - exactly the first condition of `SpacePresses::watcherMayStop`, so no press that could
+    have stopped anything is seen later than before by more than one 40 ms rest, and that only in the 250 ms after a play starts in
+    which a press is not acted on anyway.
+  - `src/ui/MusicFindService.h`: `cancel = false` moved into the locked block that takes the job; `threadShouldExit()` looked at once
+    more after it; `stop()` signals the exit before it sets `cancel`. (Any "give up" - `sweep()`, `projectReplaced()` - is set under
+    that lock or is covered by `held()` / the exit flag.)
+  - `src/ui/VersionsWindow.h` (`makeEditPassage`'s work, `runLab`), `src/ui/MasteringWindow.cpp` (the envelope), `src/ui/FixTools.cpp`
+    (Import takes' `inspectFiles`): a `try` round the work, so that the "done" each of them owes is always given. JUCE's own thread
+    entry swallows an exception (it does not end the program), which is exactly why these hung instead of crashing.
+  - `src/ui/DeskLook.h` (the meter scale): `for (int db : many ? std::initializer_list<int> {...} : std::initializer_list<int> {...})`
+    copies the list object, not its numbers - the array behind a list made in an expression lasts to the end of that expression. Two
+    `static const int` arrays now. (GCC 13's `-Wdangling-pointer`.)
+  - `src/core/Retime.cpp` `applyPlan`: `juce::Uuid insertBefore;` was a random id, so `e.insertIndex = e.indexOf (insertBefore)` ran
+    with it whenever the insert point was at the end - and gave -1, which is "at the end": no effect. `src/core/StereoJoin.h`
+    `IntoPlan`: four ids null until set. (Cross-check 1, run over all of `src`: every other default-made id is set by a constructor or
+    is never asked whether it is null.)
+  - **Idle cost, measured** (cross-check 4). New fit-check scene `idle` (`FIT_ONLY=idle`): a take window, an edit window and a mixer
+    open, 5 s to settle, then the process's `std::clock()` over 20 s, written to the log. Before: 6.6 % of one core (this rig: -O1,
+    Xvfb, software drawing). Where it went, by callgrind with instrumentation switched on only during the idle stretch
+    (`--instr-atstart=no`, `callgrind_control -i on`): 67 % `performAnyPendingRepaintsNow` - all of it `VersionStrip::paint` and what
+    lies under and over it, because `VersionStrip::timerCallback` (10 Hz) ended in an unconditional `repaint()`; 30 %
+    `MainComponent::timerCallback` (30 Hz) - `InfoBox::wantedWidth()` twice per box per tick and `statusWidthFor`, each a
+    `GlyphArrangement` shaping. Now: `VersionStrip::shownKey` (everything `paint()` reads, hashed; the two `undoHash`es only while a
+    comparison is on, as `paint` -> `refreshChanges` already did at every draw) - the timer draws when it differs or after
+    `kDrawAnywayTicks` (10: a second); `refreshFromEdit()` from the window draws at once as before. `InfoBox` and `statusWidthFor`
+    remember the width per text and font (`juce::Font::operator==`, so a change of UI style measures again). `AudioEngine::setStageMix`
+    returns at once when given what it was given last (only it writes `stageL/R`, `stagePb`, `stageOut` and the aux talkback levels).
+    The process clock turned out too coarse a measure (the waveform and take-matching threads still finishing their start-up work are
+    in it: 5.0 to 7.3 % between runs), so the figures in the changelog are per thread, from `/proc/<pid>/task/*/stat` over 12 s after
+    14 s of settling, the old code (the tree as it was before this build, with the same scene) and the new built the same way and run
+    twice each: main thread 5.33 / 5.25 % -> 2.08 / 2.17 %; JUCE's timer thread 1.50 / 1.42 -> 1.25 / 1.42; the key watcher 0.58 ->
+    0.08; all threads about 7.5 -> 3.6. What is left on the main thread is the 30 Hz window timers themselves, the strip's draw once a
+    second and the 60 Hz talkback poller (`applyTalkback` + two key-map lookups): for area H.
+    The self-check `EditWindowComponent::checkStep ("strip")` (scene `editwindow-strip`): the strip left alone for 3 s is drawn about 3
+    times; scrolled, or with a frozen version's comment ticked off behind its back, it is drawn again within half a second.
+  - **The rule caught by the off-screen check.** The first `takeFamilyName` trimmed the name before taking the " (...)" endings off, so
+    the corrected part of a piece with NO take name - " (ReTouch)" - became "(ReTouch)", which is not the "" of the piece it was cut
+    from: every fix join of a nameless piece without a take id would have become a numbered edit. The check project's pieces are like
+    that, and `trim-fxjoin` said WRONG. Now: endings are taken off from the right while there is a " (" to cut at, and a name that is
+    nothing but one bracketed group counts as no name. (So a take really called "(untitled)" is "no name" too: harmless - the rule is
+    only asked about joins that carry BOTH marks, and those are made by a fix inside one take.)
+  - **The tools** (`tools/tool-checks.sh`). `tests/core_test.cpp` is 20,000 lines in one function by now. With `-fsanitize=address,
+    undefined` GCC 13 did not finish compiling it in an hour at `-O1 -g`, nor in 40 minutes at `-O1` without `-g` (so it is the
+    instrumenting, not the debug information); at `-O0 -g1` it compiles in 12 minutes but a brute-force convolution in one test
+    (`roomed`, line 15320) then runs for hours under the checks. `run_asan` and `run_tsan` now build the test programs at `-O0 -g1`
+    (the core, which is what is checked, as before), `run_rtcheck` without `-g` (15 minutes for the lot). The address check's core
+    tests were stopped in that loop, clean up to there (839 of about 1,070 lines of output). To do, before area B: split the test
+    file, or build the slow helpers of the tests in a file of their own without the checks - then run asan and tsan on all of it.
+    Run for this build: warnings (all sources), asan (stress, timeformat, remote hub, the two ReHarmoniSer tests; core tests in part),
+    rtcheck (core tests and stress test, on the final code, twice), tsan (stress and remote hub on the final code, by hand: the core
+    built with `-fsanitize=thread` as `run_tsan` does). Not run: tsan and the rest of asan on the core tests, fuzz, longsession, tidy,
+    query, valgrind, coverage.
+  - Taken out: `AppContext::saveWindow`, the Project menu's `saveWindowId` / `saveWindowName`, the hot keys line for it
+    (`HotKeysLines.h`, now Go back to the last save); `wavestore::loadThumbnail`; `HelpWindow::pageText` and `currentPage`,
+    `SpectralWindow`'s `checkClick` and `pictureChannelsNow`, `WaveColorCache::sizeQuestionsAsked` (and its counter),
+    `ShuttleDial::pointerDegrees`, `Turn::toLevel`, `PlaybackSession::getShuttleSpeed`, `AudioEngine::ltcMidiInOffset`,
+    `aafwrite::auidBytes (String)`, SecondSeat.cpp's `isFor`; `BounceWindow.cpp`'s `ioSet` (always false);
+    `FermataLookAndFeel.h` and `MediaWindow.cpp`: an `if` with two identical branches each. `Project::keepWindow` stays: the tests use
+    it, and it is the same code as `keepAllWindows`.
+    How they were found: every function defined in `src` whose name appears nowhere else in `src`, `tests` or `tools` (62 at first;
+    the ones the tests call, JUCE's own virtuals and Windows-only code were left).
+
 ## 4.2.31 - the pitch auditioning tool: measure, match, prepare (21 December 2026, built with Fable)
 
 - **The measurement** (`takematch::pitchPrintOf`, `pitchOffset`, in TakeMatch.cpp). The fingerprint cannot be used: it reads every take

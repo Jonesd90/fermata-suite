@@ -518,8 +518,14 @@ private:
             editPrint = std::make_shared<EditPrint>();
             auto work = [st = editPrint, segs, channels, a = ctxFrom, b = ctxTo, r = rate]
             {
-                auto mono = mixForMatching (segs, channels, a, b, r, &st->cancel);
-                if (! st->cancel.load()) st->fp = takematch::analyseSamples (mono.data(), (juce::int64) mono.size(), r, &st->cancel);
+                // (4.2.32: whatever goes wrong in here - out of memory on a very long marked part, above all - it still ends by saying it is
+                // done, with nothing found: the search then says the part could not be read. It used to be waited for for ever.)
+                try
+                {
+                    auto mono = mixForMatching (segs, channels, a, b, r, &st->cancel);
+                    if (! st->cancel.load()) st->fp = takematch::analyseSamples (mono.data(), (juce::int64) mono.size(), r, &st->cancel);
+                }
+                catch (...) { st->fp = {}; }
                 st->done.store (true, std::memory_order_release);
             };
             if (! juce::Thread::launch (work)) work();
@@ -1146,25 +1152,35 @@ private:
                 if (lab->cancel.load() || lab->todo.empty()) { lab->running = false; return; }
                 job = lab->todo.front(); lab->todo.pop_front(); lab->doing = job.key;
             }
-            if (! lab->haveMine)
+            // (4.2.32: nothing may leave this thread - out of memory on a very long part, above all. The line is then left unmeasured, as one with
+            // nothing to measure is, and the next is tried. Before, the thread ended with 'running' still set and no line was measured again.)
+            try
             {
-                const auto mono = mixForMatching (lab->segs, lab->channels, lab->from, lab->to, lab->rate, &lab->cancel);
-                if (lab->cancel.load()) continue;
-                auto print = takematch::pitchPrintOf (mono.data(), (juce::int64) mono.size(), lab->rate, &lab->cancel);
-                if (lab->cancel.load()) continue;
-                lab->mine = std::move (print); lab->haveMine = true;
+                if (! lab->haveMine)
+                {
+                    const auto mono = mixForMatching (lab->segs, lab->channels, lab->from, lab->to, lab->rate, &lab->cancel);
+                    if (lab->cancel.load()) continue;
+                    auto print = takematch::pitchPrintOf (mono.data(), (juce::int64) mono.size(), lab->rate, &lab->cancel);
+                    if (lab->cancel.load()) continue;
+                    lab->mine = std::move (print); lab->haveMine = true;
+                }
+                takematch::PitchOffset off;
+                double rate = 0.0;
+                const auto mono = takematch::mixRange (fm, job.files, job.from, job.to, &rate, 4, &lab->cancel);
+                if (! lab->cancel.load() && rate > 0.0 && ! mono.empty())
+                {
+                    const auto theirs = takematch::pitchPrintOf (mono.data(), (juce::int64) mono.size(), rate, &lab->cancel);
+                    if (! lab->cancel.load()) off = takematch::pitchOffset (lab->mine, theirs, &lab->cancel);
+                }
+                if (lab->cancel.load()) continue;                            // (given up half way: it is asked for again later)
+                const std::lock_guard<std::mutex> g (lab->lock);
+                lab->done[job.key] = off;
             }
-            takematch::PitchOffset off;
-            double rate = 0.0;
-            const auto mono = takematch::mixRange (fm, job.files, job.from, job.to, &rate, 4, &lab->cancel);
-            if (! lab->cancel.load() && rate > 0.0 && ! mono.empty())
+            catch (...)
             {
-                const auto theirs = takematch::pitchPrintOf (mono.data(), (juce::int64) mono.size(), rate, &lab->cancel);
-                if (! lab->cancel.load()) off = takematch::pitchOffset (lab->mine, theirs, &lab->cancel);
+                const std::lock_guard<std::mutex> g (lab->lock);
+                lab->done[job.key] = {};
             }
-            if (lab->cancel.load()) continue;                                // (given up half way: it is asked for again later)
-            const std::lock_guard<std::mutex> g (lab->lock);
-            lab->done[job.key] = off;
         }
     }
     /** Every line of the list whose pitch is not known yet is put down to be measured (after search, and when measuring was held up). */

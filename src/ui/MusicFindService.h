@@ -51,7 +51,7 @@ public:
     void stop()
     {
         stopTimer();
-        cancel = true; signalThreadShouldExit(); wake.signal();
+        signalThreadShouldExit(); cancel = true; wake.signal();              // (4.2.32: in this order - see run())
         if (isThreadRunning() && ! waitForThreadToExit (3000))
         {
             if (! stopLogged) juce::Logger::writeToLog ("Music finder: still busy 3 s after being told to stop - left to end with the program");
@@ -201,10 +201,16 @@ private:
                     auto it = queue.begin();                               // the chosen window's takes first
                     if (! first.isNull()) { auto f = std::find_if (queue.begin(), queue.end(), [this] (const Job& j) { return j.windowId == first; }); if (f != queue.end()) it = f; }
                     job = std::move (*it); queue.erase (it); have = true; current = job.takeId; currentWindow = job.windowId; currentProgress = 0.0f; waitedMs = 0;
+                    cancel = false;                                       // (4.2.32: here, under the lock - see below)
                 }
             }
             if (! have) { wake.wait (1000); continue; }
-            cancel = false;
+            // 4.2.32 (the whole-program check): 'cancel' used to be put back to false HERE, after the lock had been let go - a "give this take up"
+            // that came in between (the window's Find music switched off, another project opened, the program closing) was wiped out, and the
+            // take was read to its end regardless: its result was thrown away afterwards, but closing waited for it (3 s, then the thread was
+            // ended by force). It is put back together with taking the job; closing is looked at once more here (stop() asks the thread to end
+            // BEFORE it sets 'cancel', so one of the two is always seen).
+            if (threadShouldExit()) break;
             musicfind::TakeResult res;
             const auto t0 = juce::Time::getMillisecondCounterHiRes();
             if (! held()) res = musicfind::analyseFiles (formats, job.files, job.length, job.rate, &cancel, [this] (float p) { currentProgress = p; }, 32, [this] { return aside(); });

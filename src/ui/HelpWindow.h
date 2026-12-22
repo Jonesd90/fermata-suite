@@ -75,7 +75,6 @@ public:
         list.selectRow (current, false, true);
         refresh();
     }
-    juce::String currentPage() const { return pages()[(size_t) current].id; }
 
     void resized() override
     {
@@ -97,25 +96,6 @@ public:
     {
         if (k == juce::KeyPress::escapeKey) { if (auto* w = dynamic_cast<juce::DocumentWindow*> (getTopLevelComponent())) w->closeButtonPressed(); return true; }
         return false;
-    }
-
-    /** The whole page as text (also what the tests and the fit check read). */
-    static juce::String pageText (const Page& p)
-    {
-        juce::String t;
-        t << p.title << "\n\n" << juce::String (p.about).replace ("\n", "\n\n") << "\n";
-        for (auto* s : p.sections)
-        {
-            const auto lines = linesOf (p, s);
-            if (lines.empty()) continue;
-            t << "\n" << s << "\n";
-            for (auto* l : lines)
-            {
-                const auto keys = hotkeys::keysNow (*l);
-                if (keys.isEmpty()) t << l->what << "\n"; else t << "  " << keys << ":  " << l->what << "\n";
-            }
-        }
-        return t;
     }
 
 private:

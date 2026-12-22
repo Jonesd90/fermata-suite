@@ -67,7 +67,11 @@ run_asan ()
     echo "== address and undefined-behaviour checks ($O)"
     build_core "$O" "$CXX"
     local L="-fsanitize=address,undefined -lpthread -ldl -lrt"
-    for t in core_test stress_test timeformat_test remote_hub_test; do $CXX -c "$HERE/tests/$t.cpp" -o "$O/t_$t.o" 2>"$O/t_$t.log" || echo "FAILED $t"; done
+    # (4.2.32: the test programs themselves at -O0 -g1 - still checked, and with line numbers in a report. At -O1 -g, with both checks on, the
+    # compile of tests/core_test.cpp alone had not finished after an hour on this machine: it is one very long function by now. The core, which is
+    # what is being checked, is built as before.)
+    local CXXT="${CXX/-O1 -g /-O0 -g1 }"
+    for t in core_test stress_test timeformat_test remote_hub_test; do $CXXT -c "$HERE/tests/$t.cpp" -o "$O/t_$t.o" 2>"$O/t_$t.log" || echo "FAILED $t"; done
     g++ "$O/t_core_test.o" $CORE_OBJS $JUCE_OBJS -o "$O/core_test" $L
     g++ "$O/t_stress_test.o" $CORE_OBJS $JUCE_OBJS -o "$O/stress_test" $L
     g++ "$O/t_timeformat_test.o" "$O/core_Ltc.o" $JUCE_OBJS -o "$O/timeformat_test" $L
@@ -92,7 +96,8 @@ run_tsan ()
     echo "== thread checks ($O)"
     build_core "$O" "$CXX"
     local L="-fsanitize=thread -lpthread -ldl -lrt"
-    for t in core_test stress_test remote_hub_test; do $CXX -c "$HERE/tests/$t.cpp" -o "$O/t_$t.o" 2>"$O/t_$t.log" || echo "FAILED $t"; done
+    local CXXT="${CXX/-O1 -g /-O0 -g1 }"                # (4.2.32: the test programs at -O0 -g1, as in run_asan)
+    for t in core_test stress_test remote_hub_test; do $CXXT -c "$HERE/tests/$t.cpp" -o "$O/t_$t.o" 2>"$O/t_$t.log" || echo "FAILED $t"; done
     g++ "$O/t_core_test.o" $CORE_OBJS $JUCE_OBJS -o "$O/core_test" $L
     g++ "$O/t_stress_test.o" $CORE_OBJS $JUCE_OBJS -o "$O/stress_test" $L
     g++ "$O/t_remote_hub_test.o" "$O/core_CrashReport.o" "$O/juce_core.o" "$O/ct.o" -o "$O/remote_hub_test" $L
@@ -221,7 +226,8 @@ run_rtcheck ()
     ( cd "$O" && ./rt_control ) > "$OUT/rtcheck_control.log" 2>&1
     local ok=1; for k in malloc free pthread_mutex_lock nanosleep; do grep -q "^REALTIME: $k " "$OUT/rtcheck_control.log" || ok=0; done
     [ $ok = 1 ] && echo "guard self-check: OK (an allocation, a free, a lock and a sleep inside the audio callback were all reported)" || { echo "guard self-check FAILED (see rtcheck_control.log): the results below mean nothing"; }
-    for t in core_test stress_test; do $CXX -c "$HERE/tests/$t.cpp" -o "$O/t_$t.o" 2>"$O/t_$t.log" || echo "FAILED $t"; done
+    local CXXT="${CXX/-O1 -g /-O1 }"                    # (4.2.32: the test programs without debug information - see run_asan)
+    for t in core_test stress_test; do $CXXT -c "$HERE/tests/$t.cpp" -o "$O/t_$t.o" 2>"$O/t_$t.log" || echo "FAILED $t"; done
     g++ "$O/t_core_test.o" "$O/realtime_guard.o" $CORE_OBJS $JUCE_OBJS -o "$O/rt_core_test" $L
     g++ "$O/t_stress_test.o" "$O/realtime_guard.o" $CORE_OBJS $JUCE_OBJS -o "$O/rt_stress_test" $L
     for t in core_test stress_test; do
