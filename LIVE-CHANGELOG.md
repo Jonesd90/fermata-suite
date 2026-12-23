@@ -8,6 +8,16 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.63
+Built 22 December 2026 (the conversation for both programs), with fermata 4.2.34: the third part of the check of the whole of both
+programs (files that leave fermata and come back). Nothing of fermata:Live's own code was changed.
+
+- **Shared:** `src/core/AudioOps.h` - a background job (`AudioJob`) can say what takes its new files away again when it ended well but
+  its result is not used (`addTidy`). fermata:Live's fixer runs its jobs through the same class and adds none, so it behaves as before.
+- **Shared:** `src/core/AudioOps.cpp` (`spliceFile`, `fixTakeFiles`), `src/core/StereoJoin.h`, `src/core/ImportPlan.cpp`,
+  `src/core/RxWatch.h` - what was changed in them is fermata's re-link, take fixes, stereo join, import and linked-program watcher;
+  fermata:Live uses none of those functions (what it does use of `AudioOps.cpp` - the fixes themselves - is unchanged).
+
 ## 0.10.62
 Built 22 December 2026 (the conversation for both programs), with fermata 4.2.33: the second part of the check of the whole of both
 programs (recording and saving in fermata). Nothing of fermata:Live's own code was changed; its recorder is an area of its own, later

@@ -238,7 +238,19 @@ bool spliceFile (juce::AudioFormatManager& fm, const juce::File& src, const juce
     auto rs = openReader (fm, src); auto rr = openReader (fm, repl);
     if (rs == nullptr || rr == nullptr) { error = "Could not read the audio."; return false; }
     if (rs->numChannels != rr->numChannels) { error = "The corrected file has a different number of channels."; return false; }
-    auto w = makeWavWriter (dest, rs->sampleRate, (int) rs->numChannels);
+    // 4.2.34 (the whole-program check, files that leave and come back): the corrected file must be WHOLE, and stay as it is while it is read.
+    // It is read straight from Processing Media, where the other program may be saving it at this very moment: its header is written first and
+    // says how long the file will be, and a reader gives silence, without a word, for whatever is not on the disk yet. So a re-link made while
+    // the other program was still writing put silence into the take, from wherever the writing had got to. (A piece of an edit never had this:
+    // it plays a COPY of the corrected file, and the copy is checked header against bytes.) Now: a WAV whose header says more than the file
+    // holds is refused here, and so is one whose size or time has changed by the time the new file is written.
+    const auto notWhole = [&repl] (const char* what) { return "The corrected file " + repl.getFileName() + " " + what + " (is the other program still saving it?). Nothing was changed: try again in a moment."; };
+    const auto replSize = repl.getSize(); const auto replTime = repl.getLastModificationTime();
+    if (repl.hasFileExtension ("wav;wave;bwf;rf64"))
+        if (const auto look = wavrepair::inspect (repl, false); look.ok && look.wasBroken) { error = notWhole ("is not whole yet"); return false; }
+    // (4.2.34) and the new file is in the take's own format: a take in 32-bit float stays in 32-bit float. It was always written as 24-bit, so
+    // re-linking one corrected stretch turned the WHOLE of an imported float take into 24-bit, with everything above full scale cut flat.
+    auto w = makeWavWriter (dest, rs->sampleRate, (int) rs->numChannels, rs->usesFloatingPointData);
     if (w == nullptr) { error = "Could not create " + dest.getFullPathName(); return false; }
     const auto xf = juce::jmax ((juce::int64) 1, (juce::int64) std::llround (xfadeSec * rs->sampleRate));
     constexpr juce::int64 block = 1 << 17;
@@ -265,6 +277,7 @@ bool spliceFile (juce::AudioFormatManager& fm, const juce::File& src, const juce
     }
     const auto frames = rs->lengthInSamples;
     w.reset(); rs.reset(); rr.reset();
+    if (repl.getSize() != replSize || repl.getLastModificationTime() != replTime) { error = notWhole ("changed while it was being read"); dest.deleteFile(); return false; }
     if (const auto e = checkWrittenLength (&fm, dest, frames); e.isNotEmpty()) { error = e; dest.deleteFile(); return false; }
     return true;
 }
@@ -644,6 +657,9 @@ TakeFixResult fixTakeFiles (juce::AudioFormatManager& fm, const std::vector<juce
                         + (ops.size() == 1 ? " change)" : " changes)"), threads, workers::secondsSince (began) + (r.error.isNotEmpty() ? "  (" + r.error + ")" : juce::String()));
     for (auto& f : made) if (f != juce::File()) r.newFiles.push_back (f);
     if (r.error.isNotEmpty()) { for (auto& f : r.newFiles) f.deleteFile(); r.newFiles.clear(); }
+    // 4.2.34: made - each one as long as its take - but they only count once the window has put them in the take. Cancel pressed while the last
+    // of them was being written (the result is then "Cancelled.", and no window deletes anything) left them beside the take's own files.
+    else if (job != nullptr) job->addTidy ([files = r.newFiles] { for (auto& f : files) f.deleteFile(); });
     return r;
 }
 }} // namespace td::audioops

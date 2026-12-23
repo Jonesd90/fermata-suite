@@ -2620,6 +2620,55 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.2.34 - the fifth sweep, part 3: files that leave fermata and come back (22 December 2026, built with Fable)
+
+- **`AudioJob::addTidy (fn)`** (`src/core/AudioOps.h`). The gap it closes: `AudioJob::run()` turns a work that returned "" into
+  "Cancelled." when `cancel` is set by then (`if (cancel && err.isEmpty())`) - so a Cancel (or `release()`: a window closed) that arrives
+  after the work's LAST look at `cancelled()` gives a result nobody uses, with the work's files complete and on the disk. Every handler
+  treats "Cancelled." as "the work has tidied up" (`SimpleJobDialog`: "Cancelled. Nothing was changed."), and the existing `ifGone`
+  handlers test `err.isEmpty()`, which `release()` itself makes false. The same for a window that has gone before the posted result
+  arrives (`JobDialogBase::runJob`: `self == nullptr` -> `ifGone` or nothing), and for a job replaced by a newer `start()`.
+  The work calls `job.addTidy (...)` (job thread; any number of times - a list) once it has made files that only count when a handler
+  puts them to use. The list runs once, in exactly three places: in `run()` at the late-Cancel conversion (job thread); in the posted
+  lambda when the generation has moved on and `err` is empty; in the posted lambda AFTER `onDone` when the owner had released the job
+  BEFORE `onDone` was called and `err` is empty. **`wasGone` is read before `onDone`** - a handler that uses the result and then closes
+  its own window (`closeDialogOf` inside the handler, `release()` from the destructor) has used it, and its files must stay.
+  `Tidy` and `ownerGone` are shared pointers like `generation` (the posted lambda may outlive the job); `start()` makes a fresh `Tidy`.
+  Never after the work's own error (it has cleaned up). A new file-writing job should add its tidy; a job with none behaves as before.
+- **Who adds a tidy now:** `stereojoin::writeJobs` (Make a stereo track; Move takes onto another window's tracks),
+  `copyImportFiles` (only the files in `made` - a linked original is never in it), `audioops::fixTakeFiles` (pitch / ReTouch /
+  pitch curve of a take: whole-take files), `runRegionJob` (`FixToolsCommon.h`: the pieces' files in Fixes, every edit-window fix),
+  `exportWork` (Create files to edit: the job folder), `rxlink::send`'s work (the job folder), `relinkEdit` (the copies), `relinkTake`
+  (the spliced take files), the gather work (`gather::removeCopies`). `ImportDialog`'s split import also has an `ifGone` now: the take
+  windows it made (`Part::created`), still empty, are deleted as its `done` already did after an error.
+  Not yet: the ReHarmoniSer's own job code in `FixTools.cpp` (area D reads `src/reharmoniser/` with it) and `CopyProjectDialog` (an
+  unfinished copy is left on purpose: its message says it can be deleted).
+- **`audioops::spliceFile`** (`AudioOps.cpp`): (1) for a WAV replacement, `wavrepair::inspect (repl, false)` first - `ok && wasBroken`
+  (the header claims more than the bytes hold) is refused; `! ok` (a layout `inspect` does not know but JUCE reads) goes on as before.
+  JUCE's WAV reader takes `lengthInSamples` from the header and zero-fills a short read while returning true, so `readRange` never
+  fails on such a file and `checkReplacement` (header only) passes it. (2) the replacement's size and modification time are taken
+  before and compared after the write: changed -> refused, `dest` deleted. (3) the writer is `makeWavWriter (..., rs->usesFloatingPointData)`.
+  `relinkEdit` and the linked-program `bringIn` were already safe: they copy the file and `checkWrittenLength` the copy.
+  `exportWork` passes `keepFloat = true` to `exportRange` (every caller in the program does now).
+- **`RxSaveWatch::ready`** erases `tries` entries for paths no longer in the look, as it does `pending` and `missing`.
+- **`AafImportDialog`**: `juce::RangedDirectoryIterator` instead of `findChildFiles (..., true, "*")` for the extra folder.
+- **The off-screen check** has the scene `linked-program` (`FitCheckDriver::linkedProgramScene`): `rxlink::sendToProgram` with
+  `/bin/true` as the program, the waiting files rewritten with `audioops::writeWav` (which deletes and writes: the "missing for a moment"
+  path too), the real `Watcher` (Main.cpp makes it in the fit-check build as well) left to bring them in, `Project::undo()`, a second
+  save. It puts the edit back and deletes its folder and copies. It needs about 14 s (two waits of 4.5 s for the watcher's two looks).
+  `FIT_ONLY` takes names with COMMAS between them (spaces select nothing but "main").
+- **Read and left as it is:** `relinkTake` does not copy the corrected file first (the splice reads it once, checked before and after);
+  a stereo join drops a piece's `RegionFile::before` list and `rxFrom` (the mono originals cannot stand in for a stereo file;
+  `Project::originalFileOf` then asks the take, whose file is the new stereo one); `audioops::uniqueFile`'s set of names handed out
+  grows by one path per new file for the run (by design: names planned before their files exist); the linked-program watcher brings a
+  save into every edit that waits for the file, also one whose Trim window is open, when ANOTHER edit watches the same file (edits
+  cannot be duplicated, so two edits do not share a waiting file today); `finishImport` numbers the imported takes when it runs, the
+  file names when the plan was made (a take recorded in between - only possible from the remote - shifts the two apart by one).
+- **Not read line by line in this part** (said in the changelog too): the name-reading rules of `ImportPlan.cpp` (lines 83-700) and
+  the AAF reader (`Aaf.cpp`, `AafModel.h`) - both are pure readers with their own tests and fuzz targets (`import`, `aaf`), run again
+  here; the windows of the offline tools in `FixToolsEdits.cpp` / `FixToolsDialogs.h` (their jobs and what becomes of their files were
+  read; what they do to an edit is area D's subject).
+
 ## 4.2.33 - the fifth sweep, part 2: recording and saving (22 December 2026, built with Fable)
 
 - **`tests/core_test.cpp` is split.** `main()` was one function of 20,000 lines; g++ with `-fsanitize=address,undefined` (or `thread`) at

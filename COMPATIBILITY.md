@@ -470,3 +470,11 @@ copies it like everything else, which is fine.
     fermata:Live reads its own files through the same function. `src/core/Project.cpp` - `Project::putBackupInPlace` reads and checks
     the whole backup before it writes anything. `tests/core_test.cpp` is split into 265 functions (`TEST_PART`); `tools/tool-checks.sh`
     is as it was before 4.2.32 again.
+  - Still contract 3 (fermata 4.2.34, fermata:Live 0.10.63): nothing in the project file changed. The whole-program check, part 3 (files
+    that leave fermata and come back), in shared files: `src/core/AudioOps.h` - `AudioJob::addTidy`: a job says what takes its new files
+    away again, and that runs when the job ended well but its result is not used (a Cancel after the work's last look, a window that
+    has gone, a newer start). A job that adds none - fermata:Live's fixer among them - behaves exactly as before.
+    `src/core/AudioOps.cpp` - `audioops::spliceFile` refuses a corrected file that is not whole or changes while it is read, and writes
+    in the source's own format (float stays float); `audioops::fixTakeFiles` adds its tidy. `src/core/StereoJoin.h` (`writeJobs`),
+    `src/core/ImportPlan.cpp` (`copyImportFiles`) add theirs. `src/core/RxWatch.h` forgets the failed-read count of a file no longer
+    watched (fermata only: fermata:Live has no watcher).

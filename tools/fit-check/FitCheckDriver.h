@@ -12,6 +12,7 @@
 #include "../../src/ui/ProjectRateDialog.h"
 #include "../../src/ui/VolumeDialog.h"
 #include "../../src/ui/FixTools.h"
+#include "../../src/ui/RxLink.h"
 #include "../../src/ui/TrackHead.h"
 #include "../../src/ui/MixerWindow.h"                                     // 4.2.24 (mixer-meters: its check)
 #include "../../src/ui/FixToolsCommon.h"                                  // 4.2.24 (denoise-leftout: the room-tone learning itself)
@@ -615,6 +616,9 @@ public:
                     });
                 });
             }, {}, false, 9000);
+            // 4.2.34 (the whole-program check, files that leave and come back): a part sent to a linked program, saved there, and brought back by
+            // the once-a-second watcher - the whole way, with real files (linkedProgramScene; in the log). On its own: FIT_ONLY=linked-program.
+            add ("linked-program", [this, edit] { linkedProgramScene (edit); }, {}, false, 17000);
             add ("idle", [this, take, edit, mixer]
             {
                 if (app.showTakeWindow) app.showTakeWindow (take);
@@ -1176,6 +1180,117 @@ private:
             if (findRepair() == nullptr) then (true);
             else if (tries > 45) then (false);
             else whenRepairGone (tries + 1, then);
+        });
+    }
+    /** 4.2.34: Open in a linked program, all the way. The part between the marks goes out (one file per track, with handles, in a new folder of
+        Processing Media; the piece waits for it); the files are then written again where they are, the same length - as the program does when it
+        saves; the watcher brings them in by itself (each track plays a COPY, in the Fixes folder, and follows its file for later saves); Ctrl + Z
+        takes that out again (the piece waits once more); a second save comes in as a second copy. Then everything is put back as it was and
+        the files made here are deleted. The "program" is /bin/true: it is started with the files and ends at once. */
+    void linkedProgramScene (const juce::Uuid& edit)
+    {
+        auto note = [] (const juce::String& what, bool ok, const juce::String& detail)
+        { juce::Logger::writeToLog ("check: linked program - " + what + ": " + detail + (ok ? " - as it should be" : " - WRONG")); };
+        const juce::File program ("/bin/true");
+        auto* e = app.project.findEdit (edit);
+        if (e == nullptr || e->regions.empty() || e->sampleRate <= 0.0 || ! program.existsAsFile()) { note ("a piece and a program to send it to", false, "not there"); return; }
+        struct St { std::vector<EditRegion> was; std::vector<juce::File> out, copies; juce::File folder; juce::int64 frames = 0; int tracks = 0; };
+        auto st = std::make_shared<St>();
+        st->was = e->regions;
+        size_t longest = 0;
+        for (size_t i = 1; i < e->regions.size(); ++i) if (e->regions[i].length() > e->regions[longest].length()) longest = i;
+        const auto& r = e->regions[longest];
+        st->tracks = (int) r.files.size();
+        e->fixTracks.clear();
+        e->fixIn = (double) r.startSample / e->sampleRate + 1.0;
+        e->fixOut = juce::jmin (e->fixIn + 1.5, (double) r.endSample() / e->sampleRate - 0.5);
+        if (auto* ps = app.props.getUserSettings()) ps->setValue ("extExplained_checkprogram", true);       // (the once-only explanation box is not what is checked)
+        rxlink::sendToProgram (app, edit, { "Check program", program }, nullptr);
+        auto waitingPiece = [this, edit] () -> EditRegion*
+        {
+            if (auto* e2 = app.project.findEdit (edit)) for (auto& x : e2->regions) if (x.waiting.active() && x.waiting.rx) return &x;
+            return nullptr;
+        };
+        // "saved in the program": every file written again where it is, the same length and format, with other sound in it
+        auto saveThere = [st] (float level)
+        {
+            juce::AudioFormatManager fm; fm.registerBasicFormats();
+            bool ok = ! st->out.empty();
+            for (auto& f : st->out)
+            {
+                int ch = 0; juce::int64 n = 0; double sr = 0.0; bool fl = false;
+                { std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (f)); if (rd == nullptr) { ok = false; continue; } ch = (int) rd->numChannels; n = rd->lengthInSamples; sr = rd->sampleRate; fl = rd->usesFloatingPointData; }
+                ok = audioops::writeWav (f, std::vector<std::vector<float>> ((size_t) ch, std::vector<float> ((size_t) n, level)), sr, fl) && ok;
+            }
+            return ok;
+        };
+        auto closeBoxes = [] { for (int i = juce::ModalComponentManager::getInstance()->getNumModalComponents(); --i >= 0;) if (auto* c = juce::ModalComponentManager::getInstance()->getModalComponent (i)) c->exitModalState (0); };
+        auto putBack = [this, edit, st]
+        {
+            if (auto* e2 = app.project.findEdit (edit)) { e2->regions = st->was; e2->fixIn = e2->fixOut = -1.0; app.project.changed(); }
+            for (auto& c : st->copies) c.deleteFile();
+            if (st->folder != juce::File() && st->folder.getParentDirectory() == app.project.processingFolder()) st->folder.deleteRecursively();
+        };
+        juce::Timer::callAfterDelay (3000, [this, edit, st, note, waitingPiece, saveThere, closeBoxes, putBack]
+        {
+            closeBoxes();
+            auto* w = waitingPiece();
+            const bool sent = w != nullptr && (int) w->waiting.files.size() == st->tracks && w->waiting.fileLen > w->waiting.to - w->waiting.from;
+            int there = 0; if (w != nullptr) for (auto& f : w->waiting.files) if (f.existsAsFile()) ++there;
+            note ("the part sent out", sent && there == st->tracks, w == nullptr ? juce::String ("no piece is waiting")
+                      : juce::String (there) + " of " + juce::String (st->tracks) + " files written, with " + juce::String ((double) (w->waiting.fileLen - (w->waiting.to - w->waiting.from)) / w->sampleRate, 1) + " s of handle in all; the piece waits and plays as it was");
+            if (! sent) { putBack(); return; }
+            st->out = w->waiting.files; st->folder = st->out.front().getParentDirectory(); st->frames = w->waiting.fileLen;
+            const auto rid = w->id;
+            const bool saved = saveThere (0.25f);
+            juce::Timer::callAfterDelay (4500, [this, edit, st, note, waitingPiece, saveThere, putBack, rid, saved]
+            {
+                auto* e2 = app.project.findEdit (edit);
+                const int i = e2 != nullptr ? e2->indexOf (rid) : -1;
+                if (i < 0) { note ("the save brought in", false, "the piece has gone"); putBack(); return; }
+                auto& p = e2->regions[(size_t) i];
+                int inFixes = 0, follow = 0, remembered = 0, right = 0;
+                juce::AudioFormatManager fm; fm.registerBasicFormats();
+                for (auto& f : p.files)
+                {
+                    if (f.file.existsAsFile() && f.file.getParentDirectory().getFileName() == "Fixes" && f.file.getFileName().contains ("(saved 1)")) { ++inFixes; st->copies.push_back (f.file); }
+                    if (std::find (st->out.begin(), st->out.end(), f.rxFrom) != st->out.end()) ++follow;
+                    if (f.before.size() == 1) ++remembered;
+                    std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (f.file));
+                    std::vector<std::vector<float>> g; if (rd != nullptr && rd->lengthInSamples == st->frames) audioops::readRange (*rd, st->frames / 2, 16, g);
+                    if (! g.empty() && std::abs (g[0][0] - 0.25f) < 1.0e-4f) ++right;
+                }
+                const bool in = saved && ! p.waiting.active() && inFixes == st->tracks && follow == st->tracks && remembered == st->tracks && right == st->tracks;
+                note ("the save brought in by the watcher", in, juce::String (inFixes) + " of " + juce::String (st->tracks) + " tracks play a copy in the Fixes folder, " + juce::String (right) + " with the saved sound, "
+                          + juce::String (follow) + " follow their file for later saves, " + juce::String (remembered) + " remember what they played before; the piece " + (p.waiting.active() ? "STILL waits" : "no longer waits"));
+                if (! in) { putBack(); return; }
+                const bool undone = app.project.undo();
+                auto* w2 = waitingPiece();
+                const bool back = undone && w2 != nullptr && (int) w2->waiting.files.size() == st->tracks;
+                note ("Ctrl + Z", back, back ? "the save is out of the edit again: the piece waits once more, on its original audio" : "the piece does not wait again");
+                if (! back) { putBack(); return; }
+                const bool saved2 = saveThere (-0.125f);
+                juce::Timer::callAfterDelay (4500, [this, edit, st, note, putBack, rid, saved2]
+                {
+                    auto* e3 = app.project.findEdit (edit);
+                    const int k = e3 != nullptr ? e3->indexOf (rid) : -1;
+                    int second = 0, right2 = 0;
+                    juce::AudioFormatManager fm2; fm2.registerBasicFormats();
+                    if (k >= 0)
+                        for (auto& f : e3->regions[(size_t) k].files)
+                        {
+                            if (f.file.existsAsFile() && f.file.getFileName().contains ("(saved 2)")) { ++second; st->copies.push_back (f.file); }
+                            std::unique_ptr<juce::AudioFormatReader> rd (fm2.createReaderFor (f.file));
+                            std::vector<std::vector<float>> g; if (rd != nullptr && rd->lengthInSamples == st->frames) audioops::readRange (*rd, st->frames / 2, 16, g);
+                            if (! g.empty() && std::abs (g[0][0] + 0.125f) < 1.0e-4f) ++right2;
+                        }
+                    const bool again = saved2 && k >= 0 && ! e3->regions[(size_t) k].waiting.active() && second == st->tracks && right2 == st->tracks;
+                    note ("a second save", again, juce::String (second) + " of " + juce::String (st->tracks) + " tracks play a second copy of their own, " + juce::String (right2) + " with the newer sound");
+                    int firstStill = 0; for (auto& c : st->copies) if (c.getFileName().contains ("(saved 1)") && c.existsAsFile()) ++firstStill;
+                    note ("the first save's copies", firstStill == st->tracks, juce::String (firstStill) + " of " + juce::String (st->tracks) + " still on the disk (each save is a file of its own)");
+                    putBack();
+                });
+            });
         });
     }
     void mark (const juce::Uuid& edit)

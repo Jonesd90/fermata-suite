@@ -299,6 +299,9 @@ inline juce::String writeJobs (juce::AudioFormatManager& fm, std::vector<FileJob
             return fail (err);
         made.push_back (j.dest);
     }
+    // 4.2.34: written - but they only count once the window has put them to use. A Cancel that came during the last file, or a window closed just
+    // then, used to leave them all on the disk (a stereo copy of every take, in no take): the job takes them away again (AudioJob::addTidy).
+    if (job != nullptr) job->addTidy ([made] { for (auto& f : made) f.deleteFile(); });
     return {};
 }
 /** Writes every file of the plan (any thread): see writeJobs. */

@@ -7396,6 +7396,36 @@ int main()
         CHECK (std::abs (got[0][5000] - sig[0][5000]) < 1e-5f && std::abs (got[1][40000] - sig[1][40000]) < 1e-5f);        // outside: untouched
         CHECK (std::abs (got[0][20000]) < 1e-6f);                                                                         // inside: the corrected (silent) audio
         CHECK (std::abs (got[0][10000]) > 0.0f || std::abs (sig[0][10000]) < 1e-6f);                                       // the crossfade starts from the original
+        {   // 4.2.34: a corrected file the other program is still saving - its header says 20000 frames, 5000 of them are not on the disk yet. The check
+            // made before the job (the header's length, channels and rate) cannot see that; the splice read silence for the missing part and said
+            // all was well. It is refused now, and no file is left behind.
+            rd.reset();
+            const auto half = dir.getChildFile ("half.wav");
+            juce::MemoryBlock all; CHECK (ex.loadFileAsData (all) && all.getSize() > 120000);
+            CHECK (half.replaceWithData (all.getData(), all.getSize() - 30000));
+            CHECK (audioops::checkReplacement (fm, half, 20000, 2, 48000.0).isEmpty());
+            const auto sp2 = dir.getChildFile ("splice half.wav"); juce::String e2;
+            CHECK (! audioops::spliceFile (fm, orig, half, 10000, 30000, sp2, 0.005, e2) && e2.contains ("not whole") && e2.contains ("Nothing was changed") && ! sp2.exists());
+            // 4.2.34: the new file is in the take's own format. A take in 32-bit float (an imported one) stays float, with what is above full scale
+            // as it was - it was written as 24-bit, the whole take cut flat at full scale by the re-link of one stretch. A 24-bit take: 24-bit, as before.
+            auto loud = sig; loud[0][5000] = 1.5f; loud[1][40000] = -1.25f;
+            const auto fOrig = dir.getChildFile ("orig float.wav"); CHECK (audioops::writeWav (fOrig, loud, 48000.0, true));
+            const auto sp3 = dir.getChildFile ("splice float.wav");
+            CHECK (audioops::spliceFile (fm, fOrig, ex, 10000, 30000, sp3, 0.005, e2));
+            std::unique_ptr<juce::AudioFormatReader> r3 (fm.createReaderFor (sp3));
+            CHECK (r3 != nullptr && r3->usesFloatingPointData && r3->bitsPerSample == 32 && r3->lengthInSamples == 48000);
+            std::vector<std::vector<float>> g3; if (r3 != nullptr) audioops::readRange (*r3, 0, 48000, g3);
+            CHECK (g3.size() == 2 && g3[0][5000] == 1.5f && g3[1][40000] == -1.25f && std::abs (g3[0][20000]) < 1e-6f);
+            std::unique_ptr<juce::AudioFormatReader> r1 (fm.createReaderFor (sp));
+            CHECK (r1 != nullptr && ! r1->usesFloatingPointData && r1->bitsPerSample == 24);
+            // and what Export for Processing writes for a float take is float too ("in the format they were recorded"): Create files to edit now
+            // asks for it, as a part sent to a linked program always did
+            const auto exF = dir.getChildFile ("ex float.wav");
+            CHECK (audioops::exportRange (fm, fOrig, 0, 0, 10000, exF, e2, true));
+            std::unique_ptr<juce::AudioFormatReader> r4 (fm.createReaderFor (exF));
+            std::vector<std::vector<float>> g4; if (r4 != nullptr) audioops::readRange (*r4, 0, 10000, g4);
+            CHECK (r4 != nullptr && r4->usesFloatingPointData && g4.size() == 2 && g4[0][5000] == 1.5f);
+        }
     } ();
     // ---- every Edit has a mixer of its own ----
     TEST_PART {
@@ -13870,6 +13900,61 @@ int main()
         pumpMessages (300);
     } ();
 
+    SECTION ("4.2.34 AudioJob: files a job made are taken away again when it ended well but nobody will use them (a late Cancel, a window that has gone, a newer job)");
+    TEST_PART {
+        auto waitFinished = [] (AudioJob& j) { for (int i = 0; i < 500 && ! j.isFinished(); ++i) juce::Thread::sleep (10); return j.isFinished(); };
+        {   // the result is taken by a window that is there: nothing is tidied away (the window has put the files to use)
+            auto* job = new AudioJob(); std::atomic<int> tidied { 0 }; juce::String got ("-");
+            job->start ([&] (AudioJob& j) -> juce::String { j.addTidy ([&] { ++tidied; }); return {}; }, [&] (const juce::String& e) { got = e; });
+            CHECK (waitFinished (*job)); pumpMessages (200);
+            CHECK (got.isEmpty() && tidied == 0);
+            job->release(); pumpMessages (200);
+            CHECK (tidied == 0);                                                        // (and not afterwards either, when the window closes)
+        }
+        {   // Cancel comes after the work's last look at it: the work ends well, the result is "Cancelled." - and what it made goes again, once
+            auto* job = new AudioJob(); std::atomic<int> tidied { 0 }, madeIt { 0 }; juce::String got ("-");
+            job->start ([&] (AudioJob& j) -> juce::String
+            {
+                j.addTidy ([&] { ++tidied; }); j.addTidy ([&] { ++tidied; });           // (two lists of files, as a job in two parts adds them)
+                ++madeIt;
+                for (int i = 0; i < 1000 && ! j.cancelled(); ++i) juce::Thread::sleep (5);   // (the last file is being written: nothing looks at cancelled() again)
+                return {};
+            }, [&] (const juce::String& e) { got = e; });
+            for (int i = 0; i < 500 && madeIt == 0; ++i) juce::Thread::sleep (5);
+            job->requestCancel();
+            CHECK (waitFinished (*job)); pumpMessages (200);
+            CHECK (got == "Cancelled." && tidied == 2);
+            job->release(); pumpMessages (200);
+            CHECK (tidied == 2);
+        }
+        {   // the work's own error: it has tidied up itself, so nothing more is done
+            auto* job = new AudioJob(); std::atomic<int> tidied { 0 }; juce::String got;
+            job->start ([&] (AudioJob& j) -> juce::String { j.addTidy ([&] { ++tidied; }); return "Could not write."; }, [&] (const juce::String& e) { got = e; });
+            CHECK (waitFinished (*job)); pumpMessages (200);
+            CHECK (got == "Could not write." && tidied == 0);
+            job->release(); pumpMessages (200);
+            CHECK (tidied == 0);
+        }
+        {   // the window has gone by the time the result arrives (the work had ended well before it went): what it made goes again
+            auto* job = new AudioJob(); std::atomic<int> tidied { 0 }, heard { 0 };
+            job->start ([&] (AudioJob& j) -> juce::String { j.addTidy ([&] { ++tidied; }); return {}; }, [&] (const juce::String&) { ++heard; });
+            CHECK (waitFinished (*job));                                                // (ended well; its result is on its way)
+            job->release();                                                             // the window is closed
+            CHECK (tidied == 0);
+            pumpMessages (300);
+            CHECK (heard == 1 && tidied == 1);                                          // (onDone is still called - it finds its window gone - and then the files go)
+        }
+        {   // a newer start() replaces a job whose result is still on its way: that result is dropped, and its files with it
+            auto* job = new AudioJob(); std::atomic<int> tidiedOld { 0 }, tidiedNew { 0 }, oldDone { 0 }, newDone { 0 };
+            job->start ([&] (AudioJob& j) -> juce::String { j.addTidy ([&] { ++tidiedOld; }); return {}; }, [&] (const juce::String&) { ++oldDone; });
+            CHECK (waitFinished (*job));
+            job->start ([&] (AudioJob& j) -> juce::String { j.addTidy ([&] { ++tidiedNew; }); return {}; }, [&] (const juce::String&) { ++newDone; });
+            CHECK (waitFinished (*job)); pumpMessages (300);
+            CHECK (oldDone == 0 && tidiedOld == 1 && newDone == 1 && tidiedNew == 0);
+            job->release(); pumpMessages (200);
+        }
+    } ();
+
     SECTION ("3.1.3 checked file writes: a write the drive refuses is an error, not a short file that says it went well");
     TEST_PART {
         // the checked writers: bytes exact, line breaks as JUCE's writer made them (so the saved files come out as before)
@@ -17004,7 +17089,8 @@ int main()
             CHECK (! sw.later ("x", 3));                                                                    // could not be read: tried again
             CHECK (sw.ready ({ look ("x", 300, 12) }, seen).empty() && sw.ready ({ look ("x", 300, 12) }, seen).size() == 1);
             CHECK (! sw.later ("x", 3) && sw.later ("x", 3));                                               // the third failure: say so
-            CHECK (sw.ready ({ look ("y", 5, 1) }, seen).empty() && sw.pending.empty());                    // a file no longer watched is forgotten
+            CHECK (sw.tries.count ("x") == 1);
+            CHECK (sw.ready ({ look ("y", 5, 1) }, seen).empty() && sw.pending.empty() && sw.tries.empty());   // a file no longer watched is forgotten (4.2.34: its count of failed reads too)
         }
         // 3.35.1: files written one after another (RX's Overwrite Original File in Composite View) come back together, once none is still being written
         {

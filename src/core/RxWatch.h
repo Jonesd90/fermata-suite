@@ -50,6 +50,7 @@ struct RxSaveWatch
         }
         for (auto it = pending.begin(); it != pending.end();) it = present.count (it->first) != 0 ? std::next (it) : pending.erase (it);
         for (auto it = missing.begin(); it != missing.end();) it = present.count (it->first) != 0 ? std::next (it) : missing.erase (it);
+        for (auto it = tries.begin(); it != tries.end();) it = present.count (it->first) != 0 ? std::next (it) : tries.erase (it);         // (4.2.34: as the two above - a file no longer watched kept its count for good)
         if (! out.empty() && busy && held < maxHold) { ++held; return {}; }      // the others first (they stay ready: asked again next time)
         held = 0;
         return out;

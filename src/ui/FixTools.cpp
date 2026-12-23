@@ -745,6 +745,12 @@ private:
                         for (auto& pt : *parts) rememberMics (appRef.project, *mics, finishImport (appRef, pt.wid, pt.plan, pt.files, reorder, named));
                         busy::endAfterPendingMessages();
                         closeDialogOf (safe.getComponent());
+                    },
+                    [parts, &appRef] (const juce::String&)
+                    {   // 4.2.34: the import window was closed while the files were copied. Nothing is added (the copies go again: copyImportFiles), so
+                        // the take windows made for this import, still empty, go again too - they used to stay in the project, one per piece.
+                        for (auto& pt : *parts)
+                            if (pt.created) if (auto* tw = appRef.project.findTakeWindow (pt.wid); tw != nullptr && tw->groups.empty()) appRef.deleteWindowAndFile (false, pt.wid);
                     });
             return;
         }
@@ -1972,8 +1978,12 @@ public:
         const auto pl = plan;
         runJob ([pl, text] (AudioJob& j) -> juce::String
                 {
-                    return gather::copy (*pl, [&] (float p, const juce::String& t)
-                                         { j.setProgress (p); { const juce::ScopedLock sl (text->first); text->second = t; } return ! j.cancelled(); });
+                    const auto err = gather::copy (*pl, [&] (float p, const juce::String& t)
+                                                   { j.setProgress (p); { const juce::ScopedLock sl (text->first); text->second = t; } return ! j.cancelled(); });
+                    // 4.2.34: Cancel pressed when the last file had just been checked said "the copies made so far were deleted" - and left them all
+                    // (the copying had ended well, so nothing had deleted anything). The job takes them away again (AudioJob::addTidy).
+                    if (err.isEmpty()) j.addTidy ([pl] { gather::removeCopies (*pl); });
+                    return err;
                 },
                 [self] (const juce::String& err) { if (self != nullptr) self->finished (err); },
                 [pl] (const juce::String& err) { if (err.isEmpty()) gather::removeCopies (*pl); });       // (closed while copying: nothing is changed)
@@ -2299,8 +2309,11 @@ static AudioJob::Work exportWork (std::shared_ptr<ExportJob> j)
             if (job.cancelled()) { j->folder.deleteRecursively(); return "Cancelled."; }
             job.setProgress ((float) i / (float) juce::jmax ((size_t) 1, j->src.size()));
             juce::String err;
-            if (! audioops::exportRange (formats(), j->src[i], j->fileStart[i], j->a, j->b, j->dest[i], err)) { j->folder.deleteRecursively(); return err; }
+            // 4.2.34: a take in 32-bit float goes out in 32-bit float ('true'), as the box says ("in the format they were recorded") and as a part
+            // sent straight to a linked program always did. It went out as 24-bit, with everything above full scale cut flat.
+            if (! audioops::exportRange (formats(), j->src[i], j->fileStart[i], j->a, j->b, j->dest[i], err, true)) { j->folder.deleteRecursively(); return err; }
         }
+        job.addTidy ([j] { j->folder.deleteRecursively(); });      // (4.2.34: Cancel during the last file, or the window closed: the job's folder goes again - AudioJob::addTidy)
         return {};
     };
 }
@@ -2562,6 +2575,7 @@ void relinkEdit (AppContext& app, const juce::Uuid& eid, const juce::Uuid& rid, 
             if (const auto bad = audioops::checkWrittenLength (&formats(), cp->dest[k], cp->to - cp->from); bad.isNotEmpty())
                 return fail (cp->src[k].getFileName() + " changed while it was being copied (is the other program still saving it?). Nothing was changed: try again in a moment.");
         }
+        job.addTidy ([cp] { for (auto& d : cp->dest) d.deleteFile(); });      // (4.2.34: cancelled or closed at the last moment: the copies go again)
         return {};
     };
     auto onSuccess = [&app, eid, rid, cp, title]
@@ -2625,6 +2639,7 @@ void relinkTake (AppContext& app, const juce::Uuid& wid, const juce::Uuid& gid, 
             juce::String err;
             if (! audioops::spliceFile (formats(), sp->src[i], sp->repl[i], sp->from, sp->to, sp->dest[i], 0.005, err)) { for (auto& d : sp->dest) d.deleteFile(); return err; }
         }
+        job.addTidy ([sp] { for (auto& d : sp->dest) d.deleteFile(); });      // (4.2.34: cancelled or closed at the last moment: the new take files - each as long as its take - go again)
         return {};
     };
     auto onSuccess = [&app, wid, gid, sp]
@@ -2744,9 +2759,10 @@ private:
                     std::map<juce::String, AafCand> index;
                     for (auto& c : cands) index.emplace (c.name, c);                          // Fermata's own files first
                     if (extra.isDirectory())
-                        for (auto& f : extra.findChildFiles (juce::File::findFiles, true, "*"))
-                        {
+                        for (const auto& entry : juce::RangedDirectoryIterator (extra, true, "*", juce::File::findFiles))     // (4.2.34: file by file, so Cancel is heard during the
+                        {                                                                                                     // search of a big folder - the whole list used to be made first)
                             if (j.cancelled()) return "Cancelled.";
+                            const auto f = entry.getFile();
                             if (isAudioFile (f)) index.emplace (f.getFileName().toLowerCase(), AafCand { f.getFileName().toLowerCase(), f, false, {}, {} });
                         }
                     std::set<juce::String> needed; std::map<juce::String, juce::String> shown;

@@ -7,6 +7,7 @@
 #include "DeHum.h"
 #include "ConsonantData.h"
 #include <unordered_map>
+#include <mutex>
 
 namespace td
 {
@@ -120,10 +121,21 @@ public:
     void release()
     {
         cancel = true;
+        ownerGone->store (true);
         const juce::ScopedLock sl (endLock);
         released = true;
         if (! isThreadRunning() || finished.load()) deleteSoon();
     }
+    /** 4.2.34 (the whole-program check, files that leave and come back): what takes the work's new files away again. The work adds it (on the job
+        thread) when it has made files that only count once its window has put them to use - the stereo files of a join, the copies of an import,
+        a job's folder in Processing Media. It runs, once, when the work ENDED WELL but nobody will use what it made:
+          - Cancel was pressed (or the window closed) after the work's last look at cancelled(): the result is reported as "Cancelled.", and until
+            now the finished files simply stayed on the disk - whole stereo copies of every take, in no take;
+          - the window had gone by the time the result arrived;
+          - a newer start() replaced the job.
+        Never when the result is handed to a window that is there (it then decides, as before), and never after the work's own error (it has
+        tidied up itself). */
+    void addTidy (std::function<void()> t) { if (t) tidy->add (std::move (t)); }
     /** onDone runs on the message thread with the error text. A job still running from the last start() is asked to stop and waited for first,
         and its own onDone is then dropped, so the window only hears about the job it asked for last. (3.1.2. Before, the old thread was killed
         after 5 s - and that always happened, because a job looks at cancelled(), never at the thread's own stop request. A thread killed in the
@@ -145,6 +157,7 @@ public:
         }
         ++*generation;                                       // (the replaced job's onDone, if it is still on its way, is dropped: see run)
         work = std::move (w); done = std::move (onDone); cancel = false; progressValue = 0.0f; finished = false;
+        tidy = std::make_shared<Tidy>();                     // (4.2.34: each start has its own list)
         startThread();
     }
     void requestCancel() { cancel = true; }
@@ -159,9 +172,16 @@ private:
         td::crashreport::nameThisThread (getThreadName());                // (3.17.0: named for the log)
         juce::String err;
         try { err = work (*this); } catch (...) { err = "Something went wrong while processing."; }
-        if (cancel.load() && err.isEmpty()) err = "Cancelled.";
-        auto cb = done; auto gen = generation; const int g = gen->load();
-        juce::MessageManager::callAsync ([cb, err, gen, g] { if (cb && gen->load() == g) cb (err); });     // (not when a newer start() has replaced this job)
+        auto td = tidy;
+        if (cancel.load() && err.isEmpty()) { err = "Cancelled."; td->run(); }      // (4.2.34: the work ended well, but too late to be wanted: what it made goes again)
+        auto cb = done; auto gen = generation; const int g = gen->load(); auto gone = ownerGone;
+        juce::MessageManager::callAsync ([cb, err, gen, g, td, gone]
+        {
+            if (gen->load() != g) { if (err.isEmpty()) td->run(); return; }          // a newer start() has replaced this job: its onDone is dropped (4.2.34: and its files)
+            const bool wasGone = gone->load();                                       // (asked BEFORE onDone: a window that takes the result and then closes itself has used it)
+            if (cb) cb (err);
+            if (wasGone && err.isEmpty()) td->run();
+        });
         const juce::ScopedLock sl (endLock);
         finished = true;
         if (released) deleteSoon();                                  // (its owner has gone: nothing else will)
@@ -172,6 +192,14 @@ private:
     std::atomic<bool> cancel { false }, finished { false }; std::atomic<float> progressValue { 0.0f };
     std::shared_ptr<std::atomic<int>> generation = std::make_shared<std::atomic<int>> (0);     // which start() the running job belongs to (shared: the posted onDone may outlive the job)
     juce::CriticalSection endLock; bool released = false;            // (release() and the end of run(): whichever comes second deletes the job)
+    struct Tidy                                                      // (4.2.34: see addTidy. Shared, like 'generation': the posted result may outlive the job)
+    {
+        void add (std::function<void()> t) { const std::lock_guard<std::mutex> g (lock); list.push_back (std::move (t)); }
+        void run() { std::vector<std::function<void()>> l; { const std::lock_guard<std::mutex> g (lock); l.swap (list); } for (auto& t : l) t(); }
+        std::mutex lock; std::vector<std::function<void()>> list;
+    };
+    std::shared_ptr<Tidy> tidy = std::make_shared<Tidy>();
+    std::shared_ptr<std::atomic<bool>> ownerGone = std::make_shared<std::atomic<bool>> (false);
 };
 
 namespace audioops
@@ -218,7 +246,8 @@ private:
 };
 
 /** Writes the samples [a, b) of 'source' (the file's sample 0 is the take's sample 'fileStart') to a new WAV file with the same channels and sample rate (24-bit, no dither, nothing held open afterwards).
-    3.22.0: 'keepFloat' writes a source in floating point as 32-bit float (instead of 24-bit); 'metadata' goes into the header (markers). */
+    3.22.0: 'keepFloat' writes a source in floating point as 32-bit float (instead of 24-bit); 'metadata' goes into the header (markers).
+    (4.2.34: every caller in the program now keeps float - Export for Processing's "Create files to edit" as well as a part sent to a linked program.) */
 bool exportRange (juce::AudioFormatManager&, const juce::File& source, juce::int64 fileStart, juce::int64 a, juce::int64 b, const juce::File& dest, juce::String& error,
                   bool keepFloat = false, const WavMetadata* metadata = nullptr);
 /** 3.23.0: a new stereo WAV of the take range [from, to) made from a left and a right mono file, each given with the take sample its own sample 0 stands for
@@ -229,7 +258,9 @@ bool joinToStereo (juce::AudioFormatManager&, const juce::File& left, juce::int6
                    juce::int64 from, juce::int64 to, const juce::File& dest, juce::String& error, const std::function<bool()>& keepGoing = {});
 /** Checks that 'file' (a corrected file that came back) can replace 'frames' samples with 'channels' channels at 'rate'. Returns "" if so, else a sentence saying what is wrong. */
 juce::String checkReplacement (juce::AudioFormatManager&, const juce::File& file, juce::int64 frames, int channels, double rate);
-/** A new file as long as 'source' in which [s0, s1) comes from 'replacement' (whose sample 0 is the sample s0), with a short linear crossfade inside the range at both ends. */
+/** A new file as long as 'source' in which [s0, s1) comes from 'replacement' (whose sample 0 is the sample s0), with a short linear crossfade inside the range at both ends.
+    4.2.34: in the source's own format (32-bit float for a float source, else 24-bit); and 'replacement' must be whole - a WAV whose header says more than
+    the file holds, or a file that changes while it is read, is refused (false, with 'error', no file left behind). */
 bool spliceFile (juce::AudioFormatManager&, const juce::File& source, const juce::File& replacement, juce::int64 s0, juce::int64 s1, const juce::File& dest, double crossfadeSeconds, juce::String& error);
 
 /** Applies a fix to the samples [s0, s1) of every channel (the rest of the buffer is context and is not changed, apart from the cross-fade at the edges and, for a de-click or a repair box of

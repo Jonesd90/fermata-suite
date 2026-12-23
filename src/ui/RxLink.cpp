@@ -438,6 +438,7 @@ static void send (AppContext& app, const juce::Uuid& eid, std::shared_ptr<std::v
                 if (! audioops::exportRange (formats(), q.p.src[i], q.p.fstart[i], q.lo, q.hi, q.dest[i], err, true, &marks)) { job->folder.deleteRecursively(); return err; }
             }
         }
+        aj.addTidy ([job] { job->folder.deleteRecursively(); });      // (4.2.34: cancelled or closed during the last file: the job's folder goes again - AudioJob::addTidy)
         return {};
     };
     auto onSuccess = [&app, eid, job, subset, program, title]

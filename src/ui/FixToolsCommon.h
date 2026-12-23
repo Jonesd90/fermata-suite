@@ -516,6 +516,10 @@ inline juce::String runRegionJob (RegionJob& j, AudioJob& job, float p0, float p
                         + (j.ops.size() == 1 ? " change)" : " changes)"), threads, workers::secondsSince (began) + (err.isNotEmpty() ? "  (" + err + ")" : juce::String()));
     if (err.isNotEmpty()) { for (auto& r : made) if (r.ok) r.file.deleteFile(); return err; }
     for (auto& r : made) j.results.push_back (r);
+    // 4.2.34: the piece's new files only count once the window has put them into the edit. Cancel pressed during the last of them ("Cancelled.":
+    // no window uses the result, and only some of them deleted the files) left them in the Fixes folder; the job takes them away (AudioJob::addTidy).
+    std::vector<juce::File> files; for (auto& r : made) if (r.ok) files.push_back (r.file);
+    job.addTidy ([files] { for (auto& f : files) f.deleteFile(); });
     return {};
 }
 

@@ -914,6 +914,10 @@ juce::String copyImportFiles (juce::AudioFormatManager& fm, const ImportPlan& pl
             for (auto pi : kv.second) if (const auto e = audioops::checkWrittenLength (&fm, files[ti][pi], src.length); e.isNotEmpty()) return fail (e);     // (read back, 3.1.3)
         }
     }
+    // 4.2.34: copied - but the copies only count once the import window has put them in their takes. With the window closed, or Cancel pressed,
+    // during the last file they used to stay in the take folder, in no take. Only the copies made here: a file used where it is (linked) is
+    // somebody's original and is never in 'made'.
+    if (job != nullptr) job->addTidy ([made] { for (auto& f : made) f.deleteFile(); });
     return {};
 }
 } // namespace td

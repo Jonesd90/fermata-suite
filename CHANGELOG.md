@@ -6,6 +6,103 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.2.34
+Built 22 December 2026 (the conversation for both programs; built with Claude Fable). The third part of the check of the whole program:
+files that leave fermata and come back.
+
+Asked for on 22 December 2026: "Carry on"
+
+**How it was.** Parts 1 and 2 (4.2.32, 4.2.33) covered the audio thread, playback, starting and closing, then recording and saving. This
+part is the third of the plan's nine areas (`docs/CODE-SWEEP-BRIEF.md`): everything that sends audio out of fermata and takes audio in -
+a part opened in a linked program (RX, Melodyne ...) and the watcher that brings each save back, Export for Processing's "Create files to
+edit" and Re-link corrected audio (edit window and take window), "Waiting for corrected audio" blocks, Make a stereo track and moving takes
+onto a stereo track, importing takes, importing an AAF, and Import source tracks to project folders.
+
+### What was found, most serious first
+- **Re-link corrected audio in the take window could put silence into the take.** The corrected file is read straight from Processing
+  Media, where the other program may be saving it at that moment: its header - written first - already says how long the file will be, and
+  what is not on the disk yet reads as silence, without a word. So a re-link made while the other program was still writing gave a take
+  with silence from wherever the writing had got to, and said it had gone well. (Your original take file was never touched, and Undo fix
+  brings it back; a piece of an EDIT never had this - it plays a copy, and the copy is checked.) Now a corrected file that is not whole
+  yet, or that changes while it is being read, is refused: "... is not whole yet (is the other program still saving it?). Nothing was
+  changed: try again in a moment."
+- **Re-linking in the take window turned a 32-bit float take into 24-bit.** The new take file was always written as 24-bit. Your own
+  recordings are 24-bit, so for them nothing changes; but an IMPORTED take in 32-bit float lost its format for the whole take - anything
+  above full scale cut flat - by the re-link of one corrected stretch. The new file is now in the take's own format.
+- **"Create files to edit" wrote 24-bit files of a 32-bit float take**, though its box says "in the format they were recorded" (a part
+  opened straight in a linked program always went out as float). It writes float for a float take now. 24-bit takes: as before.
+- **Cancel at the last moment left the new files on the disk.** A job that writes files looks whether Cancel was pressed before each
+  file (or each block of one). Pressed after its last look - while the last file was being written - the job ended, the window said
+  "Cancelled. Nothing was changed", and that was true of the project: but the finished files stayed where they were, in nobody's use.
+  The same when the job's window was closed (its X, or Esc) at that moment. What was left behind, depending on the job: a stereo copy
+  of EVERY take (Make a stereo track); the copies of an import; a new file as long as the take, per track (Re-link in the take window;
+  a ReTouch, pitch or pitch-curve fix of a take); a folder in Processing Media; copies in the Fixes folder; and after Import source
+  tracks to project folders, every copy - while the window said "the copies made so far were deleted". Now each of these jobs says what
+  it has made, and it is taken away again whenever the job ended well but its result is not used: Cancel came too late, the window had
+  gone, or a newer job replaced it. Files that ARE put to use are never touched (checked off-screen: a fix written back with its window
+  closing straight afterwards keeps its files).
+- **An import "one take window per piece" whose window was closed while the files were copied left its new take windows in the
+  project, empty** - one per piece. They are taken away again with the copies.
+- Smaller: the search of "Also look in a folder..." (Import AAF) made the whole list of a folder before it looked at Cancel - on a big
+  drive Cancel did nothing for a long time; it is heard file by file now. The watcher kept its count of failed reads for a file it no
+  longer watched.
+
+### Read closely and found sound
+- **A part opened in a linked program:** the files written (2 s of handle each side, cut to what the take has; markers where the part
+  starts and ends; float kept), each in a new folder that only this job made, taken away again when the edit changed meanwhile; the
+  watcher - it stays out of the way of a recording, a held undo or save, an open box, a mouse drag and an open Trim window; a file still
+  being written (it must look the same twice running, and its copy is checked header against bytes); a file that is missing for a moment
+  while the program replaces it; a file deleted for good; a save made while fermata was closed; the list of saves already dealt with
+  (it does not grow: kept only for files a piece still waits for or follows); bringing a save in (only the marked part, the crossfades
+  kept inside what the file has, one undo step, each save a copy of its own in the Fixes folder).
+- **Export for Processing and Re-link** in the edit window (copies, checked; the piece must still be as it was sent), Stop waiting.
+- **Make a stereo track** and moving takes onto a stereo track: everything is checked before anything is changed, and checked again
+  after the files are written (a take recorded meanwhile, a piece placed meanwhile, a version frozen meanwhile: refused, files deleted);
+  once it starts changing the project nothing can fail half way; the mixers, the lists of tracks, the automation, the frozen versions.
+- **Importing takes** (the copies read back; a linked original is never deleted), **Import AAF** (it makes edits from files that are
+  there and changes nothing else), **Import source tracks to project folders** (each copy compared with its original before it gets its
+  name).
+- No left-over code was found in this area.
+
+### The tests
+- New in the core tests: a job's clean-up (`AudioJob::addTidy`) - not run when the result is used, run once after a late Cancel, not
+  run after the job's own error, run when the window has gone before the result arrives, run for a job replaced by a newer one; the
+  splice of a corrected file that is not whole (refused, no file left - the code before this build said it went well and wrote silence:
+  tried here with the old code); a float take spliced stays float, with a sample at 1.5 still 1.5, and a 24-bit take stays 24-bit;
+  the export of a float take is float; the watcher forgets the count of a file it no longer watches.
+- **A new self-check in the off-screen program, `linked-program`** - the whole way, with real files, for the first time: a part is sent
+  out (2 files, with handles; the piece waits), the files are written again where they are as a program does when it saves, the watcher
+  brings them in by itself (each track plays a copy in the Fixes folder with the saved sound, follows its file, remembers what it played
+  before), Ctrl + Z takes the save out (the piece waits again), a second save comes in as a second copy and the first copy is still
+  there.
+
+### Checked here
+- **The core tests** on the finished code: ALL TESTS PASSED - plain, under the memory and undefined-behaviour check (0 reports, 0 leaks)
+  and under the thread check (0 reports), each over the whole file. The stress test and the remote hub test under both: nothing reported.
+- **The readers' fuzz test** (12 readers, 60 s each, under the memory check - the import's name reading and the AAF reader among them):
+  nothing found.
+- **The off-screen program at 1920 x 1040:** the new `linked-program` self-check - every step "as it should be"; and thirteen scenes of
+  the offline tools and the two main windows (ReTouch with a fix, a fix written back on an overdub with its window closing, the pitch and
+  pitch-curve windows, Noise mode, the ReHarmoniSer, denoise with a track left out ...): 43 checks "as it should be", none wrong - the
+  ones that matter here say the files a fix put to use are still on the disk.
+- The syntax check of all 50 files of window code (clean), the Windows-code check (OK), the key-map tests, the compatibility check and
+  fermata:Live's recorder tests (all passed).
+- The changes were searched for names from your recordings, screenshots and logs: none.
+
+**Not checked here, and why:**
+- Nothing could be run on Windows, and no real RX or Melodyne was there: the "program" in the self-check is one that starts and ends at
+  once, and its "save" is the file written again by the test. How a real program writes its file (in place, or a new file renamed over
+  the old) is covered by the watcher's own tests, not by a real program.
+- A corrected file that CHANGES while it is being spliced (the second of the two new refusals) has no test: it needs another program
+  writing at the right moment. The first - a file whose header is ahead of its sound - is tested.
+- The late Cancel itself was not pressed by hand in the windows: the clean-up is tested in the job class (the five cases above) and each
+  job's registering of its files was read, not run under a Cancel.
+- Of the six pre-delivery checks, four were run as this build's own gates (above); the two others - fermata:Live's recorder under the
+  memory, thread and realtime tools, and the whole sandbox build from nothing - were not (last run for 4.2.33).
+- Not read line by line in this part: the import's name-reading rules beyond their first half and the AAF reader (both pure readers with
+  their own tests and fuzz runs, run again here), and the offline tools' windows - their jobs and files were read; what they do to an
+  edit is the next area's subject.
+
 ## 4.2.33
 Built 22 December 2026 (the conversation for both programs; built with Claude Fable). The second part of the check of the whole program:
 recording and saving read closely, the test file split so that the memory and thread checks run over all of it again, and the six
