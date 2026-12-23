@@ -8,6 +8,16 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.64
+Built 22 December 2026 (the conversation for both programs), with fermata 4.2.35: the fourth part of the check of the whole of both
+programs (edit operations and undo). Nothing of fermata:Live's own code was changed.
+
+- **Shared:** `src/core/Edit.h` - a join between two halves of two different snips is a numbered edit, not a snip; and the joins of an
+  edit are settled until nothing moves, in the same change. fermata:Live's own code makes no edits, so a concert recorded with it is as
+  before.
+- **Shared:** the core tests - the undo of every saved value of a take window and an edit, and 5,000 random edit operations with undo
+  and redo all the way back and forward.
+
 ## 0.10.63
 Built 22 December 2026 (the conversation for both programs), with fermata 4.2.34: the third part of the check of the whole of both
 programs (files that leave fermata and come back). Nothing of fermata:Live's own code was changed.

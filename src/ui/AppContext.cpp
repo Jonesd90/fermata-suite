@@ -1320,9 +1320,32 @@ bool AppContext::trimUndo (bool redo)
     return true;
 }
 
+/** 4.2.35 (the whole-program check, undo): Ctrl+Z / Ctrl+Y wait while a mouse button is held, or while a window is trying something out.
+    A drag works from how the edit stood when it began (the pieces as they lay, a point's place in its line): an undo in the middle of it put
+    another state under the drag, and the drag then wrote its positions onto that - pieces of one layout at the places of another, made into an
+    undo step when the mouse was let go. The automatic save, the start-at-0:00 rule and the link to another program already wait for the mouse
+    in the same way. A window that is trying something out (undoHold) shows its own dialog and takes the keys, so the second half should not
+    happen at all: it is refused here so that it cannot. */
+bool AppContext::undoMustWait (bool redo)
+{
+    const juce::String key (redo ? "Ctrl+Y" : "Ctrl+Z");
+    if (juce::ModifierKeys::getCurrentModifiersRealtime().isAnyMouseButtonDown())
+    {
+        setNotice (key + ": let go of the mouse first (nothing was " + (redo ? "redone" : "undone") + ").");
+        return true;
+    }
+    if (undoHold > 0)
+    {
+        setNotice (key + " waits while a window is trying something out: write it back or close it first.");
+        return true;
+    }
+    return false;
+}
+
 void AppContext::undoStep()
 {
     if (trimUndo (false)) return;
+    if (undoMustWait (false)) return;
     const auto live = engine.isRecording() ? engine.currentTakeId() : juce::Uuid::null();
     if (project.undo (live)) setNotice (juce::String (project.lastStepWasMarks ? "Undone: marks 1 / 2 (" : "Undone (") + juce::String (project.undoDepth()) + " more step" + (project.undoDepth() == 1 ? "" : "s") + " back; Ctrl+Y puts it back)");
     else setNotice ("Nothing to undo");
@@ -1332,6 +1355,7 @@ void AppContext::undoStep()
 void AppContext::redoStep()
 {
     if (trimUndo (true)) return;
+    if (undoMustWait (true)) return;
     const auto live = engine.isRecording() ? engine.currentTakeId() : juce::Uuid::null();
     if (project.redo (live)) setNotice (juce::String (project.lastStepWasMarks ? "Redone: marks 1 / 2 (" : "Redone (") + juce::String (project.redoDepth()) + " more to redo)");
     else setNotice ("Nothing to redo");

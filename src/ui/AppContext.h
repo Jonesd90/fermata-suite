@@ -721,6 +721,7 @@ public:
     /** Ctrl+Z / Ctrl+Y: the last 30 steps of the takes' details (bars, duds, names, positions, removed takes), the edits and the mastering. Says what happened in the status line. */
     void undoStep();
     void redoStep();
+    bool undoMustWait (bool redo);                 // 4.2.35: not in the middle of a drag, nor while a window is trying something out (says so; true = wait)
     juce::String notice; juce::uint32 noticeUntil = 0;
     void setNotice (const juce::String& t) { notice = t; noticeUntil = juce::Time::getMillisecondCounter() + 3500; }
 private:

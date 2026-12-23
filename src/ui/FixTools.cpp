@@ -1696,6 +1696,12 @@ static void openReharmoniser (AppContext& app, const juce::Uuid& eid, juce::Comp
                     rj.results.push_back (res);
                 }
             }
+            // 4.2.35: written - but they only count once the window has taken them. A window closed while the last piece was being written (the
+            // handler below then never runs), or a newer job, left them in the Fixes folder: the job takes them away again (AudioJob::addTidy, 4.2.34).
+            {
+                std::vector<juce::File> made; for (auto& p : *pieces) for (auto& r : p.rj.results) made.push_back (r.file);
+                j.addTidy ([made] { for (auto& f : made) f.deleteFile(); });
+            }
             return {};
         },
         [&app, eid, st, self, pieces, done, pair, layer] (const juce::String& err)

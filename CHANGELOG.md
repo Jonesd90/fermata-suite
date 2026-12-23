@@ -6,6 +6,96 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.2.35
+Built 22 - 23 December 2026 (the conversation for both programs; built with Claude Fable). The fourth part of the check of the whole program:
+edit operations and undo.
+
+Asked for on 22 December 2026: "Carry on"
+
+**How it was.** Parts 1 to 3 (4.2.32 to 4.2.34) covered the audio thread and playback, recording and saving, and files that leave
+fermata and come back. This part is the fourth of the plan's nine areas (`docs/CODE-SWEEP-BRIEF.md`): everything that changes a take or
+an edit, and the undo behind it - for each, one clean undo step, an exact redo, a failure that leaves the edit as it was, and nothing of
+the view (playhead, marks, markers, what is shown) inside an undo step.
+
+### What was found, most serious first
+- **Ctrl+Z or Ctrl+Y pressed in the middle of a drag could leave an edit in a mixed-up state.** A drag works from how the edit stood
+  when it began: sliding a piece keeps the list of pieces as they lay, a point of an automation line is known by its place in the line.
+  An undo in the middle of the drag (the mouse still held) put another state of the edit underneath, and the drag went on writing onto
+  that - the places of one layout onto the pieces of another, or another point of the line - and letting go made it an undo step. One
+  more Ctrl+Z got out of it, but what Ctrl+Y would have brought back was gone. Found by reading, not by doing it. Now Ctrl+Z and Ctrl+Y
+  wait while a mouse button is held and say so ("let go of the mouse first") - as the automatic save, the rule that an edit starts at
+  0:00 and the link to another program already do. They also refuse while a window is trying something out (its own box has the keys
+  then, so this should never be reached: it cannot be now).
+- **Two halves of two different snips next to each other were still called a snip.** A snip (F1) is a cut inside one take, marked on
+  both of its pieces. Snip take A, snip take B, and take out the pieces between - or put the pieces in another order - and A's half meets
+  B's half with a snip mark on each side: the join was shown as "sn", without a number and not counted, though it is an edit between two
+  takes. It is the rule you asked for with fix joins in 4.2.32, now for snips: such a join is a numbered edit. A snip whose other half is
+  only away (another take put between and taken out again) is still a snip when the two halves meet again.
+- **A join could settle one change late.** When a join is settled (its two pieces meeting on the middle of their crossfade), the piece
+  before it can become long enough for ITS join to settle too - and that one waited for the next change anywhere in the project, where it
+  became part of somebody else's undo step. The sound was the same either way. Now the joins are gone over until nothing moves (in over
+  two hundred thousand random operations it never took more than two rounds).
+- **The ReHarmoniSer's corrected files could stay in the Fixes folder unused** - when its window was closed, or Cancel pressed, while
+  the last piece was being written. This is the clean-up that every other tool got in 4.2.34; the ReHarmoniSer's own job was left for
+  this part.
+
+### A question for you (nothing was changed)
+- **A fade of 0 ms at the very start or end of an edit does not stay.** It can be typed in the Trim window or dragged in the edit
+  window, and plays as a hard cut - until the next piece is put in, taken out or shuffled, or the project is opened again: then it is
+  back at 25 ms, by an old rule ("a hard cut at an end of the edit is replaced"). A TAKE's own fade of 0 ms does stay. Should 0 ms stay
+  on an edit's ends too, or is the rule right as it is? Tell me which and it goes into the next build.
+
+### Read closely and found sound
+- **The undo machinery itself:** one step for everything that changed in the quiet half second; what an undo gives back and what it
+  leaves alone; markers, comment flags and the playhead staying on their music when an undo moves the pieces under them; the 30 steps
+  (and the 300 for marks 1 / 2 alone); "Undo fix"; a take number never handed out twice.
+- **The edit's own operations** (Edit.h): put in, take out, move, shuffle, split, snip and glue, slide and slip, trim to a fade, fade
+  lengths, overwrite, replace and ripple, overdubs, closing a gap, copying a fade across, piece levels and gain changes, waiting pieces.
+- **The Trim window's copy** (nothing in the edit until Write Back To Clip; one step; its own Ctrl+Z), **the volume box, Find other
+  versions, the ReTimEr and the offline tools** (ReTouch, Noise mode, pitch, pitch curve, the ReHarmoniSer): what is tried out is held
+  out of the history and out of the saved project, taken out again on Cancel or close, one step when it is kept; a fix that does not fit
+  any more leaves the edit exactly as it was and says why.
+- Noted and left: an area's stored long-fade span can be a moment behind after a slip at the end of an edit (playback works the span
+  out itself, and the next settle or load puts the stored one right); one small routine (`VolumeArea::pointNear`) is used only by its
+  tests now - for the clean-up part.
+
+### The tests
+- **Every saved value, one at a time.** A new core test changes each saved value of a take window and of an edit in turn - 117 of them
+  in the test project - and asks: does it make an undo step, does the undo give back exactly what was there, does the redo give exactly
+  the change? 75 make a step: 57 came back exactly both ways, 8 are things a take never gives back by design (its number, its recording
+  time and rate, a track's name), 10 are a take's marks and files, which have their own tests. The other 42 are the view's (playhead,
+  what is shown, markers ...): changed together with a real change, all 42 were left alone by the undo.
+- **Random operations.** A new core test runs 200 edits through 25 random operations each (29 kinds, 5,000 in all, 3,586 undo steps)
+  and after every one checks the edit (no piece outside its take, fades in order and inside the audio, no snip between two takes, the
+  edit starting at 0:00 ...), that settling it twice changes nothing, then undoes all the way back and redoes all the way forward:
+  every state exact. Nothing wrong in any of them.
+- The snip rule, both ways round (two takes' halves: a numbered edit; one take's halves apart and together again: a snip).
+
+### Checked here
+- **The core tests** on the finished code: ALL TESTS PASSED - plain, and under the memory and undefined-behaviour check (0 reports, 0
+  leaks) over the whole file; the stress, time-format, remote hub and ReHarmoniSer tests under the same check: nothing reported.
+- **The off-screen program at 1920 x 1040**, 23 scenes of the edit window, the Trim window (its copy, its own Ctrl+Z, Write Back as one
+  step, the lock on the edit window), the volume box, Find other versions and the offline tools on pieces and on overdubs: 44 checks "as
+  it should be", none wrong; 40 windows looked at, none too big for the screen.
+- The syntax check of all 50 files of window code (clean), the Windows-code check (OK), the key-map tests, the compatibility check and
+  fermata:Live's recorder tests (all passed).
+- The changes were searched for names from your recordings, screenshots and logs: none.
+
+**Not checked here, and why:**
+- Nothing could be run on Windows.
+- **The new wait of Ctrl+Z during a drag was not tried**: the off-screen program has no real mouse button to hold. It is a few lines,
+  read; the mix-up it prevents was found by reading too.
+- The thread check was not run for this build: nothing that runs on more than one thread was changed (it ran over the whole test file
+  for 4.2.34).
+- The ReHarmoniSer's late clean-up was not provoked (it needs a window closed in the last moments of a job): the mechanism has its five
+  tests from 4.2.34, and the off-screen check shows a ReHarmoniSer fix that IS used keeps its files.
+- **Not read line by line in this part:** the code that makes the sound of the tools (denoise, spectral repair, pitch shift, tuning,
+  time alignment, take matching, consonants, the ReHarmoniSer's own engine) - it changes no edit, and its tests ran again here; and the
+  smaller panels (marker strip, bars, the take chart and take display, the grid editor, comment flags), where only the places that
+  change the project were looked at. What the tools do TO an edit, and every undo step they make, was read.
+- Of the six pre-delivery checks, four were run as this build's own gates (above); the two others - fermata:Live's recorder under the
+  memory, thread and realtime tools, and the whole sandbox build from nothing - were not (last run in full for 4.2.33, two builds ago).
+
 ## 4.2.34
 Built 22 December 2026 (the conversation for both programs; built with Claude Fable). The third part of the check of the whole program:
 files that leave fermata and come back.

@@ -478,3 +478,9 @@ copies it like everything else, which is fine.
     in the source's own format (float stays float); `audioops::fixTakeFiles` adds its tidy. `src/core/StereoJoin.h` (`writeJobs`),
     `src/core/ImportPlan.cpp` (`copyImportFiles`) add theirs. `src/core/RxWatch.h` forgets the failed-read count of a file no longer
     watched (fermata only: fermata:Live has no watcher).
+  - Still contract 3 (fermata 4.2.35, fermata:Live 0.10.64): the fourth part of the whole-program check (edit operations and undo).
+    No file format and no saved value changed. `src/core/Edit.h` - `EditDef::settleFixJoins` takes the snip marks off a join between
+    two different takes (as it does for fix joins since 4.2.32), and `EditDef::commitAllJoins` goes over the joins until nothing moves
+    (it made one pass; the rest happened at the next change). Both run inside `Project::changed()`; fermata:Live's own code
+    makes no edits (nothing in `src/live` uses `EditDef`), so nothing it does comes out differently. `tests/core_test.cpp` - the undo
+    of every saved value, and random edit operations with undo and redo all the way.

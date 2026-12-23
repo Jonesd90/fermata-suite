@@ -6823,6 +6823,105 @@ int main()
             }
             std::printf ("   (%d saved values changed one at a time: %d put right by the load, the others all move the save hash%s)\n", tried, putRight, missed == 0 ? "" : " - EXCEPT THE ONES ABOVE");
             CHECK (tried > 150 && missed == 0);
+
+            // 4.2.35 (the whole-program check, edit operations and undo): and the same values asked about UNDO. The history is made of copies of
+            // whole windows, so one question covers every operation there is or will be: whatever a change does to a take window or an edit, is
+            // Ctrl + Z exact, and Ctrl + Y? Each saved value is changed in turn in a project whose history has just been started, a step is made
+            // of it, and then: undo must give back the project as it was, to the last value; redo must give the change back, to the last value.
+            // A value whose change makes no step is the view's (marks, playhead, what is shown ...): for those the second half asks the reverse -
+            // changed TOGETHER with a value that does make a step, an undo must take that one back and leave the view's alone.
+            // The values of a TAKE that an undo deliberately never takes back are named here (Project.cpp, restorePiece: a take's number counter
+            // never goes back; its rate and the time it was recorded are the recorder's; a file's track name changes only with its track, which
+            // IS put back). Nothing of an edit is on that list. Two more things of a take window are left to their own tests: marks 1 / 2 (steps
+            // of their own, kept inside their take: 4.2.10) and a take's FILES, which an undo only puts back when they are still on the disk
+            // (3.1.4) - this test's files are names only. With real files they come back exactly too: tried on a real project for 4.2.35.
+            {
+                auto settle = [] (Project& pr) { pr.changed(); pr.undoTick (false, true); };
+                auto make = [&] (const juce::var& v) { auto pr = std::make_unique<Project>(); pr->projectFile = q.projectFile; CHECK (pr->fromVar (copyOf (v))); return pr; };
+                // (the marks of this test's take window stand past the end of its half-second take; an undo puts marks back INSIDE their take, so
+                // they are put inside it first - as they always are in the program, where a mark is set by a click on the take)
+                juce::var vB; { auto u0 = make (v0); settle (*u0); for (auto& w2 : u0->takeWindows) Project::putMarks (*w2, Project::marksOf (*w2)); vB = u0->toVar(); }
+                const auto tBase = textOf (vB);
+                { auto u1 = make (vB); settle (*u1); CHECK (textOf (u1->toVar()) == tBase); }                  // (settled once, it stays as it is)
+                auto install = [] (Project& u, const Project& r)
+                {
+                    if (u.takeWindows.size() != r.takeWindows.size() || u.edits.size() != r.edits.size()) return false;
+                    for (size_t i = 0; i < u.takeWindows.size(); ++i) { if (u.takeWindows[i]->id != r.takeWindows[i]->id) return false; *u.takeWindows[i] = *r.takeWindows[i]; }
+                    for (size_t i = 0; i < u.edits.size(); ++i) { if (u.edits[i]->id != r.edits[i]->id) return false; *u.edits[i] = *r.edits[i]; }
+                    return true;
+                };
+                auto pathOf = [] (const std::vector<Step>& lf) { juce::String s; for (auto& st : lf) { if (st.index >= 0) s << "[" << st.index << "]"; else s << "." << st.key; } return s; };
+                auto change = [&] (juce::var& c, const std::vector<Step>& lf)
+                {
+                    juce::var* x = &c;
+                    for (auto& st : lf)
+                    {
+                        if (x == nullptr) return false;
+                        if (st.index >= 0) { auto* a = x->getArray(); x = a != nullptr && st.index < a->size() ? &a->getReference (st.index) : nullptr; }
+                        else { auto* o = x->getDynamicObject(); x = o != nullptr ? o->getProperties().getVarPointer (juce::Identifier (st.key)) : nullptr; }
+                    }
+                    if (x == nullptr) return false;
+                    if (x->isBool()) *x = ! (bool) *x;
+                    else if (x->isInt() || x->isInt64()) *x = (juce::int64) *x + 1;
+                    else if (x->isDouble()) { if ((double) *x < 0.0) return false; *x = (double) *x + 0.37; }             // (below zero: "not set" - a little more is no value at all)
+                    else if (x->isString()) { const auto t = x->toString(); if (t.length() == 32 && t.containsOnly ("0123456789abcdef")) return false; *x = t + "x"; }
+                    else return false;
+                    return true;
+                };
+                std::vector<std::vector<Step>> leavesB;
+                { auto keep = leaves; leaves.clear(); for (const char* part : { "takeWindows", "edits" }) { std::vector<Step> at { { -1, part } }; walk (vB[part], at); } leavesB = leaves; leaves = keep; }
+                const juce::StringArray neverBack { "nextNumber", "rate", "time", "trackName" };
+                int asked = 0, steps = 0, notExact = 0, byDesign = 0, elsewhere = 0;
+                std::vector<std::vector<Step>> view; std::map<juce::String, std::vector<Step>> stepOf;                   // (window -> one value of it that makes a step)
+                auto windowOf = [&] (const std::vector<Step>& lf) { return lf.size() >= 2 ? lf[0].key + juce::String (lf[1].index) : juce::String(); };
+                for (auto& lf : leavesB)
+                {
+                    juce::var c = copyOf (vB); if (! change (c, lf)) continue;
+                    auto r = std::make_unique<Project>(); r->projectFile = q.projectFile; if (! r->fromVar (c)) continue;
+                    auto u = make (vB); u->undoReset();
+                    if (! install (*u, *r)) continue;
+                    settle (*u);
+                    const auto tChanged = textOf (u->toVar());
+                    if (tChanged == tBase) continue;                                                         // (put right by the load)
+                    ++asked;
+                    if (u->undoDepth() == 0) { view.push_back (lf); continue; }
+                    ++steps;
+                    const bool take = lf[0].key == "takeWindows", designed = take && neverBack.contains (lf.back().key);
+                    const bool marks = take && lf.back().key.startsWith ("edit");                            // (marks 1 / 2 of a take window: steps of their own, 4.2.10)
+                    const bool files = take && juce::StringArray { "file", "channels", "orig", "orig2" }.contains (lf.back().key);
+                    if (! designed && ! marks && ! files && stepOf.count (windowOf (lf)) == 0) stepOf[windowOf (lf)] = lf;
+                    const bool undone = u->undo(); const bool exactUndo = undone && textOf (u->toVar()) == tBase;
+                    const bool redone = u->redo(); const bool exactRedo = redone && textOf (u->toVar()) == tChanged;
+                    if (designed) { ++byDesign; CHECK (! exactUndo); continue; }                             // (if one of these IS taken back one day, the list above is out of date)
+                    if (marks || files) { ++elsewhere; continue; }
+                    if (! exactUndo || ! exactRedo)
+                    {
+                        ++notExact; std::printf ("  a step is made, but %s is not exact: %s\n", exactUndo ? "redo" : "undo", pathOf (lf).toRawUTF8());
+                        if (notExact == 1)                                                                   // (the first one: where the two differ)
+                        {
+                            if (! exactUndo) u->undo();
+                            juce::StringArray la, lb; la.addLines (juce::JSON::toString (u->toVar(), false)); lb.addLines (juce::JSON::toString (exactUndo ? juce::JSON::parse (tChanged) : vB, false));
+                            for (int i = 0; i < juce::jmin (la.size(), lb.size()); ++i) if (la[i] != lb[i]) { std::printf ("    line %d: %s  /  %s\n", i, la[i].trim().toRawUTF8(), lb[i].trim().toRawUTF8()); break; }
+                        }
+                    }
+                }
+                int kept = 0, taken = 0;
+                for (auto& lf : view)
+                {
+                    const auto it = stepOf.find (windowOf (lf)); if (it == stepOf.end()) continue;
+                    juce::var cV = copyOf (vB); if (! change (cV, lf)) continue;
+                    juce::var cBoth = copyOf (cV); if (! change (cBoth, it->second)) continue;
+                    auto rV = make (cV); auto uV = make (vB); uV->undoReset(); if (! install (*uV, *rV)) continue; settle (*uV);
+                    auto rB = make (cBoth); auto u = make (vB); u->undoReset(); if (! install (*u, *rB)) continue; settle (*u);
+                    if (u->undoDepth() == 0 || ! u->undo()) continue;
+                    if (textOf (u->toVar()) == textOf (uV->toVar())) ++kept;
+                    else { ++taken; std::printf ("  a value an undo does not cover was changed by an undo: %s\n", pathOf (lf).toRawUTF8()); }
+                }
+                std::printf ("   (%d saved values changed and stepped: %d make a step - undo and redo exact for %d, %d a take never gives back, %d are a take's marks and files; %d are the view's, %d of them left alone by an undo)\n",
+                             asked, steps, steps - byDesign - elsewhere - notExact, byDesign, elsewhere, (int) view.size(), kept);
+                CHECK (steps - byDesign - elsewhere > 50 && notExact == 0 && byDesign >= 4);
+                CHECK (view.size() > 10 && taken == 0 && kept > 10);
+            }
         }
     } ();
 
@@ -20817,6 +20916,151 @@ int main()
             e.stopPlayback();
         }
         dir.deleteRecursively();
+    } ();
+
+    SECTION ("4.2.35 the edit's own operations, in random runs: after every one the edit is sound, settling it again changes nothing, and undo and redo are exact all the way");
+    TEST_PART {
+        // 200 runs of 25 operations each, chosen by a counter (the same every time): pieces put in (at the end, at a place, at the playhead,
+        // over what is there, in place of a stretch), taken out, put in another order, shuffled, cut, snipped and glued, slid and slipped,
+        // fades given lengths and copied across a join, levels, a part sent out for processing and brought back, overdubs. After each the edit
+        // is settled as the program settles it (Project::changed, then the edit begins at 0:00) and looked at: every piece has a length and
+        // lies inside its take, every fade is a number and in order and inside the take's audio, no id is used twice, a snip is inside one
+        // take, the edit begins where it should. Settling it a second time must change nothing. Then Ctrl + Z all the way back and Ctrl + Y
+        // all the way forward: every step exactly the state it was, to the last bit.
+        struct Rig
+        {
+            Project p; EditDef* e = nullptr; juce::Random rng; std::vector<juce::Uuid> tr; int takeNo = 0; juce::String last;
+            explicit Rig (int seed) : rng (seed)
+            {
+                for (auto* nm : { "L", "R" }) tr.push_back (p.addTrack (nm, TrackFormat::Mono, -1).id);
+                e = &p.addEdit ("Ops", juce::Uuid::null());
+            }
+            static juce::int64 S (double sec) { return (juce::int64) std::llround (sec * 48000.0); }
+            EditRegion piece()
+            {
+                EditRegion r; r.id = juce::Uuid(); r.sampleRate = 48000.0; r.sourceLength = S (60.0);
+                r.takeId = juce::Uuid(); r.windowId = juce::Uuid(); r.takeName = juce::String (++takeNo).paddedLeft ('0', 3);
+                r.srcIn = S (rng.nextDouble() * 30.0); r.srcOut = r.srcIn + S (0.3 + rng.nextDouble() * 8.0);
+                for (size_t k = 0; k < tr.size(); ++k) { RegionFile f; f.trackId = tr[k]; f.trackName = k == 0 ? "L" : "R"; f.file = juce::File::getCurrentWorkingDirectory().getChildFile ("ops take " + r.takeName + (k == 0 ? " L.wav" : " R.wav")); r.files.push_back (f); }
+                return r;
+            }
+            int n() const { return (int) e->regions.size(); }
+            int any() { return n() > 0 ? rng.nextInt (n()) : -1; }
+            int join() { return 1 + rng.nextInt (juce::jmax (1, n() - 1)); }
+            juce::int64 when() { return (juce::int64) (rng.nextDouble() * (double) juce::jmax ((juce::int64) 1, e->lengthSamples()) * 1.05); }
+            juce::int64 shift() { return S ((rng.nextDouble() - 0.5) * (rng.nextInt (4) == 0 ? 6.0 : 0.4)); }
+            void op()
+            {
+                juce::String why;
+                switch (rng.nextInt (29))
+                {
+                    case 0: case 1: case 2: last = "a piece put in"; if (rng.nextBool()) { e->insertIndex = n() > 0 ? rng.nextInt (n() + 1) : -1; e->insertSample = -1; } else if (n() > 0 && rng.nextBool()) e->insertSample = when(); e->insertRegion (piece()); break;
+                    case 3: last = "a piece taken out"; if (n() > 1) e->removeRegion (any(), rng.nextInt (4) != 0); break;
+                    case 4: last = "another order"; if (n() > 1) e->moveRegion (any(), any()); break;
+                    case 5: last = "shuffle"; if (n() > 1) e->shuffleRegion (any(), rng.nextBool() ? 1 : -1); break;
+                    case 6: last = "a cut"; if (n() > 0) { const int i = any(); e->splitRegion (i, (juce::int64) (rng.nextDouble() * (double) e->regions[(size_t) i].length())); } break;
+                    case 7: last = "a snip"; e->snipAt (when(), why); break;
+                    case 8: last = "glue"; if (n() > 1) e->glueSnip (join(), why); break;
+                    case 9: last = "slide"; if (n() > 0) e->slideRegion (any(), shift(), rng.nextBool(), rng.nextBool()); break;
+                    case 10: last = "slip out"; if (n() > 1) e->slipOut (join(), shift(), rng.nextBool()); break;
+                    case 11: last = "slip in"; if (n() > 1) e->slipIn (join(), shift(), rng.nextBool()); break;
+                    case 12: last = "an edge to its fade"; e->trimEdgeToFade (rng.nextBool() ? 0 : n(), rng.nextBool()); break;
+                    case 13: case 14: last = "a fade's length"; e->setFadeLength (rng.nextInt (n() + 1), rng.nextBool(), rng.nextDouble() * (rng.nextInt (5) == 0 ? 12.0 : 0.3)); break;
+                    case 15: last = "put in at a place"; e->insertRegionAt (piece(), when()); break;
+                    case 16: last = "put over what is there"; e->overwriteRegionAt (piece(), when()); break;
+                    case 17: last = "put in place of a stretch"; { const auto a = when(); e->replaceRangeRippled (piece(), a, a + S (rng.nextDouble() * 5.0)); } break;
+                    case 18: last = "an overdub"; if (n() > 0) e->addOverdub (piece(), when()); break;
+                    case 19: last = "an overdub trimmed"; if (! e->overdubs.empty()) e->trimOverdub (e->overdubs[(size_t) rng.nextInt ((int) e->overdubs.size())].id, rng.nextBool(), shift()); break;
+                    case 20: last = "an overdub taken out"; if (! e->overdubs.empty()) e->removeOverdub (e->overdubs[(size_t) rng.nextInt ((int) e->overdubs.size())].id); break;
+                    case 21: last = "close the gap"; if (n() > 1) e->closeGap (join()); break;
+                    case 22: last = "fade copied to the right"; if (n() > 1) e->copyOutToIn (join()); break;
+                    case 23: last = "fade copied to the left"; if (n() > 1) e->copyInToOut (join()); break;
+                    case 24: last = "a piece's level"; if (n() > 0) e->regions[(size_t) any()].setPieceLevelDb ((float) ((rng.nextDouble() - 0.5) * 20.0)); break;
+                    case 25: last = "a volume change"; if (n() > 0) { auto& r = e->regions[(size_t) any()]; r.setGainChange ((juce::int64) (rng.nextDouble() * (double) r.length()), rng.nextDouble() * 0.5, { (float) ((rng.nextDouble() - 0.5) * 12.0), 0.0f }); } break;
+                    case 26: last = "a part sent out"; if (n() > 0) { auto& r = e->regions[(size_t) any()]; WaitingPiece w; w.name = "job"; w.files = { juce::File::getCurrentWorkingDirectory().getChildFile ("w L.wav"), juce::File::getCurrentWorkingDirectory().getChildFile ("w R.wav") };
+                                                                      const auto a = r.srcIn + (juce::int64) (rng.nextDouble() * 0.5 * (double) r.length()); e->markWaiting (r.id, a, a + S (0.05 + rng.nextDouble() * 2.0), w); } break;
+                    case 27: last = "stop waiting"; for (auto& r : e->regions) if (r.waiting.active() && rng.nextBool()) r.waiting = WaitingPiece(); break;
+                    default: last = "the fade at an end of the edit"; if (n() > 0) e->setEdgeFadeLength (rng.nextBool(), rng.nextDouble() * 20.0); break;
+                }
+            }
+            void settle() { p.changed(); if (e->anchorStart()) p.changed(); }
+            juce::String sound() const
+            {
+                std::set<juce::String> ids;
+                for (auto* list : { &e->regions, &e->overdubs })
+                    for (size_t i = 0; i < list->size(); ++i)
+                    {
+                        const auto& r = (*list)[i]; const juce::String who = (list == &e->regions ? "piece " : "overdub ") + juce::String ((int) i);
+                        if (! ids.insert (r.id.toString()).second) return who + ": its id is used twice";
+                        for (double v : { r.inStart, r.inEnd, r.outStart, r.outEnd }) if (! std::isfinite (v)) return who + ": a fade is not a number";
+                        if (r.length() <= 0) return who + ": it has no length";
+                        if (r.srcIn < 0 || (r.sourceLength > 0 && r.srcOut > r.sourceLength)) return who + ": it reaches outside its take";
+                        if (r.startSample < 0) return who + ": it begins before 0:00";
+                        if (r.inEnd < r.inStart - 1.0e-9 || r.outEnd < r.outStart - 1.0e-9) return who + ": a fade ends before it begins";
+                        if (list != &e->regions) continue;
+                        if (r.inStart < -(double) r.srcIn / 48000.0 - 1.0e-6) return who + ": its fade-in begins before its take's audio";
+                        if (r.sourceLength > 0 && r.outEnd > (double) (r.sourceLength - r.srcOut) / 48000.0 + 1.0e-6) return who + ": its fade-out ends after its take's audio";
+                        for (auto& g : r.gains) { if (g.at < 0 || ! std::isfinite (g.ramp) || g.ramp < 0.0) return who + ": a volume change is out of place"; for (float d : g.db) if (! std::isfinite (d)) return who + ": a level is not a number"; }
+                        if (! std::is_sorted (r.gains.begin(), r.gains.end(), [] (const GainChange& a, const GainChange& b) { return a.at < b.at; })) return who + ": its volume changes are out of order";
+                    }
+                for (int k = 1; k < n(); ++k)
+                    if (e->isSnipJoin (k) && ! EditDef::sameTakeFamily (e->regions[(size_t) k - 1], e->regions[(size_t) k])) return "join " + juce::String (k) + ": a snip between two different takes";
+                if (! e->isEmpty() && e->audibleStart() != e->startTarget()) return "the edit does not begin where it should";
+                if (e->insertIndex > n()) return "the place the next piece goes is past the end";
+                return {};
+            }
+        };
+        int ops = 0, unsound = 0, unsettled = 0, badUndo = 0, badRedo = 0, stepsMade = 0;
+        for (int seed = 1; seed <= 200; ++seed)
+        {
+            Rig rig (seed);
+            for (int i = 0; i < 3; ++i) rig.e->insertRegion (rig.piece());
+            rig.settle(); rig.p.undoReset();
+            std::vector<juce::uint64> states { Project::undoHash (*rig.e) };
+            bool stop = false;
+            for (int step = 0; step < 25 && ! stop; ++step)
+            {
+                rig.op(); rig.settle(); ++ops;
+                if (const auto bad = rig.sound(); bad.isNotEmpty()) { ++unsound; stop = true; std::printf ("  run %d, step %d, after %s: %s\n", seed, step, rig.last.toRawUTF8(), bad.toRawUTF8()); break; }
+                const auto h = Project::undoHash (*rig.e);
+                rig.settle();
+                if (Project::undoHash (*rig.e) != h) { ++unsettled; std::printf ("  run %d, step %d, after %s: settling the edit a second time changed it\n", seed, step, rig.last.toRawUTF8()); }
+                rig.p.undoTick (false, true);
+                if (Project::undoHash (*rig.e) != states.back()) states.push_back (Project::undoHash (*rig.e));
+                if ((int) states.size() - 1 != rig.p.undoDepth()) { stop = true; ++badUndo; std::printf ("  run %d, step %d, after %s: %d steps for %d changes\n", seed, step, rig.last.toRawUTF8(), rig.p.undoDepth(), (int) states.size() - 1); }
+            }
+            if (stop) continue;
+            stepsMade += (int) states.size() - 1;
+            bool back = true;
+            for (int i = (int) states.size() - 2; i >= 0 && back; --i) back = rig.p.undo() && Project::undoHash (*rig.e) == states[(size_t) i];
+            if (! back) { ++badUndo; std::printf ("  run %d: an undo did not give back the edit as it was\n", seed); continue; }
+            CHECK (! rig.p.undo() || states.size() == 1);                                     // (nothing further back)
+            bool forward = true;
+            for (size_t i = 1; i < states.size() && forward; ++i) forward = rig.p.redo() && Project::undoHash (*rig.e) == states[i];
+            if (! forward) { ++badRedo; std::printf ("  run %d: a redo did not give back the edit as it was\n", seed); }
+        }
+        std::printf ("   (%d operations in 200 runs, %d undo steps: unsound %d, changed by settling again %d, undo not exact %d, redo not exact %d)\n", ops, stepsMade, unsound, unsettled, badUndo, badRedo);
+        CHECK (ops == 200 * 25 && stepsMade > 3000 && unsound == 0 && unsettled == 0 && badUndo == 0 && badRedo == 0);
+        {   // the snip rule on its own: two halves of two different snips next to each other are an edit, not a snip; the two halves of one snip are
+            Rig rig (7); rig.e->regions.clear();
+            auto a = rig.piece(), b = rig.piece();
+            a.srcIn = 0; a.srcOut = Rig::S (4.0); b.srcIn = 0; b.srcOut = Rig::S (4.0);
+            rig.e->insertRegion (a); rig.e->insertRegion (b); rig.settle();
+            juce::String why;
+            CHECK (rig.e->snipAt (Rig::S (2.0), why) == 1 && rig.e->snipAt (Rig::S (6.0), why) == 3 && rig.n() == 4);
+            CHECK (rig.e->isSnipJoin (1) && ! rig.e->isSnipJoin (2) && rig.e->isSnipJoin (3) && rig.e->editNumberAt (2) > 0 && rig.e->editNumberAt (1) == 0);
+            rig.e->removeRegion (1); rig.e->removeRegion (1);                                 // the second half of the first take's snip and the first half of the second's go
+            CHECK (rig.n() == 2 && rig.e->regions[0].snipOut && rig.e->regions[1].snipIn);     // (each still has its mark, on the side that now meets the other)
+            rig.settle();
+            CHECK (! rig.e->isSnipJoin (1) && rig.e->editNumberAt (1) > 0 && ! rig.e->regions[0].snipOut && ! rig.e->regions[1].snipIn);
+            Rig one (8); one.e->regions.clear();                                              // one take snipped, another take put between the halves and taken out again: a snip again
+            auto c = one.piece(); c.srcIn = 0; c.srcOut = Rig::S (4.0); one.e->insertRegion (c); one.settle();
+            CHECK (one.e->snipAt (Rig::S (2.0), why) == 1);
+            one.e->insertIndex = 1; one.e->insertSample = -1; one.e->insertRegion (one.piece()); one.settle();
+            CHECK (one.n() == 3 && ! one.e->isSnipJoin (1) && ! one.e->isSnipJoin (2));
+            one.e->removeRegion (1); one.settle();
+            CHECK (one.n() == 2 && one.e->isSnipJoin (1) && one.e->editNumberAt (1) == 0);
+        }
     } ();
 
     SECTION ("4.2.33: a take's file is looked at once more when it has been finished");

@@ -1388,6 +1388,12 @@ struct EditDef
         for (int k = 1; k < (int) regions.size(); ++k)
         {
             auto& a = regions[(size_t) k - 1]; auto& b = regions[(size_t) k];
+            // 4.2.35 (the whole-program check, edit operations): the same for a SNIP. A snip is a cut inside one take; its mark is on both
+            // pieces. Two halves of two DIFFERENT snips can come to stand next to each other - pieces put in another order, or the pieces
+            // between them taken out - and each still has its mark on the side that now meets the other: that join was called a snip ("sn",
+            // not numbered, not counted) though it is an edit between two takes. Marks of two different takes are taken off; a mark on one
+            // side only is left, as ever (it counts for nothing, and the snip is a snip again if its other half comes back beside it).
+            if (a.snipOut && b.snipIn && ! sameTakeFamily (a, b) && ! a.waiting.active() && ! b.waiting.active()) { a.snipOut = false; b.snipIn = false; ++made; }
             if (! a.fixOut && ! b.fixIn) continue;
             if (a.fixOut && b.fixIn && sameTakeFamily (a, b)) continue;      // a fix join, as it was made
             if (a.waiting.active() || b.waiting.active()) continue;         // (a piece waiting for its corrected audio: left until it is back)
@@ -2111,8 +2117,19 @@ struct EditDef
     int commitAllJoins()
     {
         settleFixJoins();                                                    // (4.2.32: a fix join that has become an edit between two takes is one from here on)
+        // 4.2.35: until nothing moves any more. Committing a join moves the edges of its two pieces, and that can be what the join BEFORE it
+        // was waiting for (a piece that was too short to give anything up, and is longer now): one pass left that join as it was, and the next
+        // change anywhere in the project - every change settles every edit - moved it then, as part of somebody else's undo step. The sound is
+        // the same either way (commitJoin). A join that has been committed stays where it is, so this ends; four passes are more than was ever
+        // needed in two hundred thousand random operations (two).
         int moved = 0;
-        for (int k = 1; k < (int) regions.size(); ++k) if (commitJoin (k) != 0) ++moved;
+        for (int pass = 0; pass < 4; ++pass)
+        {
+            int now = 0;
+            for (int k = 1; k < (int) regions.size(); ++k) if (commitJoin (k) != 0) ++now;
+            moved += now;
+            if (now == 0) break;
+        }
         return moved;
     }
 

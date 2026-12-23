@@ -2620,6 +2620,41 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.2.35 - the fifth sweep, part 4: edit operations and undo (22 December 2026, built with Fable)
+
+- **`AppContext::undoMustWait (redo)`** (`AppContext.cpp`), asked by `undoStep` / `redoStep` after `trimUndo`: true (with a notice) while
+  `ModifierKeys::getCurrentModifiersRealtime().isAnyMouseButtonDown()` or `undoHold > 0`. Why: the drags keep state from mouse-down -
+  the slide keeps `baseRegions` and `dragIndex` and writes `startSample` back BY INDEX (`EditWindow.cpp` `mouseDragImpl`), an automation
+  point is `autoDragIndex` into `lane.pts` - and `Project::undo` replaces the edit under them. Nothing went out of bounds (every index
+  is checked), but the layout was mixed and `changed()` at mouse-up made it a step. `anchorEdits`, the automatic save and `rxlink`'s
+  watcher already wait for the mouse the same way. `undoHold` alone never stopped `undoStep` (only the ticker and `undoStepNow`):
+  `Project::undo` forces an `undoTick`, which would make a step of what a dialog is trying out and pop it. Not reachable through the
+  keys today - every window that holds is a modal dialog (`launchDialog`), and a modal dialog does not hand its keys to
+  `globalKeyHook` - but a non-modal trying-out window would have had it. Buttons and menus fire at mouse-up, so the mouse test does not
+  stop them.
+- **`EditDef::settleFixJoins`** also clears `snipOut` / `snipIn` at a join whose two sides are not `sameTakeFamily` (neither waiting).
+  One-sided marks are left: `isSnipJoin` needs both, and the snip is one again when its halves meet.
+- **`EditDef::commitAllJoins`** loops (at most 4 passes) until no `commitJoin` moves anything. Measured with a throw-away harness over
+  208,000 random operations: never more than 2 passes. Before, pass 2 happened at the NEXT `Project::changed()` (every change settles
+  every edit), inside whatever undo step that was.
+- **The ReHarmoniSer's write job** (`FixTools.cpp`, the `self->start` in `write`) adds its `AudioJob::addTidy` after the last piece -
+  the "not yet" of 4.2.34's note. `CopyProjectDialog` still leaves an unfinished copy on purpose.
+- **Tests** (`tests/core_test.cpp`). (1) In the "2.69 undo hash" part: every key of a take window's and an edit's saved JSON perturbed
+  in turn, in a project whose history was just reset; `undoText` before / after / after undo / after redo. `neverBack` = `nextNumber`,
+  `rate`, `time`, `trackName` (checked: they are indeed not taken back); `edit*` keys of a take window (its marks: `putMarks` clamps
+  them into the take) and `file` / `channels` / `orig` / `orig2` (given back only while the file is on the disk) are counted as
+  "elsewhere". A value that makes no step is perturbed together with one that does and must survive the undo. **A new saved value is
+  picked up by itself**: if it is neither exact nor in those lists the test fails - decide then whether it belongs in
+  `keepOutsideUndo` / `kEditViewKeys` or in the undo hash. (2) "4.2.35 the edit's own operations, in random runs": `struct Rig`, 29
+  operations, `sound()` invariants. NOT among them: "pieces sorted by start" (layered pieces are allowed after an extreme slip; playback
+  does not rely on order) and "a save and a load give the same hash" (the undo hash is by bits, doubles are saved to 15 digits, and
+  `clampAll` at load brings a lagging long-fade span up: both harmless, both would fail).
+- **Left as found:** `EditDef::hardenEnds()` puts a fade under 1.1 ms at the edit's first in / last out back to `kDefaultEdgeFade`
+  (25 ms) - at every insert / remove / shuffle and at load (`Project.cpp`: `e->hardenEnds()`), though `setFadeLength (k, out, 0)` (Trim)
+  and `setEdgeFadeLength (..., 0)` (edit window corner) accept 0. Asked of the user in the changelog; a take's 0 fade is kept at load
+  (only 0 < x <= 1.1 ms becomes the default there). `VolumeArea::pointNear` has no caller outside the tests (the edit window has
+  `areaPointAt`): for area I.
+
 ## 4.2.34 - the fifth sweep, part 3: files that leave fermata and come back (22 December 2026, built with Fable)
 
 - **`AudioJob::addTidy (fn)`** (`src/core/AudioOps.h`). The gap it closes: `AudioJob::run()` turns a work that returned "" into
