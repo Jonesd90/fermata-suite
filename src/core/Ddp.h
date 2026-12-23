@@ -20,7 +20,15 @@ juce::MemoryBlock buildCdText (const DdpDisc&, const PqLayout&, juce::String& er
 juce::String writeFileset (const juce::File& folder, const DdpDisc&, const PqLayout&, const std::vector<juce::File>& files,
                            const juce::File& zipFile, std::atomic<float>* progress, const std::atomic<bool>* cancel);
 
-/** One WAV file with the whole programme (lead-in silence left out) and a CUE sheet that points into it. */
+/** 4.2.37: the files 'names' of 'from' put into 'folder' in place of the ones of those names there - all of them, or the folder as it was.
+    The set that is there is first moved aside (a folder beside it, "... (previous)"), then the new files move in, then the old ones go; a
+    file that cannot be moved either way (open in another program) puts everything back, and the text returned says which file it was.
+    "" when it worked. Other files in 'folder' are not touched. 'move' is juce::File::moveFileTo unless given (the tests give one that fails). */
+juce::String replaceSet (const juce::File& from, const juce::File& folder, const juce::StringArray& names,
+                         const std::function<bool (const juce::File&, const juce::File&)>& move = {});
+
+/** One WAV file with the whole programme (lead-in silence left out) and a CUE sheet that points into it.
+    4.2.37: the WAV is written beside its place and moved in when it is whole - a Cancel or a full drive leaves the WAV that was there. */
 juce::String writeWavAndCue (const juce::File& wavFile, const juce::File& cueFile, const DdpDisc&, const PqLayout&, const std::vector<juce::File>& files,
                              std::atomic<float>* progress, const std::atomic<bool>* cancel);
 juce::String cueSheetText (const juce::String& wavName, const DdpDisc&, const PqLayout&);

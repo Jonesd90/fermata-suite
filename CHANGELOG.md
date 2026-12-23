@@ -6,6 +6,98 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.2.37
+Built 23 December 2026 (the conversation for both programs; built with Claude Fable). The sixth part of the check of the whole program:
+mastering, bouncing and exports.
+
+Asked for on 23 December 2026: "Carry on"
+
+**How it was.** Parts 1 to 5 (4.2.32 to 4.2.36) covered the audio thread and playback, recording and saving, files that leave fermata
+and come back, edit operations and undo, and the mixers and routing. This part is the sixth of the plan's nine areas
+(`docs/CODE-SWEEP-BRIEF.md`): the renders the Exports window keeps, the export itself (rates, loudness, levels, dither, formats, tags,
+stems), the DDP, the listening copies, the bounce, the AAF and video exports - and above all what is left in your folder when an export
+is cancelled or stopped by a fault: "always removed, never left half written".
+
+### What was found, most serious first
+- **Cancel during the last stage of an export left the file it was writing, half written, in your folder (on Windows).** The export
+  keeps each file open until it has checked that every byte reached the disk - and took a cancelled or failed file away while it was
+  still open, which Windows refuses. So a Cancel while "Writing 3 of 12" was shown, or a drive filling up at that moment, left that one
+  file in the destination, cut short (the files finished before it were taken away properly). It cannot be seen here - Linux lets an
+  open file be deleted, so the tests always passed. The file is closed first now.
+- **The same with the WAV that goes with a CUE sheet, and worse:** it was written straight over the WAV of that name - emptied at once,
+  so a Cancel lost the good one that was there - and then could not be taken away on Windows, leaving a file whose header says it holds
+  nothing. It is written beside its place now and moved in only when it is whole: a Cancel or a full drive leaves the WAV that was there.
+- **A DDP folder could be left with new descriptors beside the old image.** The new set is built beside the folder and moved in when it
+  is whole (since 3.27.1) - but the moving in deleted the old files and moved the new ones one by one. With one file of the old set open
+  in another program (a DDP player, a checker), that stopped half way: new DDPID / DDPMS / PQDESCR, the OLD IMAGE.DAT, no checksums. The
+  export did report an error; the folder was still a set no one should send. Now the old set is moved aside first, the new one moved
+  in, and only then the old one removed - if any file will not move, everything goes back and the message names the file. A file of
+  your own in the DDP folder is not touched. The zip is put in place after the set, not before it.
+- **An export that was cancelled at one particular moment could wait for an answer nobody would give.** When a piece cannot reach the
+  loudness target under the ceiling, the export stops and asks. A Cancel - or the Exports window closing - in the instant before that
+  question was put had its signal wiped: after a Cancel the question came up all the same; after the window closed, the program held
+  for 15 seconds and then stopped the export's thread by force. The export now looks at Cancel once more before it waits.
+- **A format that cannot be written with the chosen settings left an empty file** in the destination (Ogg Vorbis at 384 kHz, say: the
+  export says so and stops - and the file it had just opened stayed, 0 bytes).
+- **A Stems folder made by an export that was then cancelled stayed, empty.** It goes again (one that was there before, or holds
+  anything, is left).
+- **A listening copy could have been written with only part of its audio**, without a word, if reading the audio stopped short (a
+  failing drive). It is all of the audio now, or no page and a message.
+- Smaller: a normalised bounce that could not read back what it had just written left the final file it had begun.
+- Found by the memory check while testing the above: when an Ogg or FLAC file is refused, the library fermata is built on (JUCE 8.0.9)
+  loses the small object the file was to be written through - 51 bytes, each time. fermata takes it back now.
+
+### Read closely and found sound
+- **The Exports window's renders:** two per piece, the newest used and the one before it kept; a new render always replaces the
+  OLDER one, which is moved aside first and put back if the new one cannot be moved in; an up-to-date render and its backup are never
+  touched by a stems pass; a render that could not be stored is an error, not the old render used in silence; renders of deleted edits
+  go; every unfinished file in the renders folder is removed whatever way a render ends.
+- **The render itself (Bounce):** a refused write stops it and says so; each file is read back and its length checked; Cancel, a read
+  fault and each of the "plug-in was not ready" restarts close their files before taking them away; finished files of earlier pieces
+  are kept.
+- **The export's stages:** sample-rate conversion with every write checked and the result's length checked; loudness measured per
+  piece and per album; the peak levels; dither made by fermata itself (the same words whatever the file format's writer does); FLAC
+  tags written beside the file and moved in; MP3 through LAME with Cancel stopping LAME; the work folder removed whatever way the
+  export ends.
+- **The AAF export** (written beside its place and moved in), the **video export** and the **Atmos export** (each closes its file
+  before removing it), the listening copy's page (the same).
+- Every other place in the program where a file is written through a stream and may then be removed or moved (16 of them) was looked
+  at for the same fault: each closes the file first.
+
+### The tests
+- The new set of a DDP goes in whole or not at all: a test with a mover that fails where a file would be "open in another program" -
+  once while the old files are moved aside, once while the new ones move in: each time the folder is exactly as it was (and a file of
+  the person's own in it untouched), and nothing is left beside it. Without a fault: the new set in, an old file the new set has not
+  got gone.
+- A DDP written over the one that is there, with its zip: verified, the person's own file kept, nothing left beside the folder.
+- The WAV for a CUE sheet: cancelled over an existing one - the existing one whole and readable, nothing else in the folder;
+  cancelled where there was none - nothing there.
+- An export in a format that cannot be written (Ogg at 384 kHz): the message, and nothing at all left in the destination.
+
+### Checked here
+- **The core tests**: ALL TESTS PASSED - plain (on the code before the last two small changes: the listening copy's check and the
+  51 bytes) and, on the finished code, under the memory and undefined-behaviour check over the whole file: 0 reports, 0 leaks (the
+  first run of it had one - the 51 bytes above - which is how they were found); the stress, time-format, remote hub and ReHarmoniSer
+  tests under the same check: nothing reported.
+- **The off-screen program at 1920 x 1040:** the Exports window with each of its tabs, the video and AAF export windows, the bounce of an edit, and the
+  edit window, Trim window and mixer: 35 windows looked at, none with a problem, none too big for the screen.
+- The syntax check of all 50 files of window code (clean), the Windows-code check (OK), the key-map tests, the compatibility check and
+  fermata:Live's recorder tests (all passed).
+- The changes were searched for names from your recordings, screenshots and logs: none.
+
+**Not checked here, and why:**
+- **Nothing could be run on Windows - and the first two findings only happen there.** That Windows refuses to delete an open file is
+  how Windows works (other parts of fermata already close first for that reason, and say so); that the files are now closed before
+  they are removed is tested here in the only way Linux allows: the same code paths run, and nothing is left.
+- The moment between Cancel and the loudness question cannot be hit on purpose; the change is three lines, read.
+- A read that stops short in the middle of a listening copy's audio could not be provoked.
+- No window code was changed in this part, so nothing new was there to click through.
+- The thread check was not run for this build (the one change that touches two threads is the Cancel flag looked at once more).
+- **Not read line by line in this part:** the Exports window's own 2,800 lines beyond how it starts, follows and ends its jobs; the
+  take sheet and its PDF; the CD-Text and PQ arithmetic of the DDP (their tests and the fileset's own verifier ran again here).
+- Of the six pre-delivery checks, four were run as this build's own gates (above); the two others - fermata:Live's recorder under the
+  memory, thread and realtime tools, and the whole sandbox build from nothing - were not (last run in full for 4.2.33, four builds ago).
+
 ## 4.2.36
 Built 23 December 2026 (the conversation for both programs; built with Claude Fable). The fifth part of the check of the whole program:
 the mixers and routing - and the fades at the two ends of an edit, decided today.

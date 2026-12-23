@@ -151,16 +151,22 @@ juce::String writeMany (const juce::File& html, const juce::String& title, const
         juce::FileInputStream src (pieces[k].audio);
         if (src.failedToOpen()) return fail ("Cannot read " + pieces[k].audio.getFullPathName());
         const juce::String open = "<script type=\"text/plain\" data-k=\"" + juce::String ((int) k) + "\" class=\"ch\">";
+        const juce::int64 whole = src.getTotalLength();
+        juce::int64 taken = 0;
         for (;;)
         {
             if (cancel != nullptr && cancel->load()) return fail ("Cancelled.");
             const int got = src.read (buf.data(), (int) kRaw);
             if (got <= 0) break;
+            taken += got;
             const auto b64 = base64 (buf.data(), (size_t) got);
             out.writeText (open, false, false, nullptr);
             out.write (b64.toRawUTF8(), b64.getNumBytesAsUTF8());
             out.writeText ("</script>\n", false, false, nullptr);
         }
+        // 4.2.37: all of the audio, or no page. A read that stopped short ended the loop like the end of the file, and the page was written
+        // with the music cut off and no word said.
+        if (taken != whole || src.getStatus().failed()) return fail ("Cannot read all of " + pieces[k].audio.getFullPathName());
     }
     out.write (tail.toRawUTF8(), tail.getNumBytesAsUTF8());
     out.flush();

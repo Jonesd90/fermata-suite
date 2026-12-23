@@ -8,6 +8,15 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.66
+Built 23 December 2026 (the conversation for both programs), with fermata 4.2.37: the sixth part of the check of the whole of both
+programs (mastering, bouncing and exports). Nothing of fermata:Live's own code was changed.
+
+- **Shared:** `src/core/Bounce.cpp` - a bounce with "normalise" on that cannot read back what it has just written removes the final
+  file it had begun as well as its working file. fermata:Live's own bounce does not normalise, so nothing it does is changed.
+- **Shared:** `src/core/MasterExport.cpp`, `src/core/Ddp.cpp`, `src/core/ReviewPage.cpp` - fermata's exports (a cancelled export's
+  files, the DDP set, the listening copy). fermata:Live is built with them and calls none of them.
+
 ## 0.10.65
 Built 23 December 2026 (the conversation for both programs), with fermata 4.2.36: the fifth part of the check of the whole of both
 programs (the mixers and routing). Nothing of fermata:Live's own code was changed.

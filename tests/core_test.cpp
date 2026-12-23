@@ -5091,6 +5091,23 @@ int main()
             CHECK (makeFilesSpec (mp, mp.mastering, spec).isEmpty());
             {   MasterExportJob job (mp, spec, nullptr, false); auto res = job.execute(); double rate = 0; int bits = 0; juce::int64 len = 0; float pk = 0;
                 CHECK (res.error.isEmpty() && ! res.files.isEmpty() && readInfo (juce::File (res.files[0]), rate, bits, len, pk) && std::abs ((double) len - (double) native) < 4000.0 && pk > 0.1f); }
+            {   // 4.2.37: a file that cannot be written with these settings (Ogg Vorbis has no 384 kHz) is refused - and leaves nothing in the
+                // person's folder (the empty file it had just made stayed there), nor the Stems folder, nor the work folder
+                const auto keepFolder = vm.folder; const double keepRate = vm.sampleRate;
+                const auto odd = tmp.getChildFile ("Cannot be written"); odd.deleteRecursively();
+                vm.folder = odd.getFullPathName(); vm.sampleRate = 384000.0;
+                const auto made = makeFilesSpec (mp, mp.mastering, spec);
+                if (made.isEmpty())
+                {
+                    MasterExportJob job (mp, spec, nullptr, false); auto res = job.execute();
+                    CHECK (res.error.contains ("cannot be written") && res.files.isEmpty());
+                    juce::StringArray left; for (auto& f : odd.findChildFiles (juce::File::findFilesAndDirectories, true)) left.add (f.getFileName());
+                    if (! left.isEmpty()) std::printf ("   (left behind: %s)\n", left.joinIntoString (", ").toRawUTF8());
+                    CHECK (left.isEmpty());
+                }
+                else std::printf ("   (Ogg at 384 kHz was refused before the export began: %s)\n", made.toRawUTF8());
+                vm.folder = keepFolder; vm.sampleRate = keepRate;
+            }
             vm.format = MasterFormat::Mp3;
             {   const auto e = makeFilesSpec (mp, mp.mastering, spec); if (findLame().isEmpty()) CHECK (e.contains ("LAME")); }
             vm.format = MasterFormat::Wav; vm.bitDepth = 32; vm.normalise = false; mp.mastering.tailSeconds = 1.0;     // 32-bit float, no levelling, a one second tail
@@ -18009,6 +18026,55 @@ int main()
         CHECK (ddp::writeFileset (folder, dd, pq, files, juce::File(), nullptr, &cancel) == "Cancelled.");
         CHECK (ddp::verifyFileset (folder, rep) && folder.getChildFile ("IMAGE.DAT").getSize() == imageSize);
         CHECK (folder.getParentDirectory().findChildFiles (juce::File::findDirectories, false, "ddpcancel (writing)*").isEmpty());
+        // 4.2.37: a new set over the one that is there, with its zip: whole, verified, and nothing beside it afterwards
+        cancel = false;
+        const auto zip = tmp.getChildFile ("ddpcancel.zip"); zip.deleteFile();
+        folder.getChildFile ("label copy.txt").replaceWithText ("mine");                      // (a file of the person's own in the DDP folder is not touched)
+        CHECK (ddp::writeFileset (folder, dd, pq, files, zip, nullptr, nullptr).isEmpty() && ddp::verifyFileset (folder, rep));
+        { juce::ZipFile zf (zip); CHECK (zf.getNumEntries() >= 5); }
+        CHECK (folder.getChildFile ("label copy.txt").loadFileAsString() == "mine");
+        CHECK (folder.getParentDirectory().findChildFiles (juce::File::findDirectories, false, "ddpcancel (*").isEmpty());
+        // the set's files go in all together or not at all (ddp::replaceSet): here with a mover that fails where a file is "open in another program"
+        {
+            const auto from = tmp.getChildFile ("set new"), into = tmp.getChildFile ("set there");
+            from.deleteRecursively(); into.deleteRecursively(); from.createDirectory(); into.createDirectory();
+            const juce::StringArray names { "A", "B", "C" };
+            auto fill = [&] { from.getChildFile ("A").replaceWithText ("new A"); from.getChildFile ("C").replaceWithText ("new C"); };
+            fill();
+            into.getChildFile ("A").replaceWithText ("old A"); into.getChildFile ("B").replaceWithText ("old B"); into.getChildFile ("notes.txt").replaceWithText ("notes");
+            auto asItWas = [&] { return into.getChildFile ("A").loadFileAsString() == "old A" && into.getChildFile ("B").loadFileAsString() == "old B" && ! into.getChildFile ("C").exists()
+                                        && into.getChildFile ("notes.txt").loadFileAsString() == "notes"
+                                        && tmp.findChildFiles (juce::File::findDirectories, false, "set there (*").isEmpty(); };
+            // the old B cannot be moved aside (the old A already was): everything back
+            auto e1 = ddp::replaceSet (from, into, names, [&] (const juce::File& a, const juce::File& b) { return a != into.getChildFile ("B") && a.moveFileTo (b); });
+            CHECK (e1.contains ("B") && e1.contains ("Nothing in") && asItWas() && from.getChildFile ("A").existsAsFile());
+            // the new C cannot be moved in (the new A already was, the old ones are aside): everything back
+            auto e2 = ddp::replaceSet (from, into, names, [&] (const juce::File& a, const juce::File& b) { return a != from.getChildFile ("C") && a.moveFileTo (b); });
+            CHECK (e2.contains ("C") && e2.contains ("Nothing in") && asItWas());
+            // nothing in the way: the new set is in, a file of the old set the new one has not got is gone, the person's own file is still there
+            fill();
+            CHECK (ddp::replaceSet (from, into, names).isEmpty());
+            CHECK (into.getChildFile ("A").loadFileAsString() == "new A" && ! into.getChildFile ("B").exists() && into.getChildFile ("C").loadFileAsString() == "new C");
+            CHECK (into.getChildFile ("notes.txt").loadFileAsString() == "notes" && tmp.findChildFiles (juce::File::findDirectories, false, "set there (*").isEmpty());
+            CHECK (! from.getChildFile ("A").exists() && ! from.getChildFile ("C").exists());
+        }
+        // the WAV for the CUE sheet: a Cancel leaves the WAV that was there, whole, and nothing beside it (it used to be emptied first and then taken away)
+        {
+            const auto dir = tmp.getChildFile ("wav and cue"); dir.deleteRecursively();
+            const auto wav = dir.getChildFile ("prog.wav"), cue = dir.getChildFile ("prog.cue");
+            CHECK (ddp::writeWavAndCue (wav, cue, dd, pq, files, nullptr, nullptr).isEmpty());
+            const auto wavSize = wav.getSize();
+            juce::AudioFormatManager fm; fm.registerBasicFormats();
+            { std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (wav)); CHECK (rd != nullptr && wavSize == 44 + rd->lengthInSamples * 4 && rd->lengthInSamples > 44100); }
+            cancel = true;
+            CHECK (ddp::writeWavAndCue (wav, cue, dd, pq, files, nullptr, &cancel) == "Cancelled.");
+            CHECK (wav.getSize() == wavSize && cue.existsAsFile());
+            { std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (wav)); CHECK (rd != nullptr && wavSize == 44 + rd->lengthInSamples * 4); }
+            CHECK (dir.getNumberOfChildFiles (juce::File::findFilesAndDirectories) == 2);
+            const auto fresh = tmp.getChildFile ("wav and cue 2"); fresh.deleteRecursively();                   // nothing there before: nothing there after a Cancel
+            CHECK (ddp::writeWavAndCue (fresh.getChildFile ("p.wav"), fresh.getChildFile ("p.cue"), dd, pq, files, nullptr, &cancel) == "Cancelled.");
+            CHECK (fresh.getNumberOfChildFiles (juce::File::findFilesAndDirectories) == 0);
+        }
     } ();
 
     SECTION ("3.27.1 a damaged header that would hang or crash the reader is refused (thousands of channels; an AIFF with 0 bits); a fingerprint cache with a NaN rate is refused");

@@ -2620,6 +2620,48 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.2.37 - the fifth sweep, part 6: mastering, bouncing and exports (23 December 2026, built with Fable)
+
+- **Windows does not delete (or rename over) a file that is open** - JUCE's `FileOutputStream` opens with `FILE_SHARE_READ` only - and
+  Linux does, so NO test here can see a file removed while open. Two places did it:
+  `MasterExportJob::finalise` - `audioops::CheckedAudioFile checked (target)` holds the stream until `finish()`; the Cancel and
+  write-failure returns did `w.reset(); target.deleteFile()` with `checked` still alive. Now a `drop` lambda: `w.reset();
+  stream.reset(); checked.finish(); target.deleteFile()` - also used when `createWriterFor` gives null (the file `checked` had just
+  created, empty, stayed: on every platform). And `ddp::writeWavAndCue`, whose `FileOutputStream out (wavFile)` was on the stack when
+  `wavFile.deleteFile()` ran. It writes into a `juce::TemporaryFile` beside the target now, inside its own block (the stream closes
+  before the temporary is moved or removed).
+  Looked at for the same thing: every `FileOutputStream` on the stack in `src` (16) and every `deleteFile` in `AudioOps.cpp`,
+  `VideoExport.cpp`, `AdmWriter.cpp`, `ReviewPage.cpp`, `Bounce.cpp` - all reset the writer / leave the block first (ReviewPage has
+  said why since 3.27.1).
+- **JUCE 8.0.9 loses the stream of an Ogg or FLAC writer that cannot start.** `OggVorbisAudioFormat::createWriterFor` and
+  `FlacAudioFormat::createWriterFor` take it out of the caller's `unique_ptr` (`std::exchange (stream, {}).release()`), and when the
+  writer is not `ok` its destructor sets `output = nullptr` "to return it to the caller" and null is returned: nobody owns it. With a
+  plain `FileOutputStream` that would also keep the FILE open for good. `finalise` hands over a `CheckedAudioFile::Forwarder` (the
+  file itself stays with `checked`), so only that object leaked; it is taken back (`stream.reset (given)`) for exactly those two
+  formats and `JUCE_VERSION <= 0x080009`. **When JUCE is updated:** look at those two functions again; if they then delete the
+  stream, or leave it with the caller, the guard already keeps fermata from deleting it twice - raise the number only if the loss is
+  still there. WAV and AIFF leave the stream with the caller when they refuse.
+- **`ddp::replaceSet (from, folder, names, move = {})`** (`Ddp.h`): the old files of those names moved to "<folder> (previous)", the
+  new ones moved in, then "(previous)" removed; any refusal -> `putBack` (new ones in so far deleted, old ones returned) and a text
+  with the file's name. `move` is injectable for the tests only. `writeFileset` ends with it; the zip is built into its
+  `TemporaryFile` BEFORE the set goes in and `overwriteTargetFileWithTemporary` AFTER (a zip that will not go in is now reported with
+  the set whole in its folder - the caller, `MasterExportJob::executeInner`, treats any text as an error and does not run
+  `verifyFileset`; the text says the set is whole).
+- **`MasterExportJob`: the loudness wait.** `decided.reset(); waiting = true; if (! cancelFlag) { callAsync (question); decided.wait(); }`
+  and `decision = cancelFlag ? 3 : decision_`. `cancel()` and the destructor set the flag and then signal; the reset wiped a signal that
+  came just before it. With the flag read after the reset, either the flag is seen or the signal is still set.
+- **`MasterExportJob::execute`** removes a `Stems` folder that was not there before, when the export failed or was cancelled and the
+  folder is empty.
+- **`reviewpage::write`**: bytes read per piece against `FileInputStream::getTotalLength()`, and the stream's status.
+- **`Bouncer::render`**, the normalise pass: `finalFile` removed too when `in` or `out` is null.
+- **Tests:** in the "ddpcancel" part (`replaceSet` with failing movers; a set over a set with a zip; WAV + CUE cancelled over an
+  existing WAV and into an empty folder) and in the whole-export part (Ogg Vorbis at 384 kHz: libvorbis has no set-up above 200 kHz, so
+  `createWriterFor` gives null - if a later JUCE writes it, the test prints so and checks nothing).
+- **Seen and left:** `Bouncer`'s `makeWriter` would leave an empty file if the WAV writer could not be created on an open stream (it
+  always can). A LAME tag ending in a backslash and containing a space would be mis-quoted by `ChildProcess::start (StringArray)` on
+  Windows (JUCE escapes quotes, not a trailing backslash). `MasterRenderJob` / `MasterExportJob` / `BounceJob` destructors
+  `stopThread (10000 - 15000)`: a render checks Cancel every block, so they end at once in practice.
+
 ## 4.2.36 - the fifth sweep, part 5: the mixers and routing; an edit's ends always have a fade (23 December 2026, built with Fable)
 
 - **`EditDef::commitAllJoins` ends with `hardenEnds()`.** So the end rule holds wherever an edit is settled: `Project::changed` /

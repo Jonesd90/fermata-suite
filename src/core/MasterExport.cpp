@@ -464,15 +464,28 @@ juce::String MasterExportJob::finalise (const juce::File& src, const juce::File&
     if (fmt == MasterFormat::Ogg) opts = opts.withQualityOptionIndex (juce::jlimit (0, 10, o.oggQuality));
     if (fmt == MasterFormat::Flac) opts = opts.withQualityOptionIndex (juce::jlimit (0, 8, o.flacLevel));
     if (! md.empty()) opts = opts.withMetadataValues (md);
+    auto* given = stream.get();
     auto w = af->createWriterFor (stream, opts);
-    if (w == nullptr) return "This file format cannot be written with these settings (" + juce::String (bits) + " bit, " + juce::String (rate, 0) + " Hz).";
+   #if JUCE_VERSION <= 0x080009
+    // JUCE up to 8.0.9: an Ogg or FLAC writer that cannot start has taken the stream out of 'stream', and then neither deletes it nor
+    // gives it back (its destructor lets go of it "to return it to the caller" - who no longer has it). Taken back here, so that it is
+    // not lost (the memory check found it: 51 bytes for each file refused). A later JUCE is not assumed to do the same.
+    if (w == nullptr && stream == nullptr && (fmt == MasterFormat::Ogg || fmt == MasterFormat::Flac)) stream.reset (given);
+   #endif
+    juce::ignoreUnused (given);
+    // 4.2.37 (the whole-program check, exports): whatever stops this file, it is CLOSED before it is taken away. 'checked' keeps the file open
+    // until finish() (so that what the writer flushes last can be checked), and Windows does not delete a file that is open: a Cancel or a
+    // full drive while a file was being written left that file, half written, in the person's folder (on this Linux rig the delete works,
+    // so the tests never saw it). And a format that cannot be written with these settings left the empty file it had just made.
+    auto drop = [&] { w.reset(); stream.reset(); checked.finish(); target.deleteFile(); };
+    if (w == nullptr) { drop(); return "This file format cannot be written with these settings (" + juce::String (bits) + " bit, " + juce::String (rate, 0) + " Hz)."; }
 
     juce::AudioBuffer<float> buf (2, kChunk);
     DitherOut dout (*w, dither, 20260101u);          // TPDF dither, then the integer words are made exactly (not by the writer's own rounding)
     float peak = 0.0f;
     for (juce::int64 pos = 0; pos < r->lengthInSamples; pos += kChunk)
     {
-        if (cancelFlag.load()) { w.reset(); target.deleteFile(); return "Cancelled."; }
+        if (cancelFlag.load()) { drop(); return "Cancelled."; }
         const int n = (int) juce::jmin ((juce::int64) kChunk, r->lengthInSamples - pos);
         r->read (&buf, 0, n, pos, true, true);
         for (int c = 0; c < 2; ++c)
@@ -487,7 +500,7 @@ juce::String MasterExportJob::finalise (const juce::File& src, const juce::File&
                 d[i] = x;
             }
         }
-        if (! dout.write (buf, 0, n)) { w.reset(); target.deleteFile(); return "Could not write " + target.getFileName() + ": the drive did not take it (is it full?)"; }     // (3.1.3)
+        if (! dout.write (buf, 0, n)) { drop(); return "Could not write " + target.getFileName() + ": the drive did not take it (is it full?)"; }     // (3.1.3)
         sub = (float) ((double) (pos + n) / (double) juce::jmax ((juce::int64) 1, r->lengthInSamples));
     }
     const auto frames = r->lengthInSamples;
@@ -532,8 +545,15 @@ juce::String MasterExportJob::finalise (const juce::File& src, const juce::File&
 
 MasterExportResult MasterExportJob::execute()
 {
+    // 4.2.37: a Stems folder this export made, and then had nothing to leave in (cancelled, or stopped by a fault: its files are taken away),
+    // goes again. One that was there before, or holds anything, is not touched.
+    const auto stemsDir = spec.destFolder.getChildFile ("Stems");
+    const bool stemsWasThere = stemsDir.exists();
     auto R = executeInner();
     if (spec.workFolder.getFileName() == "_fermata_work") spec.workFolder.deleteRecursively();
+    if ((R.cancelled || R.error.isNotEmpty()) && ! stemsWasThere && stemsDir.isDirectory()
+        && stemsDir.getNumberOfChildFiles (juce::File::findFilesAndDirectories) == 0)
+        stemsDir.deleteFile();
     return R;
 }
 
@@ -688,11 +708,18 @@ MasterExportResult MasterExportJob::executeInner()
             if (onLoudnessCheck)                                         // the job waits here, nothing written, while the person decides
             {
                 setStatus ("Waiting: " + juce::String (check.problems()) + " piece(s) cannot reach the target under the ceiling - see the window.");
+                // 4.2.37: not when the job has been cancelled already. cancel() and the destructor set the flag and then signal - and a signal
+                // given just BEFORE the reset here was wiped by it: the job then waited for an answer nobody would give (a Cancel pressed at
+                // that moment brought the question up afterwards; the window closed at that moment held the program for 15 s, after which the
+                // thread was killed where it stood). The flag is looked at after the reset, so one of the two is always seen.
                 decided.reset(); waiting.store (true);
-                juce::MessageManager::callAsync ([cb = onLoudnessCheck, check] { cb (check); });
-                decided.wait();
+                if (! cancelFlag.load())
+                {
+                    juce::MessageManager::callAsync ([cb = onLoudnessCheck, check] { cb (check); });
+                    decided.wait();
+                }
                 waiting.store (false);
-                decision = decision_.load();
+                decision = cancelFlag.load() ? 3 : decision_.load();
             }
             else decision = 1;
             if (decision == 3 || cancelFlag.load()) { R.cancelled = true; R.loudness = check; return R; }

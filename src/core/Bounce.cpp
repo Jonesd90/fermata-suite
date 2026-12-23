@@ -498,7 +498,7 @@ BounceResult Bouncer::render (std::atomic<float>* progress, const std::atomic<bo
                 std::unique_ptr<juce::AudioFormatReader> in (formats.createReaderFor (tmpFile));
                 auto out = makeWriter (finalFile, 24, outFormats[(size_t) o]);
                 std::unique_ptr<DitherOut> dout; if (out != nullptr) dout = std::make_unique<DitherOut> (*out, true, 0x6A09E667u + (juce::uint32) o * 7919u);
-                if (in == nullptr || out == nullptr) { in.reset(); out.reset(); cleanUp(); res.error = "Cannot write " + finalFile.getFullPathName(); return res; }
+                if (in == nullptr || out == nullptr) { dout.reset(); in.reset(); out.reset(); finalFile.deleteFile(); cleanUp(); res.error = "Cannot write " + finalFile.getFullPathName(); return res; }      // (4.2.37: nor the file just begun)
                 const float ref = settings.normaliseTogether ? loudest : peaks[(size_t) o];
                 const float gain = ref > 1.0e-9f ? juce::Decibels::decibelsToGain (settings.peakDb) / ref : 1.0f;
                 juce::AudioBuffer<float> buf (juce::jmax (2, (int) in->numChannels), 16384);

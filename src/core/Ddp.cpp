@@ -327,6 +327,52 @@ juce::MemoryBlock buildCdText (const DdpDisc& d, const PqLayout& L, juce::String
     return packs.data;
 }
 
+juce::String replaceSet (const juce::File& from, const juce::File& folder, const juce::StringArray& names,
+                         const std::function<bool (const juce::File&, const juce::File&)>& mover)
+{
+    auto move = [&mover] (const juce::File& a, const juce::File& b) { return mover ? mover (a, b) : a.moveFileTo (b); };
+    if (! folder.createDirectory()) return "Cannot create " + folder.getFullPathName();
+    const auto aside = folder.getParentDirectory().getNonexistentChildFile (folder.getFileName() + " (previous)", "", false);
+    juce::StringArray out, in;                               // what has been moved aside, and what has been moved in, so far
+    // everything back as it was: the new files that are in go, the old ones return. False when one of them would not (it stays in 'aside').
+    auto putBack = [&]
+    {
+        for (auto& n : in) folder.getChildFile (n).deleteFile();
+        bool all = true;
+        for (auto& n : out) all = aside.getChildFile (n).moveFileTo (folder.getChildFile (n)) && all;
+        if (all) aside.deleteRecursively();
+        return all;
+    };
+    auto refused = [&] (const juce::String& what)
+    {
+        const bool back = putBack();
+        return what + (back ? " Nothing in " + folder.getFullPathName() + " was changed."
+                            : " Some of the set that was there is now in " + aside.getFullPathName() + ".");
+    };
+    bool any = false;
+    for (auto& n : names) any = any || folder.getChildFile (n).existsAsFile();
+    if (any)
+    {
+        if (! aside.createDirectory()) return "Cannot create " + aside.getFullPathName();
+        for (auto& n : names)
+        {
+            const auto f = folder.getChildFile (n);
+            if (! f.existsAsFile()) continue;
+            if (! move (f, aside.getChildFile (n))) return refused (n + " in " + folder.getFullPathName() + " could not be replaced (is it open in another program?).");
+            out.add (n);
+        }
+    }
+    for (auto& n : names)
+    {
+        const auto f = from.getChildFile (n);
+        if (! f.existsAsFile()) continue;
+        if (! move (f, folder.getChildFile (n))) return refused ("Cannot move " + n + " into " + folder.getFullPathName() + ".");
+        in.add (n);
+    }
+    aside.deleteRecursively();
+    return {};
+}
+
 juce::String writeFileset (const juce::File& folder, const DdpDisc& d, const PqLayout& L, const std::vector<juce::File>& files,
                            const juce::File& zipFile, std::atomic<float>* progress, const std::atomic<bool>* cancel)
 {
@@ -379,6 +425,9 @@ juce::String writeFileset (const juce::File& folder, const DdpDisc& d, const PqL
         }
         if (! filesync::writeTextChecked (work.getChildFile ("CHECKSUM.MD5"), sums)) return fail ("Cannot write CHECKSUM.MD5.");
     }
+    // 4.2.37: the zip is built now, beside its place, and put there only after the set itself is in (it used to replace the old zip first: a
+    // set that then could not be moved in left the new zip beside the old set)
+    std::unique_ptr<juce::TemporaryFile> tz;
     if (zipFile != juce::File())
     {
         if (cancel != nullptr && cancel->load()) return fail ("Cancelled.");
@@ -388,25 +437,21 @@ juce::String writeFileset (const juce::File& folder, const DdpDisc& d, const PqL
             auto f = work.getChildFile (n);
             if (f.existsAsFile()) b.addFile (f, 0, n);
         }
-        juce::TemporaryFile tz (zipFile);                                           // (the zip too is whole or absent)
-        {
-            juce::FileOutputStream zo (tz.getFile());
-            if (zo.failedToOpen()) return fail ("Cannot write " + zipFile.getFullPathName());
-            if (! b.writeToStream (zo, nullptr)) return fail ("Cannot write the zip file.");
-            zo.flush();
-            if (zo.getStatus().failed()) return fail ("Cannot write the zip file: " + zo.getStatus().getErrorMessage());
-        }
-        if (! tz.overwriteTargetFileWithTemporary()) return fail ("Cannot write " + zipFile.getFullPathName());
+        tz = std::make_unique<juce::TemporaryFile> (zipFile);                       // (the zip too is whole or absent)
+        juce::FileOutputStream zo (tz->getFile());
+        if (zo.failedToOpen()) return fail ("Cannot write " + zipFile.getFullPathName());
+        if (! b.writeToStream (zo, nullptr)) return fail ("Cannot write the zip file.");
+        zo.flush();
+        if (zo.getStatus().failed()) return fail ("Cannot write the zip file: " + zo.getStatus().getErrorMessage());
     }
-    // the set is whole: the previous one goes, the new files move in
-    if (! folder.createDirectory()) return fail ("Cannot create " + folder.getFullPathName());
-    for (auto n : { "DDPID", "DDPMS", kPqName, kCdTextName, kImageName, "CHECKSUM.MD5" }) folder.getChildFile (n).deleteFile();
-    for (auto n : { "DDPID", "DDPMS", kPqName, kCdTextName, kImageName, "CHECKSUM.MD5" })
-    {
-        auto f = work.getChildFile (n);
-        if (f.existsAsFile() && ! f.moveFileTo (folder.getChildFile (n))) return fail ("Cannot move " + juce::String (n) + " into " + folder.getFullPathName());
-    }
+    // the set is whole: it takes the place of the previous one - all of it, or the previous one stays exactly as it was (4.2.37: the old files
+    // used to be deleted and the new ones moved in one by one; a file of the old set open in another program stopped that half way, and the
+    // folder was left with the new descriptors beside the old image and no checksums)
+    if (const auto e = replaceSet (work, folder, { "DDPID", "DDPMS", kPqName, kCdTextName, kImageName, "CHECKSUM.MD5" }); e.isNotEmpty()) return fail (e);
     work.deleteRecursively();
+    if (tz != nullptr && ! tz->overwriteTargetFileWithTemporary())
+        return "The DDP itself is whole, in " + folder.getFullPathName() + " - but its zip could not be written to " + zipFile.getFullPathName()
+               + " (is a zip of that name open in another program?). A zip that is there is the earlier one.";
     return {};
 }
 
@@ -440,14 +485,19 @@ juce::String writeWavAndCue (const juce::File& wavFile, const juce::File& cueFil
 {
     if (L.tracks.empty()) return "There are no tracks on the disc.";
     wavFile.getParentDirectory().createDirectory();
-    juce::FileOutputStream out (wavFile);
+    // 4.2.37: written beside its place and moved in when it is whole. It used to be written straight over the WAV of that name - emptied at
+    // once, so a Cancel lost the one that was there - and taken away again while still open, which Windows refuses: there the half-written
+    // file stayed, its header saying it held nothing.
+    juce::TemporaryFile part (wavFile);
+    juce::int64 bytes = 0;
+    {
+    juce::FileOutputStream out (part.getFile());
     if (out.failedToOpen()) return "Cannot write " + wavFile.getFullPathName();
     out.setPosition (0); out.truncate();
     auto w32 = [&] (juce::uint32 v) { out.writeInt ((int) v); };
     auto w16 = [&] (juce::uint16 v) { out.writeShort ((short) v); };
     out.write ("RIFF", 4); w32 (0); out.write ("WAVE", 4); out.write ("fmt ", 4); w32 (16); w16 (1); w16 (2); w32 (44100); w32 (44100 * 4); w16 (4); w16 (16);
     out.write ("data", 4); w32 (0);
-    juce::int64 bytes = 0;
     const auto e = streamProgram (L, files, 150, [&] (const juce::int16* data, int frames)
     {
 #if JUCE_BIG_ENDIAN
@@ -458,11 +508,14 @@ juce::String writeWavAndCue (const juce::File& wavFile, const juce::File& cueFil
         bytes += (juce::int64) frames * 4; return out.write (data, (size_t) frames * 4);
 #endif
     }, progress, cancel);
-    if (e.isNotEmpty()) { out.flush(); wavFile.deleteFile(); return e; }
+    if (e.isNotEmpty()) return e;                                // (the stream closes, then 'part' takes its file away)
     out.setPosition (4); w32 ((juce::uint32) (36 + bytes));
     out.setPosition (40); w32 ((juce::uint32) bytes);
     out.flush();
-    if (out.getStatus().failed() || wavFile.getSize() != 44 + bytes) { wavFile.deleteFile(); return "Cannot write " + wavFile.getFullPathName() + ": the drive did not take all of it (is it full?)"; }     // (3.1.3)
+    if (out.getStatus().failed()) return "Cannot write " + wavFile.getFullPathName() + ": the drive did not take all of it (is it full?)";     // (3.1.3)
+    }
+    if (part.getFile().getSize() != 44 + bytes) return "Cannot write " + wavFile.getFullPathName() + ": the drive did not take all of it (is it full?)";
+    if (! part.overwriteTargetFileWithTemporary()) return "Cannot write " + wavFile.getFullPathName() + " (is a file of that name open in another program?)";
     if (! filesync::writeTextChecked (cueFile, cueSheetText (wavFile.getFileName(), d, L))) return "Cannot write " + cueFile.getFullPathName();
     return {};
 }

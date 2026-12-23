@@ -491,3 +491,8 @@ copies it like everything else, which is fine.
     a VCA read from a file is soloed only where it is shown. fermata:Live's own code makes no edits and asks none of the routing
     questions (nothing in `src/live` uses `EditDef`, `sendAllowed` or `showVca`); a project it has written is read by the same code as
     before, and the only difference a reader can meet is a VCA that was saved soloed in a mixer with no strip for it.
+  - Still contract 3 (fermata 4.2.37, fermata:Live 0.10.66): the sixth part of the whole-program check (mastering, bouncing and
+    exports). No file format and no saved value changed. Shared files touched: `src/core/Bounce.cpp` (a NORMALISED bounce that cannot
+    go on removes the final file it had begun; fermata:Live's own bounce does not normalise, so it never comes there),
+    `src/core/MasterExport.cpp`, `src/core/Ddp.cpp` / `Ddp.h` (`ddp::replaceSet`), `src/core/ReviewPage.cpp` (built into fermata:Live
+    with the rest of the core; nothing of fermata:Live's calls them), and `tests/core_test.cpp`.
