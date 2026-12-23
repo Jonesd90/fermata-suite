@@ -337,6 +337,15 @@ static void vcaGhostFor (AppContext& app, const MixerState& m, juce::uint32 mask
 
 /** A mixer strip that can be selected (click its name plate; Shift + click another for every strip in between, Ctrl + click one more or one less)
     and, while Shift + Alt are held, moved together with the other selected strips. */
+/** 4.2.36: a change to a LINKED strip's output (its OUT key, or where it goes), taken back when it would close a loop (Project::outputAllowed).
+    The strip the change is made on is asked before anything changes (StripOutput); each strip linked to it is asked here, as it gets the change. */
+void linkedOutput (AppContext& app, MixerState& m, const juce::Uuid& node, Flag& on, juce::Uuid& dest, const std::function<void (Flag&, juce::Uuid&)>& fn)
+{
+    const bool on0 = on.get(); const auto dest0 = dest;
+    fn (on, dest);
+    if (on.get() && ! app.project.outputAllowed (m, node, dest)) { on.set (on0); dest = dest0; }
+}
+
 /** 4.2.15: what an audio strip and an Int Bus both have, by address - the things selected strips change on each other while Shift + Alt are held.
     (StripState and BusState keep them under the same names and types; this is what lets a bus be selected and linked like a track.) A null
     address: that strip has no such thing (a bus has one pan, its balance - 'pan' - and no panL / panR; a surround bus none at all). */
@@ -1705,6 +1714,12 @@ public:
             {
                 if (updating) return;
                 const bool v = button.getToggleState();
+                if (v && ! app.project.outputAllowed (mixer, id, *dest))      // 4.2.36: not into a loop (see choose)
+                {
+                    button.setToggleState (false, juce::dontSendNotification);
+                    app.setNotice ("OUT stays off: " + app.project.nodeName (*dest) + " already feeds this strip, so its output there would go round in a circle. Choose another place for it first.");
+                    return;
+                }
                 on->set (v);
                 if (linkHeld && linkApply && linkHeld()) linkApply ([v] (Flag& o, juce::Uuid&) { o.set (v); });     // 3.58.0: the linked strips' OUT too
                 app.engine.rebuildPlan(); app.project.markDirty();
@@ -1781,6 +1796,16 @@ private:
     {
         const int sel = box.getSelectedId();
         const auto d = sel <= 1 || (size_t) sel - 2 >= ids.size() ? juce::Uuid::null() : ids[(size_t) sel - 2];
+        // 4.2.36 (the whole-program check, routing): not to a bus that already leads back to this strip. The send dials have always refused a
+        // loop, but only looked at other sends: a bus's output could be pointed at a bus that feeds it (or two buses at each other), and the
+        // engine - which never runs a loop - left one of the paths out of the mix, with OUT lit and the box showing it as connected.
+        if (on->get() && ! app.project.outputAllowed (mixer, id, d))
+        {
+            app.setNotice (app.project.nodeName (d) + " already feeds this strip (through a send or its own output): this strip's output cannot go there, it would go round in a circle. Left where it was.");
+            linkAtOpen = false;
+            refresh();
+            return;
+        }
         *dest = d;
         const bool link = linkAtOpen || (linkHeld && linkHeld());
         linkAtOpen = false;
@@ -1828,7 +1853,7 @@ public:
             outRow.linkApply = [safe] (const std::function<void (Flag&, juce::Uuid&)>& fn)
             {
                 if (safe == nullptr || safe->gang == nullptr) return;
-                safe->gang->forSelectedOthers (safe->trackId, [&fn] (GangMember& o) { const auto f = o.gangFields(); if (f.outOn != nullptr && f.outDest != nullptr) { fn (*f.outOn, *f.outDest); o.gangRefresh(); } });
+                safe->gang->forSelectedOthers (safe->trackId, [&fn, safe] (GangMember& o) { const auto f = o.gangFields(); if (f.outOn != nullptr && f.outDest != nullptr) { linkedOutput (safe->app, safe->mixer, o.gangId(), *f.outOn, *f.outDest, fn); o.gangRefresh(); } });
             };
             lcKey.linkedNow = [safe]
             {
@@ -2381,7 +2406,7 @@ public:
             outRow.linkApply = [safe] (const std::function<void (Flag&, juce::Uuid&)>& fn)
             {
                 if (safe == nullptr || safe->gang == nullptr) return;
-                safe->gang->forSelectedOthers (safe->busId, [&fn] (GangMember& o) { const auto f = o.gangFields(); if (f.outOn != nullptr && f.outDest != nullptr) { fn (*f.outOn, *f.outDest); o.gangRefresh(); } });
+                safe->gang->forSelectedOthers (safe->busId, [&fn, safe] (GangMember& o) { const auto f = o.gangFields(); if (f.outOn != nullptr && f.outDest != nullptr) { linkedOutput (safe->app, safe->mixer, o.gangId(), *f.outOn, *f.outDest, fn); o.gangRefresh(); } });
             };
             if (lcKey != nullptr)
             {

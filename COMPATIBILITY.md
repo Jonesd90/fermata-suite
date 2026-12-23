@@ -484,3 +484,10 @@ copies it like everything else, which is fine.
     (it made one pass; the rest happened at the next change). Both run inside `Project::changed()`; fermata:Live's own code
     makes no edits (nothing in `src/live` uses `EditDef`), so nothing it does comes out differently. `tests/core_test.cpp` - the undo
     of every saved value, and random edit operations with undo and redo all the way.
+  - Still contract 3 (fermata 4.2.36, fermata:Live 0.10.65): the fifth part of the whole-program check (the mixers and routing), and
+    an edit's ends. No file format and no saved value changed. `src/core/Edit.h` - `EditDef::commitAllJoins` ends with `hardenEnds()`
+    (the two ends of an edit always have a fade, after every change). `src/core/Project.cpp` / `Project.h` - `routeLeadsTo`,
+    `outputAllowed`; `sendAllowed` follows outputs as well as sends; `showVca (.., false)` lets go of that VCA's solo in the mixer, and
+    a VCA read from a file is soloed only where it is shown. fermata:Live's own code makes no edits and asks none of the routing
+    questions (nothing in `src/live` uses `EditDef`, `sendAllowed` or `showVca`); a project it has written is read by the same code as
+    before, and the only difference a reader can meet is a VCA that was saved soloed in a mixer with no strip for it.

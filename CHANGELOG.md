@@ -6,6 +6,101 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.2.36
+Built 23 December 2026 (the conversation for both programs; built with Claude Fable). The fifth part of the check of the whole program:
+the mixers and routing - and the fades at the two ends of an edit, decided today.
+
+Asked for on 23 December 2026: "Carry on", and - to the question 4.2.35 ended with, whether a 0 ms fade at the start or end of an edit
+should stay - "1. The beginning should be a fade as having no face can introduce a click in the sound"
+
+**How it was.** Parts 1 to 4 (4.2.32 to 4.2.35) covered the audio thread and playback, recording and saving, files that leave fermata
+and come back, and edit operations and undo. This part is the fifth of the plan's nine areas (`docs/CODE-SWEEP-BRIEF.md`): the mixers'
+own rules and routing - sends, outputs, VCAs, hidden strips, Copy / Paste mix, Match edit, the insert slots and plug-in states, the
+strip layout. Part 4 had found that a fade of 0 ms at an end of an edit played as a hard cut until the next piece was put in or the
+project opened again, and then went back to 25 ms by itself; it asked which was meant.
+
+### What was changed, most serious first
+- **The start and the end of an edit always have a fade - at once.** The old rule (a hard cut at an end of the edit is replaced by the
+  usual 25 ms) now holds after every change, in the edit and in the Trim window's copy, not only when a piece is put in or taken out
+  and when the project is read. A fade typed as 0 ms or dragged to nothing in the Trim window, or dragged to nothing at the corner in
+  the edit window, goes straight back to 25 ms, and a line at the bottom says why. A short fade that IS a fade (1.1 ms or more) stays as you made it; so does
+  a long one; and a join in the middle of an edit may still be a straight cut - that is yours to choose. The same rule also catches a
+  rarer case the random tests found: a last piece shorter than its own fade-in had its fade-out pushed past its end and squeezed to
+  nothing - a hard cut a few milliseconds late.
+- **A routing that goes round in a circle is refused - through an output too.** The send dials have always refused a loop, but they
+  only looked at other sends. A bus's OUTPUT could be pointed at a bus that feeds it (or two buses at each other), and a send could be
+  turned up into a bus whose output comes back: the engine never runs a loop, so it left one of the two paths out of the mix - with OUT
+  lit and the box showing it as connected, and no word anywhere. Now the output box and the OUT key refuse such a choice and say which
+  bus already feeds the strip; the send dials count outputs as well; strips linked with Shift + Alt are each asked. A project that
+  already has such a loop opens and plays exactly as before (the engine still cuts it) - it is only new ones that are refused.
+- **A VCA's strip taken out of a mixer lets go of its SOLO there.** "Remove strip" keeps the VCA's settings in that mixer, as it says -
+  but with its S lit, the solo went on silencing everything the VCA does not control, with no lit S left in the window to say why.
+  Hiding an audio strip has always let go of its solo first; a VCA strip does now too (its level and its MUTE are kept, and the strips
+  it controls still show its number). A project saved in that state opens with the solo off.
+- **What is done in a plug-in's window counts as a change when the window is closed.** The automatic save (every few seconds, and the
+  backup) takes a plug-in's settings from the last time it asked, unless the plug-in reported a change, its window is open or a minute
+  has passed - asking a big plug-in for everything takes a noticeable moment. Some plug-ins report nothing for what is done in their
+  window (a reverb's impulse loaded from a file): asked while the window was open and the window then closed, the settings from before
+  were saved by every automatic save of the next minute. Save itself always asked. Now closing the window marks the plug-in as changed.
+- **The control surface panel: one entry did not fit its box.** In THE STRIP KEYS, "Dial home (pan centre / 20 dB gain)" was cut short
+  at every window size (the off-screen check found it). It reads "Dial home (centre / 20 dB)" now; what it does is the same.
+
+### Read closely and found sound
+- **The strip layout arithmetic** (the 3.26.0 layout): at any window height a strip is never shorter than the METERS strip needs, the
+  fader never under its least height, at least 40 pixels of the section above the fader line always in sight; the fader line's drag
+  does not rebuild the strips under the mouse (the empty slots a tall window shows are held until the mouse is let go), and the line
+  itself is not part of what is rebuilt.
+- **The insert slots:** a plug-in moved, swapped or copied between slots is never dropped without a word - one that cannot be put in
+  goes back where it came from; a slot whose plug-in is stuck is left as it was and said; the windows of a plug-in close before it
+  goes. A plug-in's changed delay is looked for after every change to a slot and on the main timer, and the engine plans again.
+- **Copy mix, Paste mix and their undo; Match edit; hiding strips; which send dials a strip shows; VCA numbers, members and removal;
+  the engine's own protection** against a loop (it orders the channels and never runs a path backwards), which stays as the last line.
+- **The control surface's incoming messages:** queued off the MIDI thread, and the mixer they act on looked up again before each batch
+  (it may have been deleted since). The remote desk changes preamps, monitor modes and the stage mix: nothing of the routing.
+
+### The tests
+- **The ends of an edit:** the random-operations test of 4.2.35 (200 edits, 25 operations each) now also asks after every operation
+  that the edit begins and ends with a fade: 5,000 operations, none without, undo and redo still exact all the way (3,585 steps). A
+  direct test: 0 ms typed at the start and dragged at the end go back to 25 ms with the change they are part of - and leave nothing to
+  undo; 2 ms and 0.5 s stay; a long fade across pieces stays; the Trim window's copy does the same; a cut at a join in the middle
+  stays a cut. A larger throw-away run beside it: 89,680 operations, no end without a fade.
+- **Routing:** a new core test - sends alone as before; an output closing a loop refused both ways (the send and the output); through
+  a third bus; 'Main' and an output that is off lead nowhere; a track that is sent to; another mixer's routing is its own.
+- **VCA:** its solo let go of when its strip leaves a mixer (level and mute kept, the other mixer's solo untouched), not soloed when
+  the strip comes back.
+- Two older tests built edits by hand with no fades at their ends and then counted what a change touched; they now start from edits
+  as the program makes them.
+
+### Checked here
+- **The core tests** on the finished code: ALL TESTS PASSED - plain, and under the memory and undefined-behaviour check (0 reports, 0
+  leaks) over the whole file; the stress, time-format, remote hub and ReHarmoniSer tests under the same check: nothing reported.
+- **The off-screen program:** the mixer scenes (the processing mixer, its METERS strip, pinned strips wide and narrow, the mixer's
+  view, Mix changes, the meter bars, a sleeping mixer woken, the plug-in manager, the control surface panel, the edit window's own
+  strip and its send lanes) at four screen sizes - 1536 x 816, 1366 x 728, 1280 x 680 and 1920 x 1040; and the edit window, Trim
+  window, volume box, versions and tool scenes at 1920 x 1040. The mixers: no problem at any of the four sizes, and their 10 checks "as
+  it should be" at each. The edit and Trim scenes: 27 checks "as it should be", none wrong; 32 windows, none too big for the screen
+  (the Trim, edit window and volume scenes run once more after the last change to the Trim window: 7 checks, none wrong).
+  At the two sizes smaller than a standard 1080p screen the check still names two things outside the mixers, left as they are: one
+  status label of the edit window is cut short in a window under about 1,350 pixels wide, and the control surface panel scrolls on a
+  1280 x 680 screen (it is made to).
+- The syntax check of all 50 files of window code (clean), the Windows-code check (OK), the key-map tests, the compatibility check and
+  fermata:Live's recorder tests (all passed).
+- The changes were searched for names from your recordings, screenshots and logs: none.
+
+**Not checked here, and why:**
+- Nothing could be run on Windows.
+- **The new notices and refusals in the windows were not clicked through**: the off-screen program opens windows and looks at them,
+  it does not choose from a box or drag a corner. The rules behind them (the fade put back, the loop found, the solo let go of) are
+  the core's and are tested there; the window code that asks them is a few lines each, read and compiled.
+- **The plug-in window change was not tried with a real plug-in** (none can be started here): one line where the window closes.
+- The thread check was not run for this build: nothing that runs on more than one thread was changed.
+- **Not read line by line in this part:** the parts of the mixer window that only draw (the meters and their strip, the scope, the
+  stage mixer, the low cut's panel, the surface panel, the look), and the wire formats of the control surface and the remote desk
+  (`Mcu.h`, `Remote*`) - those belong to part 7, messages from outside, and are under the fuzz test already.
+- Of the six pre-delivery checks, four were run as this build's own gates (above); the two others - fermata:Live's recorder under the
+  memory, thread and realtime tools, and the whole sandbox build from nothing - were not (last run in full for 4.2.33, three builds
+  ago).
+
 ## 4.2.35
 Built 22 - 23 December 2026 (the conversation for both programs; built with Claude Fable). The fourth part of the check of the whole program:
 edit operations and undo.

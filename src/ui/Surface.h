@@ -41,7 +41,7 @@ inline juce::String actionName (int a)
 enum StripButton : int { SbRec = 0, SbSolo, SbMute, SbSelect, SbPush, NumStripButtons };
 enum StripAction : int { SaNone = 0, SaMute, SaSolo, SaSelect, SaLowCut, SaDialHome, NumStripActions };
 inline juce::String stripButtonName (int b) { static const char* n[] = { "Rec", "Solo", "Mute", "Select", "Dial push" }; return juce::isPositiveAndBelow (b, NumStripButtons) ? n[b] : ""; }
-inline juce::String stripActionName (int a) { static const char* n[] = { "Nothing", "Mute", "Solo", "Select the strip", "LC (low cut) on / off", "Dial home (pan centre / 20 dB gain)" }; return juce::isPositiveAndBelow (a, NumStripActions) ? n[a] : ""; }
+inline juce::String stripActionName (int a) { static const char* n[] = { "Nothing", "Mute", "Solo", "Select the strip", "LC (low cut) on / off", "Dial home (centre / 20 dB)" }; return juce::isPositiveAndBelow (a, NumStripActions) ? n[a] : ""; }
 }
 
 /** The control surface: an Avid S1 (through EuControl's Mackie Control emulation) or any Mackie Control surface, on a pair of MIDI ports.

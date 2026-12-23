@@ -8,6 +8,17 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.65
+Built 23 December 2026 (the conversation for both programs), with fermata 4.2.36: the fifth part of the check of the whole of both
+programs (the mixers and routing). Nothing of fermata:Live's own code was changed.
+
+- **Shared:** `src/core/Project.cpp` - a send or an output that would make the routing go round in a circle is refused whichever of
+  the two closes the circle (the check used to look at sends alone); a VCA with no strip in a mixer is not soloed there. fermata:Live
+  builds its mixer itself and uses neither.
+- **Shared:** `src/core/Edit.h` - the start and the end of an edit always have a fade, after every change. fermata:Live's own code
+  makes no edits.
+- **Shared:** the core tests for both.
+
 ## 0.10.64
 Built 22 December 2026 (the conversation for both programs), with fermata 4.2.35: the fourth part of the check of the whole of both
 programs (edit operations and undo). Nothing of fermata:Live's own code was changed.

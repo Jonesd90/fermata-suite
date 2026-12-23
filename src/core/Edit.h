@@ -1268,7 +1268,8 @@ struct EditDef
     }
 
     /** The two ends of the edit get a short fade (25 ms by default: no click, and the file is untouched). A fade the user already made
-        there (starting at the piece's own start / end) is kept; a hard cut, or the crossfade left over from when the piece was in the middle, is replaced. */
+        there (starting at the piece's own start / end) is kept; a hard cut, or the crossfade left over from when the piece was in the middle, is replaced.
+        4.2.36: also at the end of commitAllJoins, so after every change (see there). "A hard cut" is a fade under 1.1 ms. */
     void hardenEnds()
     {
         if (regions.empty()) return;
@@ -2130,6 +2131,13 @@ struct EditDef
             moved += now;
             if (now == 0) break;
         }
+        // 4.2.36 (decided on 23 December 2026: "The beginning should be a fade as having no face [fade] can introduce a click in the sound"): the rule
+        // for the two ends of the edit (hardenEnds: never a hard cut) holds after every change, not only when a piece is put in or taken out
+        // and when the project is read. A fade typed as 0 ms in the Trim window, or dragged to nothing in the edit window, played as a hard
+        // cut until one of those came along and then went back to 25 ms by itself; so did the end of a last piece shorter than its own
+        // fade-in (its fade-out pushed past its end and squeezed to nothing). Last of all here: committing the last join tidies that piece's
+        // fades once more.
+        hardenEnds();
         return moved;
     }
 

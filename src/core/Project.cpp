@@ -459,7 +459,8 @@ void vcaStatesFromVar (MixerState& m, const var& v)
             const int n = (int) o["number"];
             if (n < 1 || n > kMaxVcas) continue;
             auto& s = m.vcas[n - 1];
-            s.gainDb.set (dbFromVar (o["gainDb"])); s.mute.set ((bool) o["mute"]); s.solo.set ((bool) o["solo"]);
+            s.gainDb.set (dbFromVar (o["gainDb"])); s.mute.set ((bool) o["mute"]);
+            s.solo.set ((bool) o["solo"] && (bool) o["shown"]);          // (4.2.36: a VCA with no strip in this mixer is not soloed in it - see Project::showVca)
             if ((bool) o["shown"]) m.vcaShown.fetch_or (1u << (n - 1)); else m.vcaShown.fetch_and (~(1u << (n - 1)));
         }
 }
@@ -815,6 +816,10 @@ void Project::showVca (MixerState& m, const VcaDef& vca, bool shown)
 {
     const juce::uint32 bit = 1u << juce::jlimit (0, kMaxVcas - 1, vca.number - 1);
     if (shown) m.vcaShown.fetch_or (bit); else m.vcaShown.fetch_and (~bit);
+    // 4.2.36: a VCA's strip taken out of a mixer lets go of its SOLO there, as an audio strip does when it is hidden (MixerStrip::hideStrips):
+    // the solo went on silencing everything the VCA does not control, with no lit S anywhere in the window to say why. Its level and its MUTE
+    // are kept, as the Remove strip button says (the strips it controls still show its number).
+    if (! shown) m.vcas[juce::jlimit (0, kMaxVcas - 1, vca.number - 1)].solo.set (false);
     markDirty(); structureChanged();
 }
 
@@ -981,23 +986,45 @@ SendList* Project::sendsOf (MixerState& m, const juce::Uuid& id) const
     return nullptr;
 }
 
-bool Project::sendAllowed (const MixerState& cm, const juce::Uuid& src, const juce::Uuid& dest) const
+bool Project::routeLeadsTo (const MixerState& cm, const juce::Uuid& from, const juce::Uuid& target) const
 {
     auto& m = const_cast<MixerState&> (cm);
-    const auto sk = kindOf (src), dk = kindOf (dest);
-    if (src == dest || (sk != NodeKind::Track && sk != NodeKind::IntBus) || dk == NodeKind::None) return false;
-    // would dest (through the sends that are on) already lead back to src?
-    std::vector<juce::Uuid> todo { dest }, seen;
+    std::vector<juce::Uuid> todo { from }, seen;
     while (! todo.empty())
     {
         const auto cur = todo.back(); todo.pop_back();
-        if (cur == src) return false;
+        if (cur == target) return true;
         if (std::find (seen.begin(), seen.end(), cur) != seen.end()) continue;
         seen.push_back (cur);
         if (auto* l = sendsOf (m, cur))
             for (auto& s : l->pool) if (s->active()) todo.push_back (s->dest);
+        // 4.2.36: and where its fader goes, when its output is on and set to a bus of its own choosing ('Main' is the Ext Buses, which lead nowhere)
+        bool on = false; juce::Uuid out = juce::Uuid::null();
+        switch (kindOf (cur))
+        {
+            case NodeKind::Track:  { auto* st = m.stripFor (cur); on = st->outOn.get(); out = st->outDest; break; }
+            case NodeKind::IntBus: { auto* bs = m.busFor (cur);   on = bs->outOn.get(); out = bs->outDest; break; }
+            default: break;
+        }
+        if (on && ! out.isNull()) todo.push_back (out);
     }
-    return true;
+    return false;
+}
+
+bool Project::sendAllowed (const MixerState& cm, const juce::Uuid& src, const juce::Uuid& dest) const
+{
+    const auto sk = kindOf (src), dk = kindOf (dest);
+    if (src == dest || (sk != NodeKind::Track && sk != NodeKind::IntBus) || dk == NodeKind::None) return false;
+    return ! routeLeadsTo (cm, dest, src);            // would dest (through the sends and the outputs that are on) already lead back to src?
+}
+
+bool Project::outputAllowed (const MixerState& cm, const juce::Uuid& src, const juce::Uuid& dest) const
+{
+    if (dest.isNull()) return true;                   // 'Main'
+    const auto sk = kindOf (src), dk = kindOf (dest);
+    if (sk != NodeKind::Track && sk != NodeKind::IntBus) return false;
+    if (dk != NodeKind::IntBus && dk != NodeKind::ExtBus) return true;      // (a bus that is gone: the engine sends it to 'Main', as it always has)
+    return src != dest && ! routeLeadsTo (cm, dest, src);
 }
 
 juce::String Project::backupWithCurrentWindows (const juce::String& backupText, const juce::String& currentText)

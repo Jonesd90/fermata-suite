@@ -1016,7 +1016,10 @@ void TrimComponent::typedFadeLength (bool outFade)
         {
             if (got < want - 0.05)
                 app.setNotice (juce::String (outFade ? "The fade-out" : "The fade-in") + " could only be " + juce::String (got, 1) + " ms: there is no room for more (the take's own audio ends, or the piece's other fade is in the way).");
+            const bool atEnd = outFade ? rf.k == (int) rf.e->regions.size() : rf.k == 0;       // (4.2.36: the start / the end of the edit, not a join)
             changedHere();
+            if (atEnd && got < 1.1)                                             // (the copy has settled: the fade is back at 25 ms - EditDef::commitAllJoins)
+                app.setNotice (juce::String ("The ") + (outFade ? "end" : "start") + " of an edit always has a fade (a hard cut there can click): it is at 25 ms again.");
         }
     }
     describe();                                                             // (the box shows what the fade is now - also after something that was not a number)
@@ -1231,7 +1234,16 @@ void TrimComponent::dragFinished()
             if (e->trimEdgeToFade (k, slipRight()) != 0) { riders.carry (*e); waves->invalidate(); }      // (3.47.0: with Slip right on the pieces after it move up - and what lies over them)
         }
     }
+    // 4.2.36: a fade at the start / the end of the edit dragged to (next to) nothing is put back at 25 ms when the copy settles: said, as when it is typed
+    bool cut = false, atEnd = false;
+    if (auto* e = edit(); e != nullptr && ! e->regions.empty())
+    {
+        const int k = joinIndex();
+        atEnd = k == (int) e->regions.size();
+        if ((k == 0 || atEnd) && e->edgeLongFade (atEnd) < 0) cut = e->edgeFadeLength (atEnd) < 0.0011;
+    }
     changedHere();                                   // (4.2.24: the drag is in the copy - one step of the window's own; nothing is in the edit before Write Back To Clip)
+    if (cut) app.setNotice (juce::String ("The ") + (atEnd ? "end" : "start") + " of an edit always has a fade (a hard cut there can click): it is at 25 ms again.");
 }
 
 void TrimComponent::timerCallback()

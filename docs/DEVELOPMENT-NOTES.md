@@ -2620,6 +2620,44 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.2.36 - the fifth sweep, part 5: the mixers and routing; an edit's ends always have a fade (23 December 2026, built with Fable)
+
+- **`EditDef::commitAllJoins` ends with `hardenEnds()`.** So the end rule holds wherever an edit is settled: `Project::changed` /
+  `changedNoStep` / `changedLive` (every edit), `trimcopy::settle` (the Trim window's copy) and the load (which already called it just
+  before). LAST in commitAllJoins, not first: `commitJoin (n - 1)` runs `clampFades` on the last piece, and for a piece shorter than
+  its fade-in that pushes the fade-out past the end again (`outStart >= inEnd - len`). `hardenEnds` is not followed by a clamp (the
+  load never did either): on such a piece the two fades overlap, which plays (the gains multiply). Idempotent - the random test's
+  "settling twice changes nothing" covers it. The setters (`setFadeLength`, `setEdgeFadeLength`) still give exactly what they are
+  asked, 0 included: it is the settle that puts the fade back, so a DRAG can pass through 0 without the corner jumping (drags only
+  `markDirty`; `changed()` comes at mouse-up). `hardenEnds` goes by `regions.front()` / `back()` - list order: with layered pieces (an
+  AAF) the last in the list need not be the last in time, as at every load before.
+  The windows say it: `TrimComponent::typedFadeLength` (after `changedHere`, when the join is 0 or `regions.size()` and under 1.1 ms
+  came back), `TrimComponent::dragFinished` (the same after a drag) and the edit window's mouse-up after a corner drag (`fadeDrag`,
+  only for a piece of the edit with no long fade there).
+  **For tests:** an edit built by pushing raw regions has no end fades; the first `changed()` now gives it them, which counts as a
+  change of that edit (two older tests had to start from `hardenEnds()`).
+- **Routing loops.** `Project::routeLeadsTo (mixer, from, target)`: follows sends that are `active()` AND outputs (`outOn` with a
+  non-null `outDest`; null = 'Main' = Ext Buses, which have neither sends nor outputs). `sendAllowed` = not `routeLeadsTo (dest, src)`;
+  new `outputAllowed (mixer, src, dest)` (null dest: yes; a dest that is no bus any more: yes - the engine sends it to 'Main'; itself:
+  no). Hidden strips count as shown (they come back). Asked by `StripOutput::choose` and its OUT key (`MixerWindow.cpp`), and for
+  linked strips by `linkedOutput` (applies the change, takes it back if `outputAllowed` says no - each accepted change keeps the graph
+  loop-free, so the order among the linked strips does not matter). NOT asked by: the load, Paste mix, `stereojoin` (they copy whole
+  routings that were let through); automation-held sends (`AudioEngine::buildPlan` checks those itself). The engine's own cut
+  ("a loop (cannot normally happen): break it") stays - old projects can hold one.
+- **`Project::showVca (m, vca, false)`** clears `m.vcas[n].solo`; `vcaStatesFromVar` reads `solo` only together with `shown` (the
+  load, Paste mix, Undo copy all come through it).
+- **`EditorWindow::~EditorWindow`** (`PluginHost.cpp`) calls `insert->stateWasSet()`. The plug-in is alive there: the window owns the
+  plug-in's own editor, whose destructor needs it too, and `Project::beforeInsertsReplaced` closes windows before a plug-in goes.
+- **One core test is sensitive to the machine being busy:** "the same level" through the rate converter (`rc` / `rd` within 0.05 dB,
+  near line 16285) failed once here while a compile ran beside the tests, and passes alone. A playback reader that is late gives a
+  gap, the gap a lower level. Not a fault of the program; do not run compiles beside `core_test` on this two-core rig.
+- **`surface::stripActionName`**: "Dial home (centre / 20 dB)" (was "... (pan centre / 20 dB gain)": 184 px of text in a box with 154).
+  The box could not simply be widened: the strip keys' column is 260 px, and 30 more takes the other keys from two columns to one in a
+  1340-wide window (`keysW >= 2 * 470 + 24`), which is what 3.31.0 undid.
+- **Seen and left for later parts:** `VolumeArea::pointNear` (tests only; area I). The surface's and the remote's wire formats
+  (area G). The edit window's label "n Takes, length [1] .. [2] .." needs 245 px and has about 150 in a window under some 1,350 px
+  wide (fit-check at 1366 x 728 and 1280 x 680; fine at 1536 and 1920 as the window opens).
+
 ## 4.2.35 - the fifth sweep, part 4: edit operations and undo (22 December 2026, built with Fable)
 
 - **`AppContext::undoMustWait (redo)`** (`AppContext.cpp`), asked by `undoStep` / `redoStep` after `trimUndo`: true (with a notice) while

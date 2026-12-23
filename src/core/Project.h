@@ -364,8 +364,16 @@ public:
     /** 3.23.0: does the fader of track / Int Bus 'nodeId' already send it to 'bus' (its output on, and 'bus' its chosen place or an Ext Bus ticked Main out
         while the output is 'Main')? */
     bool faderFeeds (MixerState&, const juce::Uuid& nodeId, const juce::Uuid& bus) const;
-    /** Could 'src' send to 'dest' in this mixer? Tracks and Int Buses can send to tracks, Int Buses and Ext Buses; never to themselves or in a loop. */
+    /** Could 'src' send to 'dest' in this mixer? Tracks and Int Buses can send to tracks, Int Buses and Ext Buses; never to themselves or in a loop.
+        4.2.36: a loop through an OUTPUT counts too (routeLeadsTo). It used to look at the sends alone: a bus whose output went to a second bus
+        could be given a send from that second bus, and the engine - which never runs a loop - left one of the two paths out without a word. */
     bool sendAllowed (const MixerState&, const juce::Uuid& src, const juce::Uuid& dest) const;
+    /** 4.2.36: could the output of 'src' (a track or an Int Bus) go to bus 'dest' in this mixer? Null ('Main') always can; never to itself, and
+        never to a bus that already leads back to 'src'. The output boxes of the mixers ask before they change anything. */
+    bool outputAllowed (const MixerState&, const juce::Uuid& src, const juce::Uuid& dest) const;
+    /** 4.2.36: does the sound of 'from' reach 'target' in this mixer - through sends that are turned up and outputs that are on (one set to
+        'Main' goes to the Ext Buses, which lead nowhere)? A hidden strip counts as though it were shown. */
+    bool routeLeadsTo (const MixerState&, const juce::Uuid& from, const juce::Uuid& target) const;
     /** Sets a send level (<= -60 dB = off). RoutingChanged means a send was switched on: the engine must re-plan. */
     SendResult setSendLevel (MixerState&, const juce::Uuid& src, const juce::Uuid& dest, float db);
     /** A project file's backup put back on purpose: its text with the lists of take window, edit and mixer files (and the windows / mixers kept in

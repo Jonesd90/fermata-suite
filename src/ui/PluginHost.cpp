@@ -446,7 +446,16 @@ public:
         setVisible (true);
         startTimerHz (40);
     }
-    ~EditorWindow() override { stopTimer(); Pins::get().forget (*this); }
+    ~EditorWindow() override
+    {
+        stopTimer(); Pins::get().forget (*this);
+        // 4.2.36 (the whole-program check, plug-in states): what was done in this window counts as a change. The automatic save takes a plug-in's
+        // state from the last time it was asked, unless the plug-in reported a change, its window is open, or a minute has passed
+        // (getStateBase64Quick) - and some plug-ins report nothing for what is done in their window (an impulse loaded from a file). Asked while
+        // the window was open and the window then closed, the state from BEFORE that was saved by every automatic save of the next minute.
+        // (The plug-in is still there: its own editor, which this window owns, needs it too.)
+        if (insert != nullptr) insert->stateWasSet();
+    }
     bool keyPressed (const juce::KeyPress& k) override
     {
         if (k.getKeyCode() == juce::KeyPress::spaceKey && ! k.getModifiers().isAnyModifierKeyDown()) return true;   // (the timer below acts on it, so it happens once)

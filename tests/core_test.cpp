@@ -6946,6 +6946,7 @@ int main()
                 for (auto& tr : q.tracks) { RegionFile f; f.trackId = tr.id; f.trackName = tr.name; f.file = tmp.getChildFile ("Recorded Media/Piece/" + tr.name + " 001.wav"); f.numChannels = 2; reg.files.push_back (f); }
                 ed.regions.push_back (reg);
             }
+            ed.hardenEnds();                                    // (4.2.36: as an edit that was read or built by the program is - every change keeps its two ends so)
         }
         auto ms = [] (double t0) { return juce::Time::getMillisecondCounterHiRes() - t0; };
         double t = juce::Time::getMillisecondCounterHiRes(); q.undoReset(); const double resetMs = ms (t);
@@ -9649,6 +9650,7 @@ int main()
             e.regions.push_back (mk (0, R * 66, 0));                                   // 0 - 66 s, no fade at its end
             e.regions.push_back (mk (R * 12, R * 33, R * 116 / 10));                   // 11.6 - 44.6 s, no fade at its start
             e.regions[0].sourceLength = e.regions[1].sourceLength = R * 120;
+            e.hardenEnds();                                                            // (4.2.36: commitAllJoins keeps the two ends of the edit so; here it is the joins that are looked at)
             const EditDef before = e;
             CHECK (e.commitJoin (1) == 0 && e.commitAllJoins() == 0);
             CHECK (e.regions[0].endSample() == R * 66 && e.regions[1].startSample == R * 116 / 10 && e.regions[1].srcIn == R * 12);
@@ -21007,6 +21009,12 @@ int main()
                     if (e->isSnipJoin (k) && ! EditDef::sameTakeFamily (e->regions[(size_t) k - 1], e->regions[(size_t) k])) return "join " + juce::String (k) + ": a snip between two different takes";
                 if (! e->isEmpty() && e->audibleStart() != e->startTarget()) return "the edit does not begin where it should";
                 if (e->insertIndex > n()) return "the place the next piece goes is past the end";
+                if (n() > 0)                                                                  // (4.2.36: the two ends always have a fade)
+                {
+                    const auto& f = e->regions.front(); const auto& b = e->regions.back();
+                    if (f.inStart != 0.0 || f.inEnd < 0.0011) return "the edit begins with a hard cut";
+                    if (b.outEnd != 0.0 || b.outStart > -0.0011) return "the edit ends with a hard cut";
+                }
                 return {};
             }
         };
@@ -21061,6 +21069,87 @@ int main()
             one.e->removeRegion (1); one.settle();
             CHECK (one.n() == 2 && one.e->isSnipJoin (1) && one.e->editNumberAt (1) == 0);
         }
+        {   // 4.2.36: the two ends of an edit always have a fade - at once, not at the next piece put in or the next opening of the project
+            Rig rig (9); rig.e->regions.clear();
+            auto a = rig.piece(), b = rig.piece();
+            a.srcIn = 0; a.srcOut = Rig::S (4.0); b.srcIn = 0; b.srcOut = Rig::S (4.0);
+            rig.e->insertRegion (a); rig.e->insertRegion (b); rig.settle(); rig.p.undoReset();
+            auto nr = [] (double x, double y) { return std::abs (x - y) < 1.0e-6; };
+            auto inLen  = [&] { return rig.e->regions.front().inEnd - rig.e->regions.front().inStart; };
+            auto outLen = [&] { return rig.e->regions.back().outEnd - rig.e->regions.back().outStart; };
+            CHECK (rig.n() == 2 && nr (inLen(), kDefaultEdgeFade) && nr (outLen(), kDefaultEdgeFade));
+            CHECK (rig.e->setFadeLength (0, false, 0.0) == 0.0 && inLen() == 0.0);              // typed in the Trim window: the routine gives what was asked ...
+            rig.settle();
+            CHECK (nr (inLen(), kDefaultEdgeFade) && rig.e->regions.front().inStart == 0.0);   // ... and the change it is part of puts the fade back
+            rig.e->setEdgeFadeLength (true, 0.0);                                             // dragged to nothing in the edit window
+            CHECK (outLen() == 0.0);
+            rig.settle();
+            CHECK (nr (outLen(), kDefaultEdgeFade) && rig.e->regions.back().outEnd == 0.0);
+            rig.p.undoTick (false, true);
+            CHECK (rig.p.undoDepth() == 0);                                                   // (back where it was: nothing to undo)
+            rig.e->setFadeLength (0, false, 0.002); rig.e->setFadeLength (2, true, 0.5); rig.settle();      // a short fade that IS a fade stays, and so does a long one
+            CHECK (nr (inLen(), 0.002) && nr (outLen(), 0.5));
+            EditDef copy = *rig.e;                                                            // the Trim window's copy settles the same way
+            copy.setFadeLength (0, false, 0.0); trimcopy::settle (copy);
+            CHECK (nr (copy.regions.front().inEnd - copy.regions.front().inStart, kDefaultEdgeFade));
+            rig.e->setEdgeFadeLength (true, 6.0); rig.settle();                               // a fade longer than its piece (a long fade of the edit) is left alone
+            CHECK (rig.e->edgeLongFade (true) >= 0 && nr (rig.e->edgeFadeLength (true), 6.0));
+            const auto h = Project::undoHash (*rig.e);
+            rig.settle();
+            CHECK (Project::undoHash (*rig.e) == h);
+            rig.e->setFadeLength (1, true, 0.0); rig.e->setFadeLength (1, false, 0.0); rig.settle();          // a join in the middle is not an end: a cut there stays a cut
+            CHECK (rig.e->regions[0].outEnd - rig.e->regions[0].outStart == 0.0 && rig.e->regions[1].inEnd - rig.e->regions[1].inStart == 0.0);
+        }
+    } ();
+
+    SECTION ("4.2.36 routing: a loop through an output is refused like a loop through sends; a VCA strip taken out of a mixer lets go of its solo");
+    TEST_PART {
+        Project rp; rp.tracks.clear(); rp.buses.clear();
+        const auto t = rp.addTrack ("t", TrackFormat::Mono, 0).id;
+        const auto a = rp.addBus ("A", false).id, b = rp.addBus ("B", false).id, c = rp.addBus ("C", false).id;
+        const auto x = rp.addBus ("Out", true).id;
+        auto& m = *rp.mixers.front();
+        m.busFor (x)->isMain.set (true);
+        // sends alone, as it always was: A -> B is on, so B -> A is refused; B -> C is fine
+        CHECK (rp.setSendLevel (m, a, b, 0.0f) == SendResult::RoutingChanged);
+        CHECK (! rp.sendAllowed (m, b, a) && rp.setSendLevel (m, b, a, 0.0f) == SendResult::Refused && rp.sendAllowed (m, b, c));
+        CHECK (rp.setSendLevel (m, a, b, -100.0f) == SendResult::Changed && rp.sendAllowed (m, b, a));
+        // an output: A's fader goes to B. B may neither send to A nor go to A (until 4.2.36 both were let through, and the engine cut one path)
+        auto* A = m.busFor (a);
+        A->outOn.set (true); A->outDest = b;
+        CHECK (rp.routeLeadsTo (m, a, b) && ! rp.routeLeadsTo (m, b, a));
+        CHECK (! rp.sendAllowed (m, b, a) && rp.setSendLevel (m, b, a, 0.0f) == SendResult::Refused);
+        CHECK (! rp.outputAllowed (m, b, a) && rp.outputAllowed (m, b, c) && rp.outputAllowed (m, b, x) && rp.outputAllowed (m, b, juce::Uuid::null()));
+        CHECK (! rp.outputAllowed (m, a, a));                                             // never to itself
+        // through a third: A -> B (output), B -> C (send): C may neither send to A nor go to A; the track may go anywhere
+        CHECK (rp.setSendLevel (m, b, c, -6.0f) == SendResult::RoutingChanged);
+        CHECK (! rp.outputAllowed (m, c, a) && ! rp.sendAllowed (m, c, a) && rp.outputAllowed (m, c, x));
+        CHECK (rp.outputAllowed (m, t, a) && rp.sendAllowed (m, t, c) && rp.outputAllowed (m, t, c));
+        // 'Main' leads nowhere, and an output that is off is not connected
+        A->outDest = juce::Uuid::null();
+        CHECK (rp.sendAllowed (m, b, a) && rp.outputAllowed (m, b, a));
+        A->outDest = b; A->outOn.set (false);
+        CHECK (rp.sendAllowed (m, b, a) && rp.outputAllowed (m, b, a));
+        A->outOn.set (true);
+        // a track can be sent to as well: the track's fader goes to A, so nothing A feeds may send back to the track
+        auto* T = m.stripFor (t); T->outOn.set (true); T->outDest = a;
+        CHECK (! rp.sendAllowed (m, a, t) && ! rp.sendAllowed (m, c, t) && ! rp.sendAllowed (m, b, t));
+        // a bus that is no longer there: the engine sends such an output to 'Main', so it is no loop
+        CHECK (rp.outputAllowed (m, a, juce::Uuid()));
+        // every mixer has its own routing
+        auto& m2 = rp.addMixer ("cue");
+        CHECK (rp.sendAllowed (m2, b, a) && rp.outputAllowed (m2, b, a) && ! rp.sendAllowed (m, b, a));
+        // a VCA's strip taken out of a mixer: its solo is let go of there, its level and mute are kept; put back, it is not soloed
+        auto* v = rp.addVca ("V", true); CHECK (v != nullptr && v->number == 1);
+        const auto vid = v->id;
+        m.vcas[0].solo.set (true); m.vcas[0].mute.set (true); m.vcas[0].gainDb.set (-3.0f);
+        m2.vcas[0].solo.set (true);
+        CHECK (m.vcaSoloMask() == 1u);
+        rp.showVca (m, *rp.findVca (vid), false);
+        CHECK (! m.vcas[0].solo.get() && m.vcas[0].mute.get() && m.vcas[0].gainDb.get() == -3.0f && m.vcaSoloMask() == 0u && (m.vcaShown.load() & 1u) == 0u);
+        CHECK (m2.vcas[0].solo.get());                                                    // (the other mixer's own solo is its own)
+        rp.showVca (m, *rp.findVca (vid), true);
+        CHECK (! m.vcas[0].solo.get() && (m.vcaShown.load() & 1u) == 1u);
     } ();
 
     SECTION ("4.2.33: a take's file is looked at once more when it has been finished");

@@ -2663,7 +2663,16 @@ public:
         if (markActive) { markActive = false; app.project.changed(); }
         markDrag = false;
         if (autoDragIndex >= 0) { autoDragIndex = -1; autoDragLane = juce::Uuid::null(); autoCaught = false; app.project.changed(); }
-        if (fadeDrag != 0) { fadeDrag = 0; app.project.changed(); }
+        if (fadeDrag != 0)
+        {
+            // 4.2.36: a fade at the start or the end of the edit dragged to nothing goes back to the usual 25 ms (EditDef::commitAllJoins): said, so
+            // that it is not a surprise
+            const bool out = fadeDrag == 2;
+            bool cut = false;
+            if (auto* ed = edit(); ed != nullptr && ed->indexOf (fadeId) >= 0 && ed->edgeLongFade (out) < 0) cut = ed->edgeFadeLength (out) < 0.0011;
+            fadeDrag = 0; app.project.changed();
+            if (cut) app.setNotice (juce::String ("The ") + (out ? "end" : "start") + " of an edit always has a fade (a hard cut there can click): it is at 25 ms again.");
+        }
         if (overdubGrab != 0)                                           // 4.2.19: moved or trimmed with a plain drag - one undo step; a click alone changed nothing
         {
             const bool changed = overdubMoved;
