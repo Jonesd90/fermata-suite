@@ -8,6 +8,22 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.67
+Built 23 December 2026 (the conversation for both programs), with fermata 4.2.38: the seventh part of the check of the whole of both
+programs (files and messages from outside).
+
+- **A playback station's samples are made safe as they arrive.** A station (the Primary's or the Fixer's window) sends its own mix to
+  the recorder, which adds it to the outputs. A sample that is no number at all - what a fault in a station's mix can produce - was
+  passed to the audio device as it came; it is silence now. The samples are also copied out of the network packet one pair at a
+  time (they were read where they lay, which is not where a number may be read from on every machine). The recording was never in
+  reach of any of this: a station's audio only ever goes to the outputs.
+- **A station's name** is read through the same careful reader as every other text from outside (`td::textFromBytes`).
+- The tests: a station that sends "not a number" and infinity in three samples of four - nothing but numbers comes out, the fourth
+  sample and the other channel are heard exactly as sent.
+- **Shared:** `src/ui/KeyMap.h` - a hot keys file is read through `td::textFromFile` (one saved in the Windows code page keeps its
+  characters). `src/core/Project.cpp`, `src/core/TextBytes.h` - fermata's import of a mixer or window file from another project;
+  fermata:Live calls neither.
+
 ## 0.10.66
 Built 23 December 2026 (the conversation for both programs), with fermata 4.2.37: the sixth part of the check of the whole of both
 programs (mastering, bouncing and exports). Nothing of fermata:Live's own code was changed.

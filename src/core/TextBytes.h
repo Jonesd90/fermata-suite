@@ -59,4 +59,13 @@ inline juce::String textFromBytes (const void* data, size_t size)
     chars.push_back (0);
     return juce::String (juce::CharPointer_UTF32 (reinterpret_cast<const juce::CharPointer_UTF32::CharType*> (chars.data())));
 }
+
+/** 4.2.38: the text of a file that came from outside - one somebody sends, or that is brought in from another project (see textFromBytes).
+    Empty when the file is not there or cannot be read. */
+inline juce::String textFromFile (const juce::File& f)
+{
+    juce::MemoryBlock mb;
+    if (! f.existsAsFile() || ! f.loadFileAsData (mb)) return {};
+    return textFromBytes (mb.getData(), mb.getSize());
+}
 } // namespace td

@@ -1849,7 +1849,7 @@ bool AppContext::openBackupProject (const juce::File& bak)
     if (target == juce::File()) { showError ("Open", bak.getFileName() + " is not the backup of a project file (that would be called Name.fermata.bak)."); return false; }
     const auto bakText = bak.loadFileAsString();                                         // (read first: saving the open project below may rewrite this very file)
     juce::var v;
-    if (juce::JSON::parse (bakText, v).failed() || ! v.isObject()) { showError ("Open", bak.getFileName() + " could not be read as a Fermata project, so nothing was changed."); return false; }
+    if (juce::JSON::parse (bakText, v).failed() || v.getDynamicObject() == nullptr) { showError ("Open", bak.getFileName() + " could not be read as a Fermata project, so nothing was changed."); return false; }
     stopPlayback();
     endVersionViews();
     if (hasProject())                              // the open project is saved first; if that fails nothing is touched (its unsaved changes would be lost)

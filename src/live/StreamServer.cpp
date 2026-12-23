@@ -1,5 +1,8 @@
 #include "StreamServer.h"
 #include "../core/CrashReport.h"
+#include "../core/TextBytes.h"
+#include <cstring>
+#include <cmath>
 #include <csignal>
 
 namespace td::live
@@ -40,9 +43,12 @@ private:
                     {
                         stream::Hello h; std::memcpy (&h, p, sizeof h);
                         h.name[sizeof (h.name) - 1] = 0;
-                        { const juce::ScopedLock sl (server.slotLock); slot.name = juce::String::fromUTF8 (h.name); }
+                        // (4.2.38 / Live 0.10.67: bytes from the network become text through td::textFromBytes, as everywhere else - they
+                        // were taken to be valid UTF-8 without a look)
+                        const auto stationName = textFromBytes (h.name, std::strlen (h.name));
+                        { const juce::ScopedLock sl (server.slotLock); slot.name = stationName; }
                         setState (h.outL, h.outR, h.generation, h.playing != 0, gen);
-                        if (server.log) server.log ("Playback stream: " + juce::String::fromUTF8 (h.name) + " connected (outputs " + juce::String (h.outL + 1) + "-" + juce::String (h.outR + 1) + ")");
+                        if (server.log) server.log ("Playback stream: " + stationName + " connected (outputs " + juce::String (h.outL + 1) + "-" + juce::String (h.outR + 1) + ")");
                     }
                     else if (type == stream::kState && bytes >= sizeof (stream::State))
                     {
@@ -54,7 +60,7 @@ private:
                         stream::AudioHead ah; std::memcpy (&ah, p, sizeof ah);
                         if (ah.generation != gen) return;                // (queued before a Stop or a locate: dropped)
                         const size_t frames = juce::jmin ((size_t) ah.frames, (bytes - sizeof ah) / (2 * sizeof (float)));
-                        write (reinterpret_cast<const float*> (p + sizeof ah), frames);
+                        write (p + sizeof ah, frames);
                     }
                 });
                 if (! ok) { why = "it sent something that is not a playback stream"; break; }
@@ -105,7 +111,11 @@ private:
         slot.active.store (true, std::memory_order_release);
     }
 
-    void write (const float* interleaved, size_t frames)
+    /** 'interleaved': frames x 2 floats (L R L R ...) as they came off the network.
+        Live 0.10.67 (the whole-program check, messages from outside): each pair is copied out of the packet (the bytes sit wherever the packet
+        put them - not on a float's boundary - and used to be read in place as floats), and a sample that is no number (NaN, infinity) is
+        silence: it was passed on to the audio device's output as it came. */
+    void write (const char* interleaved, size_t frames)
     {
         const juce::uint64 w = slot.w.load (std::memory_order_relaxed), r = slot.r.load (std::memory_order_acquire);
         const size_t room = (size_t) juce::jmax<juce::int64> (0, (juce::int64) stream::kRingFrames - (juce::int64) (w - r));
@@ -113,8 +123,10 @@ private:
         constexpr juce::uint64 mask = (juce::uint64) stream::kRingFrames - 1;
         for (size_t i = 0; i < n; ++i)
         {
+            float lr[2];
+            std::memcpy (lr, interleaved + i * sizeof lr, sizeof lr);
             const size_t at = (size_t) ((w + i) & mask) * 2;
-            slot.data[at] = interleaved[2 * i]; slot.data[at + 1] = interleaved[2 * i + 1];
+            slot.data[at] = std::isfinite (lr[0]) ? lr[0] : 0.0f; slot.data[at + 1] = std::isfinite (lr[1]) ? lr[1] : 0.0f;
         }
         slot.w.store (w + n, std::memory_order_release);
     }

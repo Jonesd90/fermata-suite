@@ -496,3 +496,8 @@ copies it like everything else, which is fine.
     go on removes the final file it had begun; fermata:Live's own bounce does not normalise, so it never comes there),
     `src/core/MasterExport.cpp`, `src/core/Ddp.cpp` / `Ddp.h` (`ddp::replaceSet`), `src/core/ReviewPage.cpp` (built into fermata:Live
     with the rest of the core; nothing of fermata:Live's calls them), and `tests/core_test.cpp`.
+  - Still contract 3 (fermata 4.2.38, fermata:Live 0.10.67): the seventh part of the whole-program check (files and messages from
+    outside). No file format and no saved value changed. Shared files touched: `src/core/TextBytes.h` (`td::textFromFile`),
+    `src/core/Project.cpp` (`importMixerFile` and `importWindowFile` read through it and look at the file again after its ids are
+    exchanged), `src/ui/KeyMap.h` (the hot keys file, which both programs load, read through it), `tests/core_test.cpp`,
+    `tests/fuzz_readers.cpp` (target "files"). fermata:Live's own: `src/live/StreamServer.cpp`, `tests/live_recorder_test.cpp`.

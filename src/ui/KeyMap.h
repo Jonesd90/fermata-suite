@@ -1,6 +1,7 @@
 #pragma once
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "HotKeysLines.h"
+#include "../core/TextBytes.h"
 #include <functional>
 #include <map>
 #include <vector>
@@ -452,7 +453,7 @@ private:
     bool read (const juce::File& f, Parsed& p, juce::String& why) const
     {
         if (! f.existsAsFile()) { why = "the file is not there"; return false; }
-        const auto v = juce::JSON::parse (f.loadFileAsString());
+        const auto v = juce::JSON::parse (td::textFromFile (f));          // (4.2.38: a file somebody sends - td::textFromBytes)
         if (! v.isObject() || ! v.hasProperty ("fermataHotKeys")) { why = "it is not a hot keys file of fermata's"; return false; }
         p.name = v["name"].toString();
         if (auto* arr = v["keys"].getArray())

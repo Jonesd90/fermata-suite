@@ -9,7 +9,7 @@
 // A broken rule (a mended WAV changing length, a project that saves into a file it cannot read back) is printed as FINDING and counted; the
 // first few such inputs are kept as fuzz-finding-<target>-<n>.bin.
 //
-// Usage: fuzz_readers <seconds per target> [target ...]      targets: wav ixml aaf feedback mcu remote json devices text import ltc caches (default: all)
+// Usage: fuzz_readers <seconds per target> [target ...]      targets: wav ixml aaf feedback mcu remote json devices text import ltc caches files (default: all)
 //        (3.18.3: "caches" = the take-matching fingerprints (.fpr) and waveform outlines (.fwave2) Fermata keeps; the json target's seed project now has
 //        every field added since 3.1.1; the aaf target starts from an AAF Fermata itself exports when no FUZZ_AAF file is given)
 //        fuzz_readers --replay <target> <file>               runs one kept input again
@@ -33,6 +33,7 @@
 #include "../src/core/Automation.h"
 #include "../src/core/Ltc.h"
 #include "../src/core/TextBytes.h"
+#include "../src/core/TempoMap.h"
 #include "../src/core/AudioFormats.h"
 #include "../src/core/TakeMatch.h"
 #include "../src/core/AafExport.h"
@@ -538,6 +539,54 @@ void jsonOne (const Bytes* given)
     if (! q.fromVar (back)) finding ("a project read from this input saves into a file that is then refused");
 }
 
+// ---- 4.2.38: the files of one window brought in from another project (Project::importWindowFile / importMixerFile: an edit, a take window,
+//      a mixer - each read, its ids exchanged in the text, read again and taken into a project that is already there), and a tempo map's file
+std::vector<juce::var> windowFileSeeds;
+juce::var filesHostSeed, tempoSeed;
+void filesOne (const Bytes* given)
+{
+    juce::var v;
+    Bytes text;
+    if (given != nullptr) { text = *given; if (juce::JSON::parse (textOf (text), v).failed()) return; }
+    else
+    {
+        v = (oneIn (8) || windowFileSeeds.empty() ? tempoSeed : windowFileSeeds[rndz (windowFileSeeds.size())]).clone();
+        const int k = 1 + rnd (oneIn (4) ? 16 : 3);
+        for (int i = 0; i < k; ++i) mutateVar (v);
+        text = bytesOf (juce::JSON::toString (v, true));
+    }
+    Trying t (text);
+    const auto format = v["format"].toString();
+    if (format == TempoMapDef::kFormat || ! v.hasProperty ("format"))
+    {
+        TempoMapDef m;
+        if (TempoMapDef::fromVar (v, m)) { TempoMapDef again; if (! TempoMapDef::fromVar (m.toVar(), again)) finding ("a tempo map read from this input saves into a file that is then refused"); }
+        return;
+    }
+    // into a project that has the same windows already (their ids clash and are made new) or, one time in three, into an empty one
+    Project host;
+    host.projectFile = scratch ("proj").getChildFile ("Host.fermata");
+    if (! oneIn (3) && ! host.fromVar (filesHostSeed)) return;
+    const auto f = scratch ("brought-in.fmfile");
+    write (f, text);
+    juce::String msg;
+    const auto tracksBefore = host.tracks.size(); const auto editsBefore = host.edits.size(), takesBefore = host.takeWindows.size(), mixersBefore = host.mixers.size();
+    const bool took = format == "Fermata mixer" ? host.importMixerFile (f, msg) : host.importWindowFile (f, msg);
+    if (! took)
+    {
+        if (host.tracks.size() != tracksBefore || host.edits.size() != editsBefore || host.takeWindows.size() != takesBefore || host.mixers.size() != mixersBefore)
+            finding ("a file that was refused left something of itself in the project");
+        return;
+    }
+    // what was taken in must save into a file that reads back
+    const auto saved = juce::JSON::toString (host.toVar (true), true);
+    juce::var back;
+    if (juce::JSON::parse (saved, back).failed()) { finding ("a project that took this file in saves into text that cannot be read back"); return; }
+    Project q;
+    q.projectFile = host.projectFile;
+    if (! q.fromVar (back)) finding ("a project that took this file in saves into a file that is then refused");
+}
+
 // ---- what the Merging devices and ANEMAN send
 juce::var moduleSeed, anemanDevices, anemanConnections;
 void devicesOne (const Bytes* given)
@@ -867,6 +916,22 @@ int main (int argc, char** argv)
         projectSeeds.push_back (p.toVar (true));
         projectSeeds.push_back (richProjectSeed (scratch ("proj")));
     }
+    {   // 4.2.38: the window files of a project with everything in it, as fermata itself writes them beside the project file; and a tempo map
+        const auto folder = scratch ("files"); folder.deleteRecursively(); folder.createDirectory();
+        filesHostSeed = richProjectSeed (folder);
+        Project p; p.projectFile = folder.getChildFile ("Rich.fermata");
+        juce::String err;
+        if (p.fromVar (filesHostSeed) && p.save (err))
+            for (auto& f : folder.findChildFiles (juce::File::findFiles, true, "*.fmedit;*.fmtake;*.fmmix"))
+            {
+                juce::var v;
+                const auto b = bytesOfFile (f);
+                if (! juce::JSON::parse (textOf (b), v).failed() && v.isObject()) { windowFileSeeds.push_back (v); collectNames (v); }
+            }
+        TempoMapDef tm; tm.name = "Seed";
+        tempoSeed = tm.toVar(); collectNames (tempoSeed);
+        std::printf ("files: %d window file(s) of a saved project to start from\n", (int) windowFileSeeds.size());
+    }
     {   // the caches (3.18.3): fingerprints from a tone and from a short silence; thumbnails of a few made-up files
         for (int k = 0; k < 2; ++k)
         {
@@ -920,6 +985,7 @@ int main (int argc, char** argv)
         { "import",   [] { return true; }, importOne },
         { "ltc",      [] { return true; }, ltcOne },
         { "caches",   [] { return true; }, cachesOne },
+        { "files",    [] { return ! filesHostSeed.isVoid(); }, filesOne },
     };
 
     if (argc >= 4 && juce::String (argv[1]) == "--replay")

@@ -913,6 +913,48 @@ int main()
         client.stop(); server.stop();
     }
 
+    SECTION ("0.10.67 playback streams: samples that are no numbers are silence, the rest is heard as it was sent");
+    {
+        const int port = 57850 + (int) (juce::Random::getSystemRandom().nextInt (100));
+        StreamServer server; server.setSampleRate (kRate);
+        CHECK (server.start (port));
+        StreamClient client (port, "Odd station", 2);
+        client.setOutputs (0, 1);
+        client.render = [] (float* buf, int frames)
+        {
+            for (int i = 0; i < frames; ++i)
+            {
+                const int k = i % 4;
+                buf[2 * i] = k == 0 ? std::numeric_limits<float>::quiet_NaN() : k == 1 ? std::numeric_limits<float>::infinity() : k == 2 ? -std::numeric_limits<float>::infinity() : 0.25f;
+                buf[2 * i + 1] = 0.125f;
+            }
+            return frames;
+        };
+        client.newGeneration (true);
+        client.start();
+        std::vector<std::vector<float>> out (2, std::vector<float> (512, 0.0f));
+        std::vector<float*> op; for (auto& b : out) op.push_back (b.data());
+        int notNumbers = 0, quarters = 0, eighths = 0, others = 0;
+        const auto until = juce::Time::getMillisecondCounter() + 600u;
+        while (juce::Time::getMillisecondCounter() < until)
+        {
+            for (auto& b : out) std::fill (b.begin(), b.end(), 0.0f);
+            server.mix (op.data(), 2, 480); server.blockDone();
+            for (int i = 0; i < 480; ++i)
+            {
+                const float l = out[0][(size_t) i], r = out[1][(size_t) i];
+                if (! std::isfinite (l) || ! std::isfinite (r)) ++notNumbers;
+                else if (l == 0.25f) ++quarters;
+                else if (l != 0.0f) ++others;
+                if (r == 0.125f) ++eighths;
+            }
+            juce::Thread::sleep (10);
+        }
+        CHECK_MSG (notNumbers == 0 && others == 0 && quarters > 1000 && eighths > 3 * quarters,
+                   juce::String (notNumbers) + " not numbers, " + juce::String (quarters) + " quarters, " + juce::String (eighths) + " eighths, " + juce::String (others) + " others");
+        client.stop(); server.stop();
+    }
+
     SECTION ("0.3.0 waveform peaks: every point's lowest and highest sample, the coarse level, the history, a station's share");
     {
         auto proj = tmp.getChildFile ("peaks project"); proj.createDirectory();

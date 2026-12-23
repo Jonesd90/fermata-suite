@@ -1,4 +1,5 @@
 #include "Project.h"
+#include "TextBytes.h"
 #include "EditVersions.h"
 #include "FileSync.h"
 #include "WavRepair.h"
@@ -101,8 +102,15 @@ void feedbackFromVar (const var& v, std::vector<FeedbackNote>& list)
             list.push_back (n);
         }
 }
-void put (var& o, const char* k, const var& v) { o.getDynamicObject()->setProperty (k, v); }
-void put (var& o, const juce::Identifier& k, const var& v) { o.getDynamicObject()->setProperty (k, v); }
+// 4.2.38: nothing happens when 'o' is no object (it used to be a null pointer followed, the program gone). Everything written here is written
+// into an object made a line or two before - but three readers wrote into what a FILE had given them, after asking var::isObject(), which
+// JUCE answers "yes" for a list as well (see isRealObject).
+void put (var& o, const char* k, const var& v) { if (auto* d = o.getDynamicObject()) d->setProperty (k, v); }
+void put (var& o, const juce::Identifier& k, const var& v) { if (auto* d = o.getDynamicObject()) d->setProperty (k, v); }
+/** 4.2.38: an object with properties - not a list. juce::var::isObject() is true for a list too (both are "objects" to JUCE), and
+    getDynamicObject() is null for one: "mixer": [] in a file passed every isObject() test and was then written into. For anything from a
+    file that is going to be written into, or handed to code that expects properties, this is the question to ask. */
+bool isRealObject (const var& v) { return v.getDynamicObject() != nullptr; }
 
 // The keys of the takes and pieces, made once: looking a key up by text goes through JUCE's locked string pool every time (a project with 100,000
 // recordings read a million of them: a tenth of a second of opening time).
@@ -1030,7 +1038,7 @@ bool Project::outputAllowed (const MixerState& cm, const juce::Uuid& src, const 
 juce::String Project::backupWithCurrentWindows (const juce::String& backupText, const juce::String& currentText)
 {
     var b, c;
-    if (juce::JSON::parse (backupText, b).failed() || ! b.isObject() || juce::JSON::parse (currentText, c).failed() || ! c.isObject()) return backupText;
+    if (juce::JSON::parse (backupText, b).failed() || ! isRealObject (b) || juce::JSON::parse (currentText, c).failed() || ! isRealObject (c)) return backupText;      // (4.2.38: not a list - see isRealObject)
     for (auto* key : { "mixerFiles", "editMixerFiles", "takeWindowFiles", "editFiles", "mixers", "takeWindows", "edits" })
     {
         if (c.hasProperty (key)) b.getDynamicObject()->setProperty (key, c[key]);
@@ -5222,7 +5230,7 @@ juce::StringArray Project::mixerSheet (const MixerState& m) const
 bool Project::importMixerFile (const juce::File& file, String& message)
 {
     var fv;
-    if (juce::JSON::parse (file.loadFileAsString(), fv).failed() || ! fv.isObject() || fv["format"].toString() != kMixerFormat || ! fv["mixer"].isObject())
+    if (juce::JSON::parse (textFromFile (file), fv).failed() || ! isRealObject (fv) || fv["format"].toString() != kMixerFormat || ! isRealObject (fv["mixer"]))
     { message = "That is not a Fermata mixer file."; return false; }
     // tracks and buses of the file are matched with this project's by name; the strips of the ones that are not here are left out
     std::vector<std::pair<String, String>> subs;
@@ -5241,7 +5249,10 @@ bool Project::importMixerFile (const juce::File& file, String& message)
     auto text = juce::JSON::toString (fv, true);
     // (3.46.1: only real ids - a track or bus written with no id, in a damaged or hand-made file, made this replace "nothing" by an id for ever)
     for (auto& sb : subs) if (sb.first.length() >= 8 && sb.first != sb.second) text = text.replace (sb.first, sb.second);
-    if (juce::JSON::parse (text, fv).failed()) { message = "Could not read that file."; return false; }
+    // 4.2.38 (the whole-program check, files from outside): looked at again after the ids were exchanged. The exchange is done in the TEXT, and
+    // an "id" written to match more than an id (the end of one string and the start of the next) can take a whole property away with it: the
+    // file was only checked before, and a mixer that was no longer there was then written into (put: a null pointer, the program gone).
+    if (juce::JSON::parse (text, fv).failed() || ! isRealObject (fv) || ! isRealObject (fv["mixer"])) { message = "Could not read that file."; return false; }
     // keep only what exists here
     juce::Array<var> tk, bs;
     if (auto* ta = fv["tracks"].getArray()) for (auto& t : *ta) if (findTrack (juce::Uuid (t["id"].toString())) != nullptr) tk.add (t);
@@ -5269,12 +5280,12 @@ bool Project::importMixerFile (const juce::File& file, String& message)
 bool Project::importWindowFile (const juce::File& file, String& message, juce::Uuid* newId, int* missingFiles)
 {
     var fv;
-    if (juce::JSON::parse (file.loadFileAsString(), fv).failed() || ! fv.isObject()) { message = "That is not a Fermata edit or take window file."; return false; }
+    if (juce::JSON::parse (textFromFile (file), fv).failed() || ! isRealObject (fv)) { message = "That is not a Fermata edit or take window file."; return false; }
     const auto format = fv["format"].toString();
     const bool isEdit = format == kEditFormat, isTake = format == kTakeFormat;
     if (! isEdit && ! isTake) { message = "That is not a Fermata edit or take window file."; return false; }
     var win = fv[isEdit ? "edit" : "window"];
-    if (! win.isObject()) { message = "That file is damaged (it has no " + String (isEdit ? "edit" : "take window") + " in it)."; return false; }
+    if (! isRealObject (win)) { message = "That file is damaged (it has no " + String (isEdit ? "edit" : "take window") + " in it)."; return false; }
 
     // ids to change: tracks are matched with this project's tracks by name; clashing window / region / take ids get new ones
     std::vector<std::pair<String, String>> subs;
@@ -5299,7 +5310,7 @@ bool Project::importWindowFile (const juce::File& file, String& message, juce::U
             renew.push_back (win["id"].toString());
             collectIds (win, renew, "regions"); collectIds (win, renew, "overdubs"); collectIds (win, renew, "autoLanes");
             if (auto* ls = win["autoLanes"].getArray()) for (auto& l : *ls) collectIds (l, renew, "points");
-            if (fv["mixer"].isObject()) renew.push_back (fv["mixer"]["id"].toString());
+            if (isRealObject (fv["mixer"])) renew.push_back (fv["mixer"]["id"].toString());
         }
     }
     else if (findTakeWindow (juce::Uuid (win["id"].toString())) != nullptr)
@@ -5312,8 +5323,9 @@ bool Project::importWindowFile (const juce::File& file, String& message, juce::U
     {
         auto text = juce::JSON::toString (fv, true);
         for (auto& s : subs) if (s.first.length() >= 8 && s.first != s.second) text = text.replace (s.first, s.second);      // (3.46.1: only real ids, as in importMixerFile)
-        if (juce::JSON::parse (text, fv).failed()) { message = "Could not read that file."; return false; }
+        if (juce::JSON::parse (text, fv).failed() || ! isRealObject (fv)) { message = "Could not read that file."; return false; }
         win = fv[isEdit ? "edit" : "window"];
+        if (! isRealObject (win)) { message = "Could not read that file."; return false; }      // (4.2.38: as in importMixerFile - it is written into below)
     }
 
     // a name that is not used yet
@@ -5328,10 +5340,8 @@ bool Project::importWindowFile (const juce::File& file, String& message, juce::U
         String n = wanted.isEmpty() ? String (isEdit ? "Edit" : "Take window") : wanted;
         for (int i = 2; taken (n); ++i) n = wanted + " (" + String (i) + ")";
         put (win, "name", n);
-        if (isEdit && fv["mixer"].isObject()) { var mx = fv["mixer"]; put (mx, "name", n); }
+        if (isEdit && isRealObject (fv["mixer"])) { var mx = fv["mixer"]; put (mx, "name", n); }
     }
-
-    for (auto& r : toRestore) restoreTrack (std::get<0> (r), std::get<1> (r), std::get<2> (r));
 
     // read it with a private project, then take the window over
     Project tmp;
@@ -5341,9 +5351,12 @@ bool Project::importWindowFile (const juce::File& file, String& message, juce::U
     put (root, "format", "Fermata project"); put (root, "version", 1); put (root, "name", "import");
     put (root, "tracks", fv["tracks"].isArray() ? fv["tracks"] : var (juce::Array<var>()));
     juce::Array<var> tws, eds, mxs;
-    if (isEdit) { eds.add (win); if (fv["mixer"].isObject()) mxs.add (fv["mixer"]); } else tws.add (win);
+    if (isEdit) { eds.add (win); if (isRealObject (fv["mixer"])) mxs.add (fv["mixer"]); } else tws.add (win);
     put (root, "takeWindows", tws); put (root, "edits", eds); put (root, "mixers", mxs);
     if (! tmp.fromVar (root)) { message = "Could not read that file."; return false; }
+    // 4.2.38: the tracks the window needs and this project has not got are added only once the file has been read and has a window in it.
+    // They used to be added first: a file that then could not be read was refused - "Could not read that file" - and its tracks stayed.
+    auto bringTracks = [&] { for (auto& r : toRestore) restoreTrack (std::get<0> (r), std::get<1> (r), std::get<2> (r)); };
 
     // the audio files the imported window uses that are not there (each once)
     int missing = 0; std::set<String> seen;
@@ -5351,6 +5364,7 @@ bool Project::importWindowFile (const juce::File& file, String& message, juce::U
     if (isTake)
     {
         if (tmp.takeWindows.empty()) { message = "That file has no take window in it."; return false; }
+        bringTracks();
         takeWindows.push_back (std::move (tmp.takeWindows.front()));
         if (newId != nullptr) *newId = takeWindows.back()->id;
         for (auto& g : takeWindows.back()->groups)
@@ -5363,6 +5377,7 @@ bool Project::importWindowFile (const juce::File& file, String& message, juce::U
     else
     {
         if (tmp.edits.empty()) { message = "That file has no edit in it."; return false; }
+        bringTracks();
         edits.push_back (std::move (tmp.edits.front()));
         const auto eid = edits.back()->id;
         if (newId != nullptr) *newId = eid;

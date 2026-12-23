@@ -6,6 +6,87 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.2.38
+Built 23 December 2026 (the conversation for both programs; built with Claude Fable). The seventh part of the check of the whole program:
+files and messages from outside.
+
+Asked for on 23 December 2026: "Carry on. I just want you to do the checks AFTER the whole code sweep/check is done"
+
+**How it was.** Parts 1 to 6 (4.2.32 to 4.2.37) covered the audio thread and playback, recording and saving, files that leave fermata
+and come back, edit operations and undo, the mixers and routing, and mastering, bouncing and exports. This part is the seventh of the
+plan's nine areas (`docs/CODE-SWEEP-BRIEF.md`): everything fermata reads that it did not write a moment ago - project and window
+files, files from recorders and other programs, what the control surface, the Stream Deck, the preamps and (in fermata:Live) the
+other stations send. Two rules are checked everywhere: bytes from outside become text only through fermata's own careful reader, and
+nothing read from a file is used as a list or an object before it has been seen to be one. And every reader is run against tens of
+thousands of damaged inputs (the fuzz test).
+The six pre-delivery checks are not asked about any more: they are run once, in full, after the last part.
+
+### What was found, most serious first
+- **A file with a list where a mixer or a window should be ended the program when it was brought in.** Three readers asked "is this an
+  object?" of what a file gave them, and the library answers yes for a list too - then wrote into it as though it had properties: a
+  mixer file (`"mixer": []`), an edit's or take window's file (`"edit": []`, `"window": []`), and a project's backup opened on purpose
+  when the backup file itself is a list. Each of those four files, a dozen characters long, took the program down (a null pointer).
+  No file fermata writes looks like that; a damaged one, or one made by hand or by another program, can. They are refused with a
+  message now, and the writing itself can no longer follow a null pointer anywhere in the project reader. Found by this build's own
+  new test, on its first run under the memory check.
+- **A mixer file made to do it could do the same another way.** Importing a mixer from another project exchanges that
+  project's track and bus ids for this one's - in the file's text. An "id" written to match more than an id (the end of one text and
+  the start of the next, with the mixer between them) took the whole mixer out of the file by that exchange; the file had been checked
+  before the exchange, not after, and the reader then wrote into a mixer that was no longer there. No file fermata writes can do this,
+  and a damaged one would have to be damaged very particularly - but a file from somebody else is exactly where the program must not be
+  breakable. The file is looked at again after the exchange (a window file too) and refused; nothing in the project is changed.
+- **fermata:Live: a playback station's samples were passed to the audio device as they came.** A sample that is no number at all (the
+  result of a fault in a station's own mix) went straight to the outputs; and the samples were read in place out of the network
+  packet, where they do not sit on the boundary a number must sit on. Each is now copied out, and one that is no number is silence.
+  Nothing of this can reach a recording (the playback path never could).
+- **Text from outside through the careful reader in four more places:** a mixer, edit or take-window file brought in from another
+  project, a hot keys file somebody sends, and (fermata:Live) a station's name off the network. The first three were read by the
+  library's own reader, which takes a file saved in the Windows code page - one byte for an e with an accent - for the wrong
+  characters; the name was taken to be valid without a look.
+- When a window file is brought in, the tracks it needs and the project has not got are added only once the file has been read and
+  has a window in it (they were added first; no file was found that is refused after that point, so this changes nothing seen).
+
+### Read closely and found sound
+- **The two rules:** every place that turns a file or a message into text (58 of them were listed and looked at; most are fermata's
+  own texts and files it wrote itself), and every place a value read from a file is used as a list - each asks first whether it is
+  one, and how long.
+- **The Stream Deck's commands** (every number clamped while it is still a number with a fraction, "not a number" moves nothing, an
+  unknown command is nothing), **the control surface** (every strip and key number checked against what there is), **the external
+  programs list** in the settings (a path that is no whole path is left out), **the Recovery folder's files** (a take's notes, a
+  working mixer), **the hot keys file** (a key it does not know is kept for the program that does), and in fermata:Live **the
+  playback stream's packets** (a packet that claims more than the largest there is closes the connection; the outputs a station asks
+  for are checked on the audio thread itself) and **the control link's lines**.
+
+### The tests
+- **A new fuzz target, "files":** the mixer, edit and take-window files of a saved project with everything in it, each damaged in a
+  few places and brought into a project that already has those windows (so every id is exchanged) or into an empty one - it must be
+  refused with the project untouched, or taken in and the project still save and open - and a tempo map's file. 2,807 such files in
+  its minute: nothing found.
+- **The whole fuzz run**, all 13 targets (WAV headers, iXML, AAF, comment files, the control surface, the Stream Deck, project files,
+  the preamps and ANEMAN, text, import names, timecode, the caches, and the new one), under the memory and undefined-behaviour check, a
+  minute each: 3,964,835 damaged inputs, nothing found - no crash, no memory fault, no input that took too long.
+- A core test of the mixer file above (first that the exchange really does take the mixer out, then that it is refused and nothing
+  changed), of an edit's file in the Windows code page (its name arrives right), and of seven files that are no such thing.
+- fermata:Live: a station that sends samples that are no numbers is heard as silence there and as it was sent everywhere else.
+
+### Checked here
+- **The core tests** on the finished code under the memory and undefined-behaviour check over the whole file: ALL TESTS PASSED, 0
+  reports, 0 leaks; the stress, time-format, remote hub and ReHarmoniSer tests under the same check: nothing reported.
+- **fermata:Live's recorder tests**, with the new one: passed.
+- The syntax check of all 50 files of window code (clean), the Windows-code check (OK), the key-map tests and the compatibility check
+  (passed).
+- The changes were searched for names from your recordings, screenshots and logs: none.
+
+**Not checked here, and why:**
+- Nothing could be run on Windows.
+- No window was opened for this build: the two changes in window code are which reader the hot keys file goes through and the
+  question asked of a backup file before it is opened (both compiled; the key-map tests ran; the backup's reader has its core test).
+- The thread check was not run for this build (fermata:Live's change is on the one thread that already wrote those samples).
+- **Not fuzzed, only read:** the hot keys file, the tuning line and its settings, the Recovery folder's files, the external programs
+  list, and fermata:Live's playback stream and control link - each is a few lines that ask before they use what they read. The video
+  and PDF readers are Windows' own and cannot be run here.
+- The six pre-delivery checks: after the last part, as you asked. (Four of them ran here anyway as this build's own gates.)
+
 ## 4.2.37
 Built 23 December 2026 (the conversation for both programs; built with Claude Fable). The sixth part of the check of the whole program:
 mastering, bouncing and exports.

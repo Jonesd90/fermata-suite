@@ -21218,6 +21218,70 @@ int main()
         CHECK (! m.vcas[0].solo.get() && (m.vcaShown.load() & 1u) == 1u);
     } ();
 
+    SECTION ("4.2.38 a mixer or window file brought in from another project: one whose ids take the file apart when they are exchanged is refused and nothing is changed; text that is not UTF-8 is read as the Windows code page");
+    TEST_PART {
+        auto dir = tmp.getChildFile ("brought in"); dir.deleteRecursively(); dir.createDirectory();
+        Project p; p.tracks.clear(); p.buses.clear();
+        const auto t1 = p.addTrack ("t1", TrackFormat::Mono, 0).id;
+        p.addBus ("Out", true);
+        const auto mixersBefore = p.mixers.size(), tracksBefore = p.tracks.size(), editsBefore = p.edits.size();
+        // a mixer file with a track called as one of ours, whose "id" is written to match from the end of one text to the start of another, with
+        // the mixer between them: exchanging that id for ours in the file's text takes the mixer out of the file
+        const juce::String apart = "A\", \"mixer\": {}, \"z\": \"B";
+        auto* tr = new juce::DynamicObject(); tr->setProperty ("name", "t1"); tr->setProperty ("id", apart);
+        juce::Array<juce::var> ts; ts.add (juce::var (tr));
+        auto* root = new juce::DynamicObject();
+        root->setProperty ("format", "Fermata mixer"); root->setProperty ("tracks", ts); root->setProperty ("k", "A");
+        root->setProperty ("mixer", juce::var (new juce::DynamicObject())); root->setProperty ("z", "B");
+        const auto mf = dir.getChildFile ("apart.fmmix");
+        CHECK (mf.replaceWithText (juce::JSON::toString (juce::var (root), false)));
+        {   // (so it does: read, the ids exchanged as the reader does it, read again - a file with no mixer in it)
+            const juce::var first = juce::JSON::parse (textFromFile (mf));
+            juce::var after;
+            CHECK (first["mixer"].isObject() && ! juce::JSON::parse (juce::JSON::toString (first, true).replace (apart, t1.toString()), after).failed());
+            CHECK (after.isObject() && ! after["mixer"].isObject());
+        }
+        juce::String msg;
+        CHECK (! p.importMixerFile (mf, msg) && msg.isNotEmpty());                          // (until 4.2.38 the program ended here: a null pointer)
+        CHECK (p.mixers.size() == mixersBefore && p.tracks.size() == tracksBefore);
+        // an edit's file saved by something that writes the Windows code page (one byte for the e-acute): its name is read as it was meant
+        {
+            const auto eid = juce::Uuid().toString();
+            juce::MemoryOutputStream mo;
+            mo << "{\"format\": \"Fermata edit\", \"tracks\": [], \"edit\": {\"id\": \"" << eid << "\", \"name\": \"Caf";
+            mo.writeByte ((char) 0xe9);
+            mo << " edit\", \"rate\": 48000, \"regions\": []}}";
+            const auto ef = dir.getChildFile ("codepage.fmedit");
+            CHECK (ef.replaceWithData (mo.getData(), mo.getDataSize()));
+            CHECK (textFromFile (ef).contains (juce::String::fromUTF8 ("Caf\xc3\xa9 edit")) && textFromFile (dir.getChildFile ("not there")).isEmpty());
+            juce::Uuid newId;
+            CHECK (p.importWindowFile (ef, msg, &newId) && p.edits.size() == editsBefore + 1);
+            CHECK (p.findEdit (newId) != nullptr && p.findEdit (newId)->name == juce::String::fromUTF8 ("Caf\xc3\xa9 edit"));
+        }
+        // files that are no such thing: refused, nothing changed
+        const auto nothing = dir.getChildFile ("nothing.fmedit");
+        // (a LIST where the window or the mixer should be is the one that mattered: juce::var::isObject() says yes to a list, and until 4.2.38
+        // each of the three "[]" files below ended the program - the reader wrote into the list as though it had properties)
+        for (auto* text : { "", "[]", "{}", "{\"format\": \"Fermata edit\"}", "{\"format\": \"Fermata edit\", \"edit\": 3}", "{\"format\": \"Fermata mixer\", \"mixer\": []}",
+                            "{\"format\": \"Fermata edit\", \"edit\": []}", "{\"format\": \"Fermata take window\", \"window\": []}", "{\"format\": \"Fermata mixer\", \"mixer\": 7}", "\xff\xfe\x00" })
+        {
+            nothing.replaceWithData (text, std::strlen (text));
+            const auto e0 = p.edits.size(), m0 = p.mixers.size(), k0 = p.tracks.size();
+            CHECK (! p.importWindowFile (nothing, msg) && ! p.importMixerFile (nothing, msg) && p.edits.size() == e0 && p.mixers.size() == m0 && p.tracks.size() == k0);
+        }
+        {   // an edit's file with a list where its mixer should be: the edit comes in, the "mixer" is passed over
+            const auto eid = juce::Uuid().toString();
+            const auto ef = dir.getChildFile ("listmixer.fmedit");
+            CHECK (ef.replaceWithText ("{\"format\": \"Fermata edit\", \"tracks\": [], \"mixer\": [], \"edit\": {\"id\": \"" + eid + "\", \"name\": \"With a list\", \"rate\": 48000, \"regions\": []}}"));
+            const auto e0 = p.edits.size(); juce::Uuid newId;
+            CHECK (p.importWindowFile (ef, msg, &newId) && p.edits.size() == e0 + 1 && p.findEdit (newId) != nullptr && p.findEdit (newId)->name == "With a list");
+            CHECK (p.importWindowFile (ef, msg, &newId) && p.edits.size() == e0 + 2 && p.findEdit (newId)->name == "With a list (2)");      // (again: its id is one of ours now, so every id is exchanged)
+        }
+        // a project's backup put back on purpose: a file that is a list (or a project file that is one) is handed back as it came, not written into
+        CHECK (Project::backupWithCurrentWindows ("[]", "{}") == "[]" && Project::backupWithCurrentWindows ("{}", "[]") == "{}" && Project::backupWithCurrentWindows ("[1, 2]", "[3]") == "[1, 2]");
+        CHECK (! juce::JSON::parse (Project::backupWithCurrentWindows ("{\"format\": \"x\", \"edits\": [1]}", "{\"edits\": [2, 3]}")) ["edits"].isVoid());
+    } ();
+
     SECTION ("4.2.33: a take's file is looked at once more when it has been finished");
     TEST_PART {
         using wavrepair::Finished;

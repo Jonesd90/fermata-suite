@@ -2620,6 +2620,50 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.2.38 - the fifth sweep, part 7: files and messages from outside (23 December 2026, built with Fable)
+
+- **`juce::var::isObject()` is true for an ARRAY** (and `getDynamicObject()` is null for one). `put (o, k, v)` in `Project.cpp` was
+  `o.getDynamicObject()->setProperty (k, v)`: with `"mixer": []` the test `fv["mixer"].isObject()` passed and `put (mv, "editId", "")`
+  followed a null pointer (`importMixerFile`); the same for `win` and `mx` in `importWindowFile`, and for `b` in
+  `backupWithCurrentWindows` (called by `AppContext::openBackup`, whose own test was `v.isObject()` too). Now: `isRealObject (v)`
+  (`getDynamicObject() != nullptr`) at those places, and `put` itself does nothing for a non-object. Everything else that asks
+  `isObject()` (95 places) only READS afterwards - `v["key"]`, `hasProperty`, `getProperty` are all safe on a list (they give
+  nothing) - or writes into an object it made itself; they were gone through one by one. 4.2.33 met the same trap in
+  `putBackupInPlace`. **Rule: before writing into, or iterating the properties of, anything that came out of `JSON::parse`, ask
+  `getDynamicObject()`, not `isObject()`.**
+- **`Project::importMixerFile` / `importWindowFile` exchange ids in the JSON TEXT** (`text.replace (theirId, ourId)`), and
+  `importMixerFile` takes "their id" as the raw string of `t["id"]` / `b["id"]` for a track or bus of the same NAME as one of ours.
+  A raw string like `A", "mixer": {}, "z": "B` occurs in `{..., "k": "A", "mixer": {}, "z": "B"}` between two string values (in its
+  own property it is written escaped, so it does not match there): replaced by 32 hex digits, the `"mixer"` property is gone and the
+  text is still JSON. Then `var mv = fv["mixer"]; put (mv, ...)` - and `put` is `o.getDynamicObject()->setProperty`, unchecked. Now
+  `fv.isObject() && fv["mixer"].isObject()` is asked again after the second parse; `importWindowFile` asks `win.isObject()` again.
+  `importWindowFile`'s own exchanged ids are safer by construction - a track id goes through `juce::Uuid` (32 hex digits come back),
+  and the ids it makes new are inside the window they would have to span - but note `juce::Uuid (String)` reads the hex digits and
+  IGNORES everything else, so "is this id one of ours" can be true of a string that is not an id. **`put` on anything read from a
+  file needs an `isObject()` first**; the readers in `fromVar` all build their own objects.
+  Also there: `restoreTrack` for the file's tracks moved to after `tmp.fromVar (root)` and the "has a window" checks (lambda
+  `bringTracks`) - nothing reaches a refusal after that point today (`fromVar` takes any object with the project format the wrapper
+  itself writes), so it is order, not a fix.
+- **`td::textFromFile (file)`** (`TextBytes.h`): `loadFileAsData` + `textFromBytes`. Used by the two importers and
+  `keymap::Map::read`. Why not `File::loadFileAsString`: it ends in `String::createStringFromData`, whose UTF-8 test (JUCE 8.0.9)
+  does not look at continuation bytes - memory-safe (a lead byte never reaches past the end: it does check the count), but a
+  Windows-1252 file is taken for UTF-8 with broken characters. Left on `loadFileAsString`: files fermata itself wrote and reads back
+  (the project and its backup, `Recovery/*.json`, `comments.json`, `Tuning.settings`, tuning lines, the tempo map, the plug-in ignore
+  list, the DDP's own checksum file) - always UTF-8, and the project reader's whole path is what the "json" fuzz target stands for.
+- **fermata:Live, `StreamServer.cpp`:** `Connection::write (const char*, frames)` - `memcpy` of each L/R pair out of the packet
+  (the payload starts 20 bytes into a `std::string`: no alignment), `std::isfinite` or 0. `Hello::name` through `textFromBytes`
+  (`StreamClient` fills it with `copyToUTF8`, which never cuts a character in half, so a real station's name is always valid).
+  The outputs a station asks for were already checked where they are used (`StreamServer::mix`: `isPositiveAndBelow (L, numOutputs)`).
+- **Fuzz: target "files"** (`tests/fuzz_readers.cpp`): seeds are the `.fmedit` / `.fmtake` / `.fmmix` files `Project::save` writes
+  for `richProjectSeed`, plus a `TempoMapDef`; `filesOne` writes the mutated JSON to a scratch file and calls the importer on a host
+  project read from the same seed (two times in three: every id clashes) or on an empty one. Findings it can make: a crash or a
+  sanitizer report; "a file that was refused left something of itself in the project"; a project that took a file in and then does
+  not save into something that reads back. A random mutation will not write the id that takes a file apart - that one has its own
+  core test.
+- **Seen and left:** `RecorderLink` (fermata:Live) posts `callAsync ([this, ...])` from its thread with no guard for the link going
+  first; its owners are the app objects, destroyed when the message loop has stopped, so the queued calls are dropped, not run.
+  `RecorderService` does the same for its log lines. Worth a `WeakReference` if either ever becomes shorter-lived than the app.
+
 ## 4.2.37 - the fifth sweep, part 6: mastering, bouncing and exports (23 December 2026, built with Fable)
 
 - **Windows does not delete (or rename over) a file that is open** - JUCE's `FileOutputStream` opens with `FILE_SHARE_READ` only - and
