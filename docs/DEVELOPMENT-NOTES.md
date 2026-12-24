@@ -2620,6 +2620,96 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.2.39 - the fifth sweep, part 8: snappiness and a long session (23 December 2026, built with Fable)
+
+How it was measured (none of the harnesses is in the repository; they are a page each to write again):
+- **A project of the brief's size**, written by a small program against the core: 40 mono tracks, 14 take windows of 26 takes, two
+  edits of 400 pieces of 40 files (6 s pieces of 12 s takes), 12 automation lanes of 600 points an edit, 5 mixers; 1040 real WAV
+  files (48 kHz, 16 bit, 12 s, noise with an envelope so the waveforms draw) kept OUTSIDE the project folder, so
+  `tools/fit-check.sh` copies 15 MB, not 1.2 GB. Two of them: one with a lone (pre-3.50.0) volume change on every tenth piece,
+  one with none - they behave very differently (below).
+- **The core alone**: a bench of the same size that times `changed()` and its three parts, `undoTick`, `undo` + `redo`,
+  `undoReset`, `toVar`, `prepareSave`, `save`, `load`, `segmentsForEdit` - best of N. Its files must EXIST (touch them): with
+  missing files `restorePiece` takes its rare path and the figures mean nothing. For a "before", the same bench was linked
+  against the old `Project.o` and compiled against a snapshot of the tree (the inline functions of `Edit.h` / `Automation.h`
+  are in the bench's own object: a bench compiled before a header change measures the old code - that cost half an hour here).
+- **The windows**: the off-screen program (`tools/fit-check.sh`) on that project with `FERMATA_PAINT_PROFILE=1` - every paint of
+  8 ms or more, with its parts, on stdout (`run.log`), and the averages every 30 paints (which is how the parts of a 1 ms strip
+  paint can be read). `valgrind --tool=callgrind --instr-atstart=no` on the same binary, `callgrind_control -i on` once the
+  scene is open: instruction counts for the idle program, and for the soak.
+- **Instruction counts are not time.** The idle program's own code fell by 38 % in instructions and by about a sixth by the clock
+  (most of what the message thread spends idle on this rig is in the X server's blits and in waking up). `findIds` was 17.6 %
+  of the saving thread's instructions and nothing a clock could find in a 100 ms save. A callgrind share is a lead; the change
+  is kept only when the clock agrees. Two changes were written, tested, measured and taken out again for that reason (below).
+
+What was changed:
+- **`restorePiece` (Project.cpp), an edit coming back.** The two maps - `now` ((piece, path) -> track, for a file on a track deleted
+  since) and `liveFile` ((piece, track) -> file, for a file gone since) - were filled from every file of every piece before
+  either was needed: 2 x 16,000 inserts of `pair<Uuid, String>` / `pair<Uuid, Uuid>` keys, 80 % of an undo. Now each is filled
+  when the first file asks. `there (file)`: `existsAsFile()` once per path (`unordered_map<String, bool>`; `std::hash<juce::String>`
+  is JUCE's). Left: `p.findTrack` per file is linear (10 % of what is left), `String::hash` per file (15 %).
+- **`EditDef::resolveAutomation` (Edit.h).** `byId`: (piece id, index) sorted by id then index, made at the first point that asks
+  (an edit whose points are all fixed in time makes none); `lower_bound` gives the FIRST piece with the id, as the walk did (the
+  test has two pieces with one id). The "lost" points' search for the same audio in another piece is still a walk: it only
+  runs for a point whose piece is gone.
+- **`lanesSignature` (Automation.h)** mixes 64-bit words (`h ^= v; h *= 0x9E3779B97F4A7C15; h ^= h >> 29`), not bytes. Each step
+  is a bijection of `h` for a given word and of the word for a given `h`, so two lane sets that differ in one field never give
+  the same number (FNV-1a had the same property). Never saved: `AppContext::liveAutoSig`, `AutoHoldSeen::sig` and the one
+  taken when an edit's play starts are all in memory.
+- **`EditWindowComponent::takesInThisEdit`**: keeps (windowId, takeName) of every piece from the last count and compares exactly
+  (`String ==` is a pointer compare when the text is shared, which it is until an undo replaces the edit). `takesInEdit` itself
+  is unchanged.
+- **`volumeareas::LoneAreas` / `hasLoneChange` / `loneChangesAsAreas` (VolumeAreas.h)**: `EditTimeline::oldChangesAsAreas`'s
+  working out, moved to the core so a test can reach it. ONE `EditDef probe = ed` (with `versions.clear()`); after each
+  `takeOutLoneChange` every piece's `gains` is put back from `ed` - the function touches nothing else of the edit (read it
+  again before relying on that if it is ever changed: it erases from and writes into `regions[i].gains` only, for the piece and
+  the pieces after it). The test keeps the copy-per-change version and compares on 120 random edits.
+  `EditTimeline::oldChangesAsAreas` asks `hasLoneChange` BEFORE `Project::undoHash (ed)`: an edit with none - every edit whose
+  volume changes were made at 3.50.0 or later - is never hashed there. One that has them is still hashed at every call of
+  `gainUnits`, i.e. every paint (2.3 ms of a 4.2 ms strip paint on the big edit). Cheaper ways were thought through and left:
+  a signature of only what `takeOutLoneChange` reads (a list that must then be kept true by hand), or hashing only after a
+  change message (a paint queued before the message would draw one frame from the old cache).
+- **`EditTimeline::paintLevelLines`**: the loop over ALL pieces was there because `endOfLast[row]` (the level each row had at the
+  end of the piece before) is carried from piece to piece. Unseen pieces are now skipped; `catchUp (ri)` fills `endOfLast` for a
+  seen piece from the pieces `[caughtUp, ri)` walking BACKWARDS, files last to first, until every row has a value (`rowHas`) -
+  for each row the last piece, and in it the last file, that has the row: what the forward loop left. Rows no piece in that
+  stretch has keep what they had. Overdubs (`inARow` false) never used `endOfLast`. `labelRight` was only ever set by seen pieces.
+  Checked by pictures, not by reading: `checkStripsMatch` on the old binary (the snapshot + the check) and the new one, whole
+  and in strips, on both big projects - four pairs of identical PNG files.
+- **`paintprof`**: `Totals::everPaints` / `everMs` (never reset; `paints` / `paintMs` are set back every 30 paints, which a check
+  that counts across 120 cannot use - the first version of `checkLineCost` reported 0 paints). The edit window's "edit points and
+  the rest" is six parts now (`profPieces.next`), which is how the level lines were found: 1.6 of 3.3 ms.
+- **fit-check**: scenes `soak` (only when named in `FIT_ONLY`; `FIT_SOAK_SECONDS`, default 180; `Driver::Soak`, `mallinfo2` and
+  `/proc/self/statm` - the driver is Linux only), `line-cost` (`EditTimeline::checkLineCost` / `TakeTimeline::checkLineCost`:
+  the two playhead strips 6 px apart, 120 times, 25 ms apart; they fall in one dirty run, as the moving line's do),
+  `strips-match` (`EditTimeline::checkStripsMatch`; writes `strips-whole.png` / `strips-parts.png` into `FIT_CHECK_OUT`).
+  The strip's first and last column are allowed to differ: `fillEnvelope` smooths a waveform's outline between neighbouring
+  columns, and a strip has no neighbour beyond its edge - 533 dots on the big edit's view, in the old program as in the new.
+
+Written, measured, and taken out again:
+- `findIds` (the tracks a window file uses) with a length test before each set lookup: same result on 300 random trees, 38 % of
+  the saving thread's instructions gone, a whole save 100 - 120 ms before and after. If a save is ever profiled ON WINDOWS, look
+  here first: every path has a colon there, so `fromLastOccurrenceOf (":")` makes a new String per path (it never does on Linux).
+- `clipname::draw` testing its own box, not all the room of the clip, against the clip bounds: the strip paint cost the same
+  (glyphs outside the clip are thrown away early by the software renderer). The callgrind run that pointed at it was of three
+  FULL paints, not of strips: under valgrind the 25 ms timer hardly fires, and the window's first paints fill the profile.
+
+Seen and left (leads, with figures from the big project):
+- The take window repaints whole on every project change, also another window's: 23 ms each time. A `shownKey` as the versions
+  strip has (4.2.32) would need everything the take timeline reads - takes, files, tracks, colours, the edits' used parts, the
+  marks, M / S - and a redraw wrongly left out is worse than one too many.
+- `VersionStrip::shownKey` hashes the edit and the compared version on every 10 Hz tick while a comparison is shown.
+- `EditTimeline::paintAll`'s name column loop runs (clipped away) for a strip that does not touch it: 0.4 ms of 1.4.
+- `EditTimeline::paintAreaPoints` lays out every area's labels over the whole width at every paint (by design, 4.2.29: "a part
+  painted again looks the same as the whole"); with many areas a strip paint pays for all of them. Not measured: the big
+  projects have none.
+- `AppContext::followAutomation` still walks every edit's lanes 20 times a second (0.1 ms now at 14,400 points).
+- An undo step holds a whole copy of each changed window: 1.36 MB for the 400 x 40 edit, 41 MB at 30 levels. Flat after that.
+- Timings to hold the next build against (this rig, -O1, Xvfb): opening 392 ms; `changed()` 0.02 ms; `undoTick` after a change
+  5 - 8 ms; `undo` + `redo` 15 - 23 ms; `prepareSave` 4 - 7 ms; a save of the big edit 100 - 120 ms on its thread; full redraw
+  take window 21 - 30 ms, edit window 45 - 65 ms; the playing line's strip 0.9 ms (take window), 1.3 - 1.6 ms (edit window);
+  idle message thread about 5 % of a core; the windows follow a change in 3.5 - 4.2 ms.
+
 ## 4.2.38 - the fifth sweep, part 7: files and messages from outside (23 December 2026, built with Fable)
 
 - **`juce::var::isObject()` is true for an ARRAY** (and `getDynamicObject()` is null for one). `put (o, k, v)` in `Project.cpp` was

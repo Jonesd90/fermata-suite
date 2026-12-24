@@ -98,25 +98,27 @@ struct AutoLane
     its sound is the one it started with, so its automation must stay with that). While an edit plays, a change is heard at once (AppContext::followAutomation). */
 inline juce::uint64 lanesSignature (const std::vector<AutoLane>& lanes) noexcept
 {
-    juce::uint64 h = 14695981039346656037ull;                                 // FNV-1a, 64 bit
-    auto mix = [&h] (const void* data, size_t n) noexcept
-    {
-        const auto* b = static_cast<const unsigned char*> (data);
-        for (size_t i = 0; i < n; ++i) { h ^= b[i]; h *= 1099511628211ull; }
-    };
-    auto mixId = [&mix] (const juce::Uuid& u) noexcept { mix (u.getRawData(), 16); };
-    auto mixCount = [&mix] (size_t n) noexcept { const auto v = (juce::uint64) n; mix (&v, sizeof (v)); };
-    mixCount (lanes.size());
+    // 4.2.39: the same things go into the number as before, a word (8 bytes) at a time. It was a byte at a time (FNV-1a) - and this runs 20 times
+    // a second for every edit that has automation, whether anything plays or not: with a take window, an edit window and a mixer open and
+    // nothing happening it was a quarter of everything the program did on an edit with many points. Each step still maps different words to
+    // different results (an exclusive-or, then a multiplication by an odd number, then a shift folded in), so no single change can leave the
+    // number as it was. The number is never saved: it only says "the same as a moment ago, or not".
+    juce::uint64 h = 14695981039346656037ull;
+    auto mixWord = [&h] (juce::uint64 v) noexcept { h ^= v; h *= 0x9E3779B97F4A7C15ull; h ^= h >> 29; };
+    auto mixId = [&mixWord] (const juce::Uuid& u) noexcept { juce::uint64 w[2]; std::memcpy (w, u.getRawData(), 16); mixWord (w[0]); mixWord (w[1]); };
+    mixWord ((juce::uint64) lanes.size());
     for (auto& l : lanes)
     {
         mixId (l.id); mixId (l.trackId); mixId (l.mixerId);
         const auto* c = l.param.toRawUTF8(); const auto len = std::strlen (c);
-        mixCount (len); mix (c, len);
-        mixCount (l.pts.size());
+        mixWord ((juce::uint64) len);
+        for (size_t i = 0; i < len; ++i) mixWord ((juce::uint64) (unsigned char) c[i]);
+        mixWord ((juce::uint64) l.pts.size());
         for (auto& p : l.pts)
         {
-            mixId (p.region); mix (&p.srcPos, sizeof (p.srcPos)); mix (&p.value, sizeof (p.value));
-            if (p.region.isNull()) mix (&p.time, sizeof (p.time));                 // (a point fixed in time: its time is where it is)
+            juce::uint32 value = 0; std::memcpy (&value, &p.value, sizeof (value));
+            mixId (p.region); mixWord ((juce::uint64) p.srcPos); mixWord ((juce::uint64) value);
+            if (p.region.isNull()) mixWord ((juce::uint64) p.time);                // (a point fixed in time: its time is where it is)
         }
     }
     return h;

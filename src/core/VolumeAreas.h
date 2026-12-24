@@ -13,6 +13,8 @@
 
     Header-only, no windows: tested in tests/core_test.cpp. */
 #include "Edit.h"
+#include <map>
+#include <set>
 
 namespace td::volumeareas
 {
@@ -236,5 +238,53 @@ inline bool takeOutLoneChange (EditDef& e, const juce::Uuid& regionId, juce::int
     }
     if (found != nullptr) *found = f;
     return true;
+}
+
+/** 3.51.0 (the edit window's drawing of them; here since 4.2.39, so that it can be tested): the volume changes of before 3.50.0 - written into a
+    piece, with no group ("lone"; not the level a piece starts with, not the normalise glide) - as the areas they amount to. Each is tried with
+    takeOutLoneChange on a copy of the edit (nothing in the edit changes): 'areas' is what each amounts to, 'partOfAnother' the later changes
+    that are only another one's way back (its fade out: not a change of their own).
+    4.2.39: ONE copy of the edit is made, and after each try its pieces' changes are put back as they are in the edit (takeOutLoneChange
+    touches nothing else). It was a copy of the whole edit - every piece, every file of every piece, every frozen version - for every such
+    change, each time the edit had changed: 40 old changes in an edit of 400 pieces of 40 files were 80 ms of every redraw after a change. */
+struct LoneAreas
+{
+    using Key = std::pair<juce::Uuid, juce::int64>;                         // the piece, and where in it
+    std::map<Key, VolumeArea> areas;                                        // an old change -> the area it amounts to
+    std::set<Key> partOfAnother;                                            // a later change that is another one's way back
+};
+inline bool isLoneChange (const GainChange& g) noexcept { return ! g.autoNorm && g.group.isEmpty() && ! (g.at == 0 && g.ramp == 0.0); }
+inline bool hasLoneChange (const EditDef& ed) noexcept
+{
+    for (auto& r : ed.regions) for (auto& g : r.gains) if (isLoneChange (g)) return true;
+    return false;
+}
+inline LoneAreas loneChangesAsAreas (const EditDef& ed)
+{
+    LoneAreas out;
+    if (! hasLoneChange (ed)) return out;
+    EditDef probe = ed; probe.versions.clear();
+    for (size_t ri = 0; ri < ed.regions.size(); ++ri)
+        for (auto& g : ed.regions[ri].gains)
+        {
+            if (! isLoneChange (g)) continue;
+            const LoneAreas::Key k { ed.regions[ri].id, g.at };
+            if (out.partOfAnother.count (k) != 0) continue;
+            VolumeArea a;
+            if (takeOutLoneChange (probe, k.first, k.second, a) && ! a.isEmpty() && probe.regions.size() == ed.regions.size())
+            {
+                out.areas[k] = a;
+                for (size_t rj = ri; rj < ed.regions.size(); ++rj)                // what it took with it: the later changes that are in the pieces no more
+                    for (auto& g2 : ed.regions[rj].gains)
+                    {
+                        if (! isLoneChange (g2) || (rj == ri && g2.at <= g.at)) continue;
+                        bool still = false; for (auto& c : probe.regions[rj].gains) still = still || (c.at == g2.at && ! c.autoNorm && c.group.isEmpty());
+                        if (! still) out.partOfAnother.insert ({ ed.regions[rj].id, g2.at });
+                    }
+            }
+            for (size_t i = 0; i < ed.regions.size() && i < probe.regions.size(); ++i)         // the copy as the edit is, for the next one
+                if (! (probe.regions[i].gains.empty() && ed.regions[i].gains.empty())) probe.regions[i].gains = ed.regions[i].gains;
+        }
+    return out;
 }
 } // namespace td::volumeareas

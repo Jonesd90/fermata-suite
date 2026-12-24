@@ -623,6 +623,34 @@ public:
     void showHintsFor (int bits) { shownMods = bits; fitHold = bits != 0; placeHintBox(); }
     /** For tools/fit-check (4.2.28): the box for every mix of the keys, one after another - shown, saying what modifierHints says, inside the view,
         clear of the names and below the band at the top (where there is room) - then left showing Shift's, the longest, for the picture. */
+    /** For tools/fit-check (4.2.39): what the playing line costs here - as EditTimeline::checkLineCost, see there. */
+    void checkLineCost()
+    {
+        struct LineCost : juce::Timer
+        {
+            juce::Component::SafePointer<TakeTimeline> tl; int n = 0, x = 0; juce::int64 paints0 = 0; double ms0 = 0.0;
+            void timerCallback() override
+            {
+                auto& t = paintprof::totals ("take window");
+                if (tl == nullptr || n >= 120)
+                {
+                    stopTimer();
+                    const int paints = (int) (t.everPaints - paints0);
+                    if (tl != nullptr)
+                        juce::Logger::writeToLog ("check: line cost - the take window drew the playing line's two strips " + juce::String (paints) + " times, in "
+                                                  + juce::String (paints > 0 ? (t.everMs - ms0) / (double) paints : 0.0, 2) + " ms each on average"
+                                                  + (paints >= 60 ? "" : " - WRONG: too few drawings to say"));
+                    delete this; return;
+                }
+                const int h = juce::jmax (1, tl->getHeight() - tl->rulerH);
+                tl->repaint (theme::playheadStrip (x, tl->rulerH, h)); x += 6; tl->repaint (theme::playheadStrip (x, tl->rulerH, h));
+                ++n;
+            }
+        };
+        auto* lc = new LineCost(); lc->tl = this; lc->x = 320;
+        auto& t = paintprof::totals ("take window"); lc->paints0 = t.everPaints; lc->ms0 = t.everMs;
+        lc->startTimer (25);
+    }
     void checkKeys()
     {
         using namespace modhint;
@@ -3741,6 +3769,7 @@ void TakeWindowComponent::checkStep (const juce::String& what)
 {
     if (what == "heads") { if (timeline != nullptr) timeline->checkHeads(); return; }       // (4.2.22: the name line and the meter either side of the middle)
     if (what == "keys") { if (timeline != nullptr) timeline->checkKeys(); return; }         // (4.2.28: the box that says what Ctrl / Alt / Shift do)
+    if (what == "line-cost") { if (timeline != nullptr) timeline->checkLineCost(); return; } // (4.2.39: what the playing line costs to draw)
     if (! what.startsWith ("chart")) return;
     if (chart == nullptr) toggleTakeChart();
     if (chart != nullptr && what == "chart-zoomed") chart->checkStep();

@@ -28,6 +28,7 @@ struct Totals
     const char* window = nullptr;
     std::vector<Part> parts;
     int paints = 0; double paintMs = 0.0;
+    juce::int64 everPaints = 0; double everMs = 0.0;      // (4.2.39: since the program started, never set back - for a check that measures across more than 30 paints)
     juce::uint32 lastSlowLine = 0; int slowLeftOut = 0;
     Part& part (const char* name)
     {
@@ -68,6 +69,7 @@ inline void paintDone (const char* window, double wholeMs, int clipW, int clipH,
 {
     auto& t = totals (window);
     t.paintMs += wholeMs; ++t.paints;
+    t.everMs += wholeMs; ++t.everPaints;
     const bool isChange = std::strstr (window, "change") != nullptr;
     auto partsOfThisOne = [&t]
     {

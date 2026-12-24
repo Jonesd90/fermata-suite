@@ -24,6 +24,10 @@
 #include "../../src/reharmoniser/ReHarmoniserEditor.h"                     // 3.87.0 (reharmoniser-voices: its check steps)
 #include <set>
 #include <ctime>
+#include <random>
+#include <cstdio>
+#include <malloc.h>                                                        // 4.2.39 (soak: the memory in use - the check is built for Linux only)
+#include <unistd.h>
 #include "../../src/ui/TakeVersions.h"
 
 namespace td::fitcheck
@@ -636,6 +640,26 @@ public:
                     });
                 });
             }, {}, false, 27000);
+            // 4.2.39 (the whole-program check, snappiness): what the playing line costs to draw in the take window and in the edit window - the
+            // two thin strips it leaves and moves to, at every refresh of the screen while something plays (checkLineCost in each; in the log)
+            add ("line-cost", [this, take, edit]
+            {
+                if (app.showTakeWindow) app.showTakeWindow (take);
+                if (app.showEdit) app.showEdit (edit);
+                juce::Timer::callAfterDelay (2500, [] { if (auto* c = findTakeWindow()) c->checkStep ("line-cost"); });
+                juce::Timer::callAfterDelay (7000, [] { if (auto* w = findEditWindow()) w->checkStep ("line-cost"); });
+            }, {}, false, 12500);
+            // 4.2.39: a part of the edit's timeline drawn again looks exactly as it does in a drawing of the whole (EditTimeline::checkStripsMatch)
+            add ("strips-match", [this, edit]
+            {
+                if (app.showEdit) app.showEdit (edit);
+                juce::Timer::callAfterDelay (2500, [] { if (auto* w = findEditWindow()) w->checkStep ("strips-match"); });
+            }, {}, false, 6000);
+            // 4.2.39 (the whole-program check, snappiness and a long session): a session of changes with a take window, an edit window and a mixer
+            // open - looking for memory that grows and for changes that get slower as it goes on (soakScene; in the log). Only when asked for by name
+            // (FIT_ONLY=soak): it runs for FIT_SOAK_SECONDS (180 unless given), which the whole check has no time for.
+            if (juce::StringArray::fromTokens (juce::SystemStats::getEnvironmentVariable ("FIT_ONLY", {}), ",", "").contains ("soak"))
+                add ("soak", [this, take, edit, mixer] { soakScene (take, edit, mixer); }, {}, false, soakSeconds() * 1000 + 8000);
             // 4.2.24: the Trim window's two stream buttons and its shuttle dial (TrimComponent::checkStep "dial")
             if (! region.isNull()) add ("trim-dial", [this, edit]
             {
@@ -1292,6 +1316,103 @@ private:
                 });
             });
         });
+    }
+    /** 4.2.39: the soak. Every two seconds a second of changes, five of them 200 ms apart (a volume change on a piece of the edit, the bars of a
+        take, the level of an automation point - whichever the project has), then a second of quiet, in which the history makes its step; every
+        seventh time Ctrl+Z and Ctrl+Y instead. For each change: how long the windows took to follow it (from the change to the message loop being
+        free again). Every 15 s a line in the log - the memory in use, the history's depth, the changes' times - and at the end the verdict: the
+        memory in the last line against the one half way (by then the history is full, 30 steps: what grows after that is not coming back), and
+        the changes' times in the last third against the middle third. */
+    static int soakSeconds() { return juce::jlimit (30, 3600, juce::SystemStats::getEnvironmentVariable ("FIT_SOAK_SECONDS", "180").getIntValue()); }
+    struct Soak : juce::Timer
+    {
+        Soak (AppContext& a, juce::Uuid t, juce::Uuid e, int secs) : app (a), take (t), edit (e), seconds (secs) {}
+        struct Period { double at = 0, heapMb = 0, rssMb = 0, meanMs = 0, maxMs = 0; int changes = 0, depth = 0; };
+        AppContext& app; juce::Uuid take, edit; int seconds;
+        double t0 = juce::Time::getMillisecondCounterHiRes(); int tick = 0, changes = 0, undos = 0;
+        std::mt19937 rng { 4239 };
+        std::vector<Period> periods;
+        std::shared_ptr<std::vector<double>> times = std::make_shared<std::vector<double>>();
+        static double heapMb() { const auto mi = mallinfo2(); return (double) (mi.uordblks + mi.hblkhd) / (1024.0 * 1024.0); }
+        static double rssMb()
+        {
+            long size = 0, resident = 0;
+            if (FILE* f = std::fopen ("/proc/self/statm", "r")) { if (std::fscanf (f, "%ld %ld", &size, &resident) != 2) resident = 0; std::fclose (f); }
+            return (double) resident * (double) sysconf (_SC_PAGESIZE) / (1024.0 * 1024.0);
+        }
+        void change()
+        {
+            auto& P = app.project; auto* e = P.findEdit (edit); auto* w = P.findTakeWindow (take);
+            const double t = juce::Time::getMillisecondCounterHiRes();
+            bool did = false;
+            for (int tries = 0; tries < 3 && ! did; ++tries)
+            {
+                const int kind = (changes + tries) % 3;
+                if (kind == 0 && e != nullptr && ! e->regions.empty())
+                {
+                    auto& r = e->regions[rng() % e->regions.size()];
+                    GainChange c; c.at = r.length() / 3; c.ramp = 0.2; c.db.assign (r.files.size(), (float) (rng() % 60) * 0.1f - 3.0f);
+                    r.gains.assign (1, c); did = true;
+                }
+                else if (kind == 1 && w != nullptr && ! w->groups.empty())
+                {
+                    auto& g = w->groups[rng() % w->groups.size()];
+                    g.barIn = 1 + (int) (rng() % 200); g.barOut = g.barIn + (int) (rng() % 12); did = true;
+                }
+                else if (kind == 2 && e != nullptr && ! e->lanes.empty())
+                {
+                    auto& lane = e->lanes[rng() % e->lanes.size()];
+                    if (! lane.pts.empty()) { lane.pts[rng() % lane.pts.size()].value = lane.clampValue ((float) (rng() % 120) * 0.1f - 9.0f); did = true; }
+                }
+            }
+            if (! did) return;
+            P.changed(); ++changes;
+            juce::MessageManager::callAsync ([ts = times, t] { ts->push_back (juce::Time::getMillisecondCounterHiRes() - t); });
+        }
+        void sample()
+        {
+            Period p; p.at = (juce::Time::getMillisecondCounterHiRes() - t0) / 1000.0; p.heapMb = heapMb(); p.rssMb = rssMb(); p.changes = (int) times->size(); p.depth = app.project.undoDepth();
+            for (double d : *times) { p.meanMs += d; p.maxMs = juce::jmax (p.maxMs, d); }
+            if (! times->empty()) p.meanMs /= (double) times->size();
+            times->clear(); periods.push_back (p);
+            juce::Logger::writeToLog ("soak: " + juce::String (p.at, 0) + " s - " + juce::String (changes) + " changes and " + juce::String (undos) + " times Ctrl+Z / Ctrl+Y so far, the history "
+                                      + juce::String (p.depth) + " deep; memory in use " + juce::String (p.heapMb, 1) + " MB (" + juce::String (p.rssMb, 0) + " MB held); the windows followed a change in "
+                                      + juce::String (p.meanMs, 1) + " ms on average, " + juce::String (p.maxMs, 1) + " ms the longest (" + juce::String (p.changes) + " changes)");
+        }
+        void timerCallback() override
+        {
+            const double el = (juce::Time::getMillisecondCounterHiRes() - t0) / 1000.0;
+            if (el >= (double) seconds) { stopTimer(); sample(); verdict(); return; }
+            const int phase = tick % 10, burst = tick / 10; ++tick;
+            if (phase < 5)
+            {
+                if (burst % 7 == 6) { if (phase == 0) { app.undoStep(); ++undos; } else if (phase == 2) app.redoStep(); }
+                else change();
+            }
+            if (tick % 75 == 0) sample();
+        }
+        void verdict()
+        {
+            const size_t n = periods.size();
+            if (n < 6) { juce::Logger::writeToLog ("check: soak - too short to say (" + juce::String ((int) n) + " lines): run it for 90 s or more - WRONG"); return; }
+            const auto& half = periods[n / 2]; const auto& last = periods.back();
+            auto meanOf = [this] (size_t a, size_t b) { double s = 0.0; int c = 0; for (size_t i = a; i < b; ++i) if (periods[i].changes > 0) { s += periods[i].meanMs; ++c; } return c > 0 ? s / c : 0.0; };
+            const double mid = meanOf (n / 3, 2 * n / 3), end = meanOf (2 * n / 3, n), grew = last.heapMb - half.heapMb;
+            const bool memOk = grew < juce::jmax (4.0, 0.04 * half.heapMb), timeOk = end <= 1.5 * mid + 1.0, worked = changes > 20 && last.depth >= 10;
+            juce::Logger::writeToLog ("check: soak - " + juce::String (seconds) + " s of changes with a take window, an edit window and a mixer open (" + juce::String (changes) + " changes, "
+                                      + juce::String (undos) + " times Ctrl+Z and Ctrl+Y, the history " + juce::String (last.depth) + " deep): the memory in use went from " + juce::String (half.heapMb, 1)
+                                      + " MB half way to " + juce::String (last.heapMb, 1) + " MB at the end (" + juce::String (grew, 1) + " MB); the windows followed a change in " + juce::String (mid, 1)
+                                      + " ms in the middle third and " + juce::String (end, 1) + " ms in the last - " + (memOk && timeOk && worked ? "as it should be" : "WRONG"));
+        }
+    };
+    std::unique_ptr<Soak> soak;
+    void soakScene (const juce::Uuid& take, const juce::Uuid& edit, const juce::Uuid& mixer)
+    {
+        if (app.showTakeWindow) app.showTakeWindow (take);
+        if (app.showEdit) app.showEdit (edit);
+        if (app.showMixer) app.showMixer (mixer);
+        soak = std::make_unique<Soak> (app, take, edit, soakSeconds());
+        juce::Timer::callAfterDelay (3000, [this] { if (soak != nullptr) { soak->t0 = juce::Time::getMillisecondCounterHiRes(); soak->startTimer (200); } });
     }
     void mark (const juce::Uuid& edit)
     {

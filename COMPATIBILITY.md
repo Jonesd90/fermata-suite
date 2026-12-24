@@ -501,3 +501,10 @@ copies it like everything else, which is fine.
     `src/core/Project.cpp` (`importMixerFile` and `importWindowFile` read through it and look at the file again after its ids are
     exchanged), `src/ui/KeyMap.h` (the hot keys file, which both programs load, read through it), `tests/core_test.cpp`,
     `tests/fuzz_readers.cpp` (target "files"). fermata:Live's own: `src/live/StreamServer.cpp`, `tests/live_recorder_test.cpp`.
+  - Still contract 3 (fermata 4.2.39, fermata:Live 0.10.68): the eighth part of the whole-program check (snappiness and a long
+    session). No file format and no saved value changed; what is worked out is worked out with less work, and comes out the same.
+    Shared files touched: `src/core/Project.cpp` (`restorePiece`: an edit coming back on undo makes its two look-up lists only when
+    asked), `src/core/Edit.h` (`EditDef::resolveAutomation` finds a point's piece in a sorted list), `src/core/Automation.h`
+    (`lanesSignature`, a number kept in memory only, is made a word at a time), `src/core/VolumeAreas.h`
+    (`volumeareas::loneChangesAsAreas`, moved here from fermata's edit window), and `tests/core_test.cpp`. All of it is about
+    edits, which fermata:Live does not have: built into it with the rest of the core, called by nothing of its own.

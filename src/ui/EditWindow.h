@@ -93,6 +93,11 @@ private:
     AppContext& app;
     juce::Uuid editId;
     juce::Label nameCaption, infoLabel;
+    /** 4.2.39: the "26 Takes" of the line under the buttons. It was counted again at every tick of this window's timer, twice: a list of 400 texts
+        made and sorted ten times a second on an edit of 400 pieces, with nothing happening - a third of what the whole program did when idle.
+        Now the pieces' windows and take names are kept from the last count, and the count is made again only when one of them differs. */
+    std::vector<std::pair<juce::Uuid, juce::String>> takesCounted; int takesCount = -1;
+    int takesInThisEdit (const EditDef&);
     juce::ToggleButton leadInBox { "Leave space before the first edit" };     // 3.16.0: the edit begins at 0:00, or this many seconds later
     juce::TextEditor leadInSecs;
     juce::Label leadInUnit;

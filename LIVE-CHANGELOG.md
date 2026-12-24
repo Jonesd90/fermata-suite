@@ -8,6 +8,18 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.68
+Built 23 December 2026 (the conversation for both programs), with fermata 4.2.39: the eighth part of the check of the whole of both
+programs (snappiness and a long session). Nothing of fermata:Live's own changed, and its own windows were not measured in this part.
+
+- **Shared:** an edit that comes back on Ctrl+Z or Ctrl+Y makes its two look-up lists (a file gone since, a track deleted since) only
+  when something asks for them, and asks the disk once for each file (`src/core/Project.cpp`). fermata:Live has no edits: the code is
+  built in and not called.
+- **Shared:** an automation point finds its piece in a sorted list (`src/core/Edit.h`); the number that says whether an edit's
+  automation has changed is made a word at a time (`src/core/Automation.h`); the reading of volume changes from before fermata 3.50.0
+  lives in the core now (`src/core/VolumeAreas.h`). As above: built in, not called.
+- The tests: fermata:Live's recorder tests, run against the changed core, pass as before.
+
 ## 0.10.67
 Built 23 December 2026 (the conversation for both programs), with fermata 4.2.38: the seventh part of the check of the whole of both
 programs (files and messages from outside).

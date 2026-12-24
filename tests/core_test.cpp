@@ -21218,6 +21218,264 @@ int main()
         CHECK (! m.vcas[0].solo.get() && (m.vcaShown.load() & 1u) == 1u);
     } ();
 
+    SECTION ("4.2.39 the points of an automation line find their pieces through a sorted list: the same places as the walk through every piece gave; undo and redo on an edit whose pieces share files ask the disk once a file and still keep each piece's own");
+    TEST_PART {
+        // the points: the walk as it was until 4.2.38, kept here to compare with (every point of every lane, on random edits - pieces cut, taken
+        // out and put elsewhere since the points were made, a point on no piece, a point fixed in time, two pieces with one id)
+        auto walk = [] (EditDef& ed)
+        {
+            for (auto& lane : ed.lanes)
+            {
+                const size_t n = lane.pts.size();
+                std::vector<juce::int64> newTime (n, 0); std::vector<char> lost (n, 0);
+                for (size_t k = 0; k < n; ++k)
+                {
+                    auto& p = lane.pts[k]; newTime[k] = p.time;
+                    if (p.region.isNull()) continue;
+                    int ri = -1; for (int i = 0; i < (int) ed.regions.size(); ++i) if (ed.regions[(size_t) i].id == p.region) { ri = i; break; }
+                    if (ri >= 0 && p.srcPos >= ed.regions[(size_t) ri].srcIn && p.srcPos <= ed.regions[(size_t) ri].srcOut) { newTime[k] = ed.regions[(size_t) ri].startSample + (p.srcPos - ed.regions[(size_t) ri].srcIn); continue; }
+                    int best = -1; juce::int64 bestDist = 0, bestTime = 0;
+                    if (! p.take.isNull())
+                        for (int i = 0; i < (int) ed.regions.size(); ++i)
+                        {
+                            const auto& r = ed.regions[(size_t) i];
+                            if (r.takeId != p.take || p.srcPos < r.srcIn || p.srcPos > r.srcOut) continue;
+                            const auto t = r.startSample + (p.srcPos - r.srcIn); const auto d = t > p.time ? t - p.time : p.time - t;
+                            if (best < 0 || d < bestDist) { best = i; bestDist = d; bestTime = t; }
+                        }
+                    if (best >= 0) { newTime[k] = bestTime; p.region = ed.regions[(size_t) best].id; } else lost[k] = 1;
+                }
+                for (size_t k = 0; k < n; ++k)
+                {
+                    if (! lost[k]) continue;
+                    const auto t0 = lane.pts[k].time; int prev = -1, next = -1;
+                    for (int j = (int) k - 1; j >= 0; --j) if (! lost[(size_t) j]) { prev = j; break; }
+                    for (size_t j = k + 1; j < n; ++j) if (! lost[j]) { next = (int) j; break; }
+                    double shift = 0.0;
+                    const double sp = prev >= 0 ? (double) (newTime[(size_t) prev] - lane.pts[(size_t) prev].time) : 0.0, sn = next >= 0 ? (double) (newTime[(size_t) next] - lane.pts[(size_t) next].time) : 0.0;
+                    if (prev >= 0 && next >= 0) { const double span = (double) (lane.pts[(size_t) next].time - lane.pts[(size_t) prev].time); const double f = span > 0.0 ? (double) (t0 - lane.pts[(size_t) prev].time) / span : 0.5; shift = sp + (sn - sp) * juce::jlimit (0.0, 1.0, f); }
+                    else if (prev >= 0) shift = sp; else if (next >= 0) shift = sn;
+                    newTime[k] = juce::jmax ((juce::int64) 0, t0 + (juce::int64) std::llround (shift));
+                }
+                for (size_t k = 0; k < n; ++k) { lane.pts[k].time = newTime[k]; lane.pts[k].floating = lost[k] != 0; }
+                lane.sortPoints();
+            }
+        };
+        std::mt19937 rng (4239); int compared = 0, moved = 0, floating = 0, differ = 0;
+        for (int round = 0; round < 60; ++round)
+        {
+            EditDef ed; ed.id = juce::Uuid(); ed.sampleRate = 48000.0;
+            std::vector<juce::Uuid> takes; for (int i = 0; i < 5; ++i) takes.push_back (juce::Uuid());
+            const int nPieces = 1 + (int) (rng() % 40); juce::int64 at = 0;
+            for (int i = 0; i < nPieces; ++i)
+            {
+                EditRegion r; r.id = juce::Uuid(); r.takeId = takes[rng() % takes.size()]; r.sampleRate = 48000.0;
+                r.srcIn = (juce::int64) (rng() % 200000); r.srcOut = r.srcIn + 20000 + (juce::int64) (rng() % 200000); r.startSample = at; at += r.length();
+                ed.regions.push_back (r);
+            }
+            for (int l = 0; l < 3; ++l)
+            {
+                AutoLane lane; lane.id = juce::Uuid();
+                const int nPts = (int) (rng() % 60);
+                for (int k = 0; k < nPts; ++k)
+                {
+                    AutoPoint p; p.id = juce::Uuid(); const auto& r = ed.regions[rng() % ed.regions.size()];
+                    const int kind = (int) (rng() % 10);
+                    if (kind == 0) { p.time = (juce::int64) (rng() % (juce::uint32) juce::jmax ((juce::int64) 1, at)); }                       // fixed in time
+                    else { p.region = r.id; p.take = kind == 1 ? juce::Uuid::null() : r.takeId; p.srcPos = r.srcIn + (juce::int64) (rng() % (juce::uint32) (r.length() + 1)); p.time = r.startSample + (p.srcPos - r.srcIn); }
+                    p.value = (float) (rng() % 100) * 0.1f;
+                    lane.pts.push_back (p);
+                }
+                lane.sortPoints(); ed.lanes.push_back (lane);
+            }
+            // what has happened to the pieces since: some moved along, some cut shorter, some gone, some new ones from the same takes, the order
+            // changed - and, once in a while, a second piece with the id of another (which no change should make: the first one is the one found)
+            for (auto& r : ed.regions) { if (rng() % 3 == 0) r.startSample += (juce::int64) (rng() % 50000); if (rng() % 4 == 0) r.srcIn += (juce::int64) (rng() % (juce::uint32) (r.length() / 2 + 1)); if (rng() % 4 == 0) r.srcOut -= (juce::int64) (rng() % (juce::uint32) (r.length() / 2 + 1)); }
+            for (int i = (int) ed.regions.size() - 1; i >= 0; --i) if (rng() % 6 == 0) ed.regions.erase (ed.regions.begin() + i);
+            for (int i = 0; i < 4; ++i) { EditRegion r; r.id = juce::Uuid(); r.takeId = takes[rng() % takes.size()]; r.sampleRate = 48000.0; r.srcIn = (juce::int64) (rng() % 200000); r.srcOut = r.srcIn + 20000 + (juce::int64) (rng() % 200000); r.startSample = (juce::int64) (rng() % 4000000); ed.regions.push_back (r); }
+            std::shuffle (ed.regions.begin(), ed.regions.end(), rng);
+            if (round % 5 == 0 && ed.regions.size() > 2) { ed.regions.back().id = ed.regions.front().id; }
+            EditDef a = ed, b = ed;
+            a.resolveAutomation(); walk (b);
+            for (size_t l = 0; l < a.lanes.size(); ++l)
+            {
+                if (a.lanes[l].pts.size() != b.lanes[l].pts.size()) { ++differ; continue; }
+                for (size_t k = 0; k < a.lanes[l].pts.size(); ++k)
+                {
+                    const auto& x = a.lanes[l].pts[k]; const auto& y = b.lanes[l].pts[k]; ++compared;
+                    if (x.id != y.id || x.time != y.time || x.region != y.region || x.floating != y.floating || x.srcPos != y.srcPos) ++differ;
+                    if (x.floating) ++floating;
+                }
+                for (size_t k = 0; k < ed.lanes[l].pts.size(); ++k) for (auto& x : a.lanes[l].pts) if (x.id == ed.lanes[l].pts[k].id && x.time != ed.lanes[l].pts[k].time) ++moved;
+            }
+            a.resolveAutomation(); walk (b);                                               // (and once more on what that left: settled the same way)
+            for (size_t l = 0; l < a.lanes.size(); ++l) for (size_t k = 0; k < a.lanes[l].pts.size(); ++k) if (a.lanes[l].pts[k].time != b.lanes[l].pts[k].time || a.lanes[l].pts[k].region != b.lanes[l].pts[k].region) ++differ;
+        }
+        CHECK (differ == 0 && compared > 3000 && moved > 500 && floating > 100);           // (the test has points that moved with their piece and points left on nothing)
+        std::printf ("  (automation points: %d compared with the walk on 60 random edits, %d moved with their audio, %d left floating, %d different)\n", compared, moved, floating, differ);
+        // the number that says "these lanes play what they played a moment ago" (worked out a word at a time since 4.2.39): the same lanes give the
+        // same number, every single change that is heard gives another, and what is not heard (a point's piece moved along, the padlock) leaves it
+        {
+            std::vector<AutoLane> lanes (2);
+            for (int l = 0; l < 2; ++l)
+            {
+                lanes[(size_t) l].id = juce::Uuid(); lanes[(size_t) l].trackId = juce::Uuid(); lanes[(size_t) l].mixerId = juce::Uuid();
+                for (int k = 0; k < 4; ++k) { AutoPoint p; p.id = juce::Uuid(); p.region = k == 3 ? juce::Uuid::null() : juce::Uuid(); p.take = juce::Uuid(); p.srcPos = 1000 * (k + 1); p.time = 5000 * (k + 1); p.value = (float) k - 1.5f; lanes[(size_t) l].pts.push_back (p); }
+            }
+            const auto was = lanesSignature (lanes);
+            { auto again = lanes; CHECK (lanesSignature (again) == was); }
+            int kinds = 0, differ = 0;
+            auto heard = [&] (const std::function<void (std::vector<AutoLane>&)>& f) { auto c = lanes; f (c); ++kinds; if (lanesSignature (c) != was) ++differ; };
+            for (int l = 0; l < 2; ++l)
+                for (int k = 0; k < 4; ++k)
+                {
+                    heard ([l, k] (std::vector<AutoLane>& c) { c[(size_t) l].pts[(size_t) k].value += 0.001f; });
+                    heard ([l, k] (std::vector<AutoLane>& c) { c[(size_t) l].pts[(size_t) k].srcPos += 1; });
+                    heard ([l, k] (std::vector<AutoLane>& c) { c[(size_t) l].pts[(size_t) k].region = juce::Uuid(); });
+                    heard ([l, k] (std::vector<AutoLane>& c) { c[(size_t) l].pts.erase (c[(size_t) l].pts.begin() + k); });
+                }
+            heard ([] (std::vector<AutoLane>& c) { c[0].id = juce::Uuid(); });
+            heard ([] (std::vector<AutoLane>& c) { c[1].trackId = juce::Uuid(); });
+            heard ([] (std::vector<AutoLane>& c) { c[1].mixerId = juce::Uuid::null(); });
+            heard ([] (std::vector<AutoLane>& c) { c[0].param = autoparam::pan; });
+            heard ([] (std::vector<AutoLane>& c) { c.pop_back(); });
+            heard ([] (std::vector<AutoLane>& c) { std::swap (c[0], c[1]); });
+            heard ([] (std::vector<AutoLane>& c) { std::swap (c[0].pts[0], c[0].pts[1]); });
+            heard ([] (std::vector<AutoLane>& c) { c[0].pts.push_back (c[0].pts[0]); });
+            heard ([] (std::vector<AutoLane>& c) { c[0].pts[3].time += 1; });               // (a point fixed in time: its time is where it is)
+            heard ([] (std::vector<AutoLane>& c) { c[0].pts[0].value = -c[0].pts[0].value; });
+            heard ([] (std::vector<AutoLane>& c) { c[0].pts.clear(); });
+            CHECK (kinds == 43 && differ == kinds);
+            auto c = lanes; c[0].pts[0].time += 500; c[1].pts[2].time -= 3; c[0].locked = true; c[1].snap = false; c[0].pts[1].floating = true; c[0].pts[2].take = juce::Uuid();
+            CHECK (lanesSignature (c) == was);
+        }
+        // the volume changes of before 3.50.0 read as areas (volumeareas::loneChangesAsAreas, one copy of the edit for all of them since 4.2.39):
+        // what a copy of the edit for each one gave, on random edits - raises that end in their piece, raises carried into the next pieces, the
+        // change that brings one back, a second raise before the first is back, a raise on some tracks only
+        {
+            auto eachOnACopy = [] (const EditDef& ed)
+            {
+                volumeareas::LoneAreas out;
+                auto lone = [] (const GainChange& g) { return ! g.autoNorm && g.group.isEmpty() && ! (g.at == 0 && g.ramp == 0.0); };
+                for (size_t ri = 0; ri < ed.regions.size(); ++ri)
+                    for (auto& g : ed.regions[ri].gains)
+                    {
+                        if (! lone (g)) continue;
+                        const volumeareas::LoneAreas::Key k { ed.regions[ri].id, g.at };
+                        if (out.partOfAnother.count (k) != 0) continue;
+                        EditDef probe = ed; probe.versions.clear();
+                        VolumeArea a;
+                        if (! volumeareas::takeOutLoneChange (probe, k.first, k.second, a) || a.isEmpty() || probe.regions.size() != ed.regions.size()) continue;
+                        out.areas[k] = a;
+                        for (size_t rj = ri; rj < ed.regions.size(); ++rj)
+                            for (auto& g2 : ed.regions[rj].gains)
+                            {
+                                if (! lone (g2) || (rj == ri && g2.at <= g.at)) continue;
+                                bool still = false; for (auto& c : probe.regions[rj].gains) still = still || (c.at == g2.at && ! c.autoNorm && c.group.isEmpty());
+                                if (! still) out.partOfAnother.insert ({ ed.regions[rj].id, g2.at });
+                            }
+                    }
+                return out;
+            };
+            std::mt19937 rg (3951); int edits = 0, areas = 0, parts = 0, wrong = 0, carried = 0;
+            for (int round = 0; round < 120; ++round)
+            {
+                EditDef ed; ed.id = juce::Uuid(); ed.sampleRate = 48000.0;
+                std::vector<juce::Uuid> tr; for (int i = 0; i < 4; ++i) tr.push_back (juce::Uuid());
+                const int nPieces = 2 + (int) (rg() % 7); juce::int64 at = 0;
+                std::vector<float> level (4, 0.0f);                                            // where each track stands as the pieces go by
+                for (int i = 0; i < nPieces; ++i)
+                {
+                    EditRegion r; r.id = juce::Uuid(); r.sampleRate = 48000.0; r.srcIn = 0; r.srcOut = 48000 * 4; r.startSample = at; at += r.length();
+                    for (int t = 0; t < 4; ++t) { RegionFile f; f.trackId = tr[(size_t) t]; f.numChannels = 1; r.files.push_back (f); }
+                    const bool up = std::any_of (level.begin(), level.end(), [] (float d) { return std::abs (d) > 0.01f; });
+                    if (up && rg() % 5 != 0) { GainChange s; s.at = 0; s.ramp = 0.0; s.db = level; r.gains.push_back (s); }       // (the piece starts where the last one stood)
+                    else std::fill (level.begin(), level.end(), 0.0f);
+                    const int nChanges = (int) (rg() % 3);
+                    for (int c = 0; c < nChanges; ++c)
+                    {
+                        GainChange g; g.at = 48000 * (1 + c) + (juce::int64) (rg() % 20000); g.ramp = (double) (rg() % 4) * 0.1;
+                        const int kind = (int) (rg() % 4);
+                        if (kind == 0) std::fill (level.begin(), level.end(), 0.0f);                                             // all the way back
+                        else if (kind == 1) for (auto& d : level) d += 3.0f;                                                     // everything up
+                        else if (kind == 2) { level[rg() % 4] += (float) (1 + rg() % 5); }                                       // one track
+                        else { level[0] = -100.0f; }                                                                             // one track silenced
+                        g.db = level;
+                        if (rg() % 9 == 0) g.autoNorm = true;
+                        if (rg() % 11 == 0) g.group = "grp";
+                        r.gains.push_back (g);
+                    }
+                    ed.regions.push_back (r);
+                }
+                if (rg() % 4 == 0) { EditVersion ver; ver.number = 1; ver.edit = std::make_shared<EditDef> (ed); ed.versions.push_back (ver); }      // (a frozen version: not looked at)
+                const auto ref = eachOnACopy (ed);
+                const auto got = volumeareas::loneChangesAsAreas (ed);
+                ++edits; areas += (int) ref.areas.size(); parts += (int) ref.partOfAnother.size();
+                bool same = got.partOfAnother == ref.partOfAnother && got.areas.size() == ref.areas.size();
+                if (same)
+                    for (auto& kv : ref.areas)
+                    {
+                        const auto it = got.areas.find (kv.first);
+                        if (it == got.areas.end()) { same = false; break; }
+                        const auto& x = kv.second; const auto& y = it->second;
+                        if (x.from != y.from || x.to != y.to || x.fadeIn != y.fadeIn || x.fadeOut != y.fadeOut || x.db.size() != y.db.size()) { same = false; break; }
+                        for (size_t i = 0; i < x.db.size(); ++i) if (x.db[i].first != y.db[i].first || x.db[i].second != y.db[i].second) same = false;
+                        if (x.to > ed.regions[(size_t) ed.indexOf (kv.first.first)].endSample()) ++carried;
+                    }
+                if (! same) ++wrong;
+                CHECK (volumeareas::hasLoneChange (ed) || (ref.areas.empty() && ref.partOfAnother.empty()));
+            }
+            CHECK (wrong == 0 && edits == 120 && areas > 150 && parts > 20 && carried > 10);
+            std::printf ("  (old volume changes read as areas: %d random edits, %d areas, %d carried into later pieces, %d changes that are another's way back, %d edits read differently)\n", edits, areas, carried, parts, wrong);
+            EditDef none; CHECK (! volumeareas::hasLoneChange (none) && volumeareas::loneChangesAsAreas (none).areas.empty());
+        }
+        // an edit of three pieces that play the same two files; the file of track A is found again elsewhere for pieces 1 and 3 (each its own
+        // new file), stays lost for piece 2. Ctrl+Z to before that: the snapshot names the lost file three times - piece 1 and 3 keep the files
+        // they play now, piece 2 the name it had (nothing better is known). The other track's file, which is there, stays.
+        auto dir = tmp.getChildFile ("Undo4239"); dir.deleteRecursively(); dir.createDirectory();
+        Project q; q.setInputCount (3); q.setOutputCount (2); q.tracks.clear(); q.takeWindows.clear(); q.edits.clear();
+        q.projectFile = dir.getChildFile ("U.fermata");
+        const auto A = q.addTrack ("A", TrackFormat::Mono, 0).id, B = q.addTrack ("B", TrackFormat::Mono, 1).id, C = q.addTrack ("C", TrackFormat::Mono, 2).id;
+        const auto fa = makeConstWav (dir.getChildFile ("a.wav"), 0.2, 1), fb = makeConstWav (dir.getChildFile ("b.wav"), 0.3, 1);
+        const auto fa1 = makeConstWav (dir.getChildFile ("a-found-1.wav"), 0.2, 1), fa3 = makeConstWav (dir.getChildFile ("a-found-3.wav"), 0.2, 1);
+        auto& w = q.addTakeWindow ("Piece");
+        auto& e = q.addEdit ("E", w.id); const auto eid = e.id;
+        for (int i = 0; i < 3; ++i)
+        {
+            EditRegion r; r.id = juce::Uuid(); r.srcIn = 0; r.srcOut = 16000; r.sampleRate = 48000.0; r.sourceLength = 48000; r.startSample = i * 16000;
+            RegionFile ra; ra.trackId = A; ra.trackName = "A"; ra.file = fa; ra.numChannels = 1; r.files.push_back (ra);
+            RegionFile rb; rb.trackId = B; rb.trackName = "B"; rb.file = fb; rb.numChannels = 1; r.files.push_back (rb);
+            e.regions.push_back (r);
+        }
+        e.hardenEnds(); q.changed(); q.undoReset();
+        {   auto& ed = *q.findEdit (eid);
+            ed.regions[0].files[0].file = fa1; ed.regions[2].files[0].file = fa3; CHECK (fa.deleteFile());
+            q.changed(); q.undoTick (false, true); }
+        CHECK (q.undoDepth() == 1 && q.undo());
+        {   auto& ed = *q.findEdit (eid);
+            CHECK (ed.regions.size() == 3 && ed.regions[0].files[0].file == fa1 && ed.regions[1].files[0].file == fa && ed.regions[2].files[0].file == fa3);
+            CHECK (ed.regions[0].files[1].file == fb && ed.regions[1].files[1].file == fb && ed.regions[2].files[1].file == fb); }
+        CHECK (q.redo());
+        {   auto& ed = *q.findEdit (eid);
+            CHECK (ed.regions[0].files[0].file == fa1 && ed.regions[1].files[0].file == fa && ed.regions[2].files[0].file == fa3 && ed.regions[1].files[1].file == fb); }
+        // and a track deleted since: the pieces' files of track B were moved onto C, B deleted; Ctrl+Z to before the move leaves every piece's file
+        // on C (the first two pieces - the list of who plays what is made at the first file that needs it, and serves the rest)
+        q.undoReset();
+        {   auto& ed = *q.findEdit (eid); q.undoTick (false, true);
+            ed.regions[0].files[0].file = fb; ed.regions[0].files[0].trackName = "A now b";      // (a change in the same step, on a track that stays)
+            for (auto& r : ed.regions) { r.files[1].trackId = C; r.files[1].trackName = "C"; }
+            q.changed(); q.undoTick (false, true); }
+        CHECK (q.undoDepth() == 1);
+        CHECK (q.removeEmptyTracks ({ B }) == 1 && q.findTrack (B) == nullptr);
+        q.undoTick (false, true);
+        CHECK (q.undo());
+        {   auto& ed = *q.findEdit (eid);
+            CHECK (ed.regions.size() == 3);
+            for (auto& r : ed.regions) CHECK (r.files.size() == 2 && r.files[1].trackId == C && r.files[1].trackName == "C" && r.files[1].file == fb);
+            CHECK (ed.regions[0].files[0].trackId == A && ed.regions[0].files[0].trackName == "A" && ed.regions[0].files[0].file == fa1);      // (what the step changed on a track that is there: undone)
+            CHECK (q.missingTracksOf (ed).empty()); }
+    } ();
+
     SECTION ("4.2.38 a mixer or window file brought in from another project: one whose ids take the file apart when they are exchanged is refused and nothing is changed; text that is not UTF-8 is read as the Windows code page");
     TEST_PART {
         auto dir = tmp.getChildFile ("brought in"); dir.deleteRecursively(); dir.createDirectory();

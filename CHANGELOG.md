@@ -6,6 +6,133 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.2.39
+Built 23 December 2026 (the conversation for both programs; built with Claude Fable). The eighth part of the check of the whole program:
+snappiness and a long session.
+
+Asked for on 23 December 2026: "Carry on"
+
+**How it was.** Parts 1 to 7 (4.2.32 to 4.2.38) looked for what is wrong. This part, the eighth of the plan's nine areas
+(`docs/CODE-SWEEP-BRIEF.md`), looks for what is slow: what the program's one message thread - the thread every click, key and
+redraw waits for - pays on a big project, and whether anything grows or drifts as a session goes on. The plan's rule for it: measure
+first, change only what measurably helps, and the result must be the same. So a project of the plan's size was built here (14 take
+windows of 26 takes on 40 tracks, two edits of 400 pieces of 40 files, 5 mixers, automation, volume changes, real audio under every
+waveform), the program was run on it off screen, and a profiler said where the time went: at opening, on a change, on Ctrl+Z, at
+every redraw, on an automatic save, and with nothing happening at all.
+All times below are from this machine's check build (Linux, a slower build than the one you run, drawing without a graphics card):
+the proportions are what matter, not the milliseconds.
+
+### What was found, most serious first
+- **Ctrl+Z and Ctrl+Y on a big edit took five times as long as they need.** Before an edit is put back, fermata looks for two rare
+  cases - a file that has gone from the disk since, a track that has been deleted since. For that it built two lists of every file
+  of every piece (16,000 entries each, on an edit of 400 pieces of 40 files), at every undo and redo, and hardly ever looked
+  anything up in them; and it asked the disk about each of the 16,000 files, though they are only a thousand different files. Now the
+  lists are made at the first file that needs them, and the disk is asked once for each file. One Ctrl+Z and one Ctrl+Y of a small
+  change on that edit: 70 - 114 ms before, 15 - 23 ms now (seven measurements of each). What comes back is the same (the tests
+  for both rare cases pass, and a new one has several pieces sharing a lost file).
+- **Drawing the playing line in an edit window cost four times what it needs.** While an edit plays, the thin strip the line leaves
+  and the one it moves to are drawn again at every refresh of the screen. Two things were worked out for the WHOLE edit at each
+  of those drawings, before a look at what was to be drawn. One: a number made from every piece and every file's path, to see
+  whether the edit had changed since its volume changes of before 3.50.0 were last read - whether or not it has any. Two: the
+  level lines - for every piece of the edit its changes, the areas over it, the row of each of its files and its level at its
+  start and end, because a piece's line begins where the piece before left off. Now the first is asked only of an edit that has
+  such old changes, and the second passes over the pieces that are not being drawn and fetches the levels they left from the
+  piece before the first one that is. Each drawing of the line's strips, on the big edit: 5.7 ms before, 1.3 - 1.6 ms now. What is
+  drawn is the same, to the dot: pictures of the window made by the program as it was and as it is - drawn whole, and drawn in
+  73 strips - are identical files.
+- **An edit with volume changes from before 3.50.0: every redraw after a change copied the whole edit once for each of them.** Each
+  old change is read by trying it out on a copy of the edit. The copy - every piece, every file, every frozen version - was made
+  afresh for each old change, each time the edit had changed. With a hundred or so such changes on the big edit, the redraw after
+  a change took 110 ms, 72 ms of it this; now one copy serves them all, and the redraw takes 52 ms. Only edits whose volume
+  changes were made before 10 November are affected; the boxes drawn are the same (compared on 120 random edits).
+- **With nothing happening, the edit window counted its takes ten times a second.** The "26 Takes" in the line under the buttons was
+  worked out again at every tick of the window's timer, twice - a list of 400 texts made and sorted each time. And twenty times a
+  second the automation of every edit was summed up a byte at a time, to see whether it had changed. Together they were over half
+  of everything the program's own code did while idle on the big project. The count is now kept until a piece's take changes; the
+  sum goes a word at a time. With a take window, an edit window and a mixer open and nothing happening, the message thread
+  executed 38 % fewer instructions; by the clock it used between 5.8 and 6.3 % of one processor core before and between 4.6
+  and 5.8 % after (five samples and six; what remains is mostly drawing the meters and the once-a-second look at the
+  versions strip, and on this machine the clock is a blunt measure of so little).
+- **A change on an edit with a great deal of automation.** After every change each automation point finds its piece again, so that
+  it stays on its audio. It did so by walking through all the pieces, for every point. The pieces are now sorted once per change.
+  With 14,400 points on two edits of 400 pieces (far more than a person places by hand): 8 - 14 ms of every change before, under
+  2 ms now. With a few hundred points it was a fraction of a millisecond already. The points end up where they did (5,251 points
+  on 60 random edits compared with the old walk).
+
+### Measured and left as it is
+- **Opening** the big project: 392 ms (310 ms reading its window files, 19 ms checking the recordings, 62 ms for the audio engine
+  and the undo history).
+- **A change** (nothing to do with automation): 0.02 ms in the project itself; the windows that are open follow it in 3.5 - 4.2 ms; then
+  they are redrawn - a take window with 88 waveforms on screen in 21 - 30 ms, an edit window with some 320 clips on screen in 45 - 65
+  ms (waveforms 25 ms, file names 10 ms, edit points, level lines and automation 14 ms). Each of those is what its drawing costs
+  per thing on screen; nothing in them grows with the size of the project behind the window.
+- **The playing line in a take window**: 0.9 ms a drawing. Left. In an edit that still has old volume changes: 4.1 - 4.8 ms (it
+  was 6.3 - 6.5), most of it the summing up of the whole edit, which such an edit still gets at every drawing - telling more cheaply that
+  it has not changed is possible, but a box of an old change drawn a moment late is a new way to be wrong; left, and said here.
+- **The undo history**: half a second after a change the step is made in 5 - 8 ms. Each step on the big edit holds 1.4 MB; the
+  history is full at 30 steps and 41 MB, and stays there.
+- **An automatic save**: what the message thread does for it (the copy the saving thread then writes) takes 4 - 7 ms. The whole
+  save of the big edit after a change, on the saving thread: 100 - 120 ms. A profiler put a sixth of the saving thread's
+  instructions in the search for the tracks a window's file uses (every text of the file looked up among the track ids); a
+  version that skipped texts too long or too short to be an id was written, found the same, and made the save no faster by the
+  clock - so it was taken out again. Play on the big edit is planned in 2 - 5 ms.
+- **The files' names on the pieces**: a version that drew a name only when its own box was in the part being redrawn made the
+  playing line no cheaper (a name cut away by the strip's edge costs almost nothing): taken out again.
+- **Compressed waveforms** (the plan's lead: a power worked out for every column): 5 billionths of a second a value, 0.2 - 0.3 ms
+  of a redraw. Left.
+- **A long session with the windows open** (new: the off-screen check's "soak" - three minutes of changes, five a second in
+  bursts, with Ctrl+Z and Ctrl+Y between, a take window, an edit window and a mixer open): the memory in use rises while the
+  history fills, then stands still (127.4 MB half way, 127.7 MB at the end); the windows follow a change as fast at the
+  end as in the middle (4.2 ms and 4.2 ms).
+- **A long recording session** (the test of part 2: two simulated hours of takes with the meters, the undo tick, the automatic
+  save and the second-drive copy running): 2.03 hours, 45 takes, 116 automatic saves (none failed), no overruns; with the project kept the same size the
+  memory in use grew by 0.24 MB from the first quarter to the last, and nothing was left in any list. Passed, as in part 2.
+- Seen and left: while two versions of an edit are being compared, the versions strip sums up both edits ten times a second
+  (only then); the take window is redrawn after every change of the project, also one that is not its own (23 ms on the big
+  project) - telling which changes it can ignore would need a list of everything it shows, and a redraw left out wrongly is
+  worse than one too many; the names at the left of an edit window are worked through at every drawing of the line (0.4 ms);
+  where a strip's edge cuts a waveform's outline, the one column of dots on the edge is a shade off what a whole redraw gives
+  (it always was - found by the new check below, which allows for it).
+
+### The tests
+- Core tests, new section: the automation points against the old walk (60 random edits - pieces moved, cut, taken out, put back in
+  another order, a point on no piece, two pieces with one id); the number that says "the automation is as it was" (43 single
+  changes, each gives another number; what is not heard leaves it); the old volume changes read as areas, against a copy of the
+  edit for each (120 random edits, 341 areas, 148 carried into later pieces); Ctrl+Z and Ctrl+Y on pieces that share a lost file
+  (each keeps the file it plays now), and with a track deleted since.
+- The off-screen check, three new scenes: "soak" (above; it says WRONG when the memory in use grows by more than 4 % in the second
+  half, or a change is followed more than half again as slowly at the end), "line-cost" (what drawing the playing line costs in
+  each window) and "strips-match" (an edit window's timeline drawn in strips 23 dots wide against one drawing of the whole: not
+  a dot may differ inside a strip).
+- A slow redraw of an edit window now says in the log which part was slow in six names where it had one ("edit points and the
+  rest" is now edit points, volume changes, level lines, marks, automation lanes, names and flags).
+
+### Checked here
+- The core tests, plain (ALL TESTS PASSED) and under the memory and undefined-behaviour check: 0 reports, ALL TESTS PASSED; the
+  stress test, the time formats, the Stream Deck hub and the ReHarmoniSer's tests under the same check: 0 reports each.
+- The fuzz run of every reader (13 targets, a minute each, 5,027,126 damaged inputs): nothing found.
+- The off-screen check on the small check project at 1920 x 1040: the edit window (as it opens, with level figures, fix joins, an
+  overdub, a long fade, a gap join, the versions strip), a volume change's box, the take window, the Trim window, the versions
+  finder, the mixer - 22 windows, 0 problems, every check in the log "as it should be"; and on the two big projects the new
+  scenes: line-cost, strips-match (0 dots differ inside the strips), soak (as it should be).
+- The pictures of the big edit's window from the program as it was (4.2.38 with only the measuring added) and as it is, whole
+  and in strips, on both big projects: four pairs of identical files.
+- The long recording session: passed (above).
+- The syntax of all 50 window files, the Windows-only code, the key map tests, the compatibility check between the two programs,
+  and fermata:Live's recorder tests against the changed core: all passed.
+
+**Not checked here, and why:**
+- Nothing could be run on Windows. The times are from a Linux build that draws without a graphics card; on your machine every one
+  of them is smaller, and drawing goes through Windows' own renderer. What was changed is work that is not done at all any more,
+  so it is saved on any machine - but by how much there was not measured.
+- Nothing can play off screen (there is no audio device): the cost of the playing line was measured by asking for its two strips
+  to be redrawn as playing does, not by playing.
+- fermata:Live's own windows were not measured in this part (it shares the undo that was).
+- The Trim window, the Exports window and the mixer were not profiled one by one: the mixer was open through every measurement
+  above and did not show.
+- The thread check was not run (nothing about threads changed).
+- The six pre-delivery checks: once, in full, after the last part.
+
 ## 4.2.38
 Built 23 December 2026 (the conversation for both programs; built with Claude Fable). The seventh part of the check of the whole program:
 files and messages from outside.

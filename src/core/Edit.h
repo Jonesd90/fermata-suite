@@ -1051,6 +1051,22 @@ struct EditDef
     }
     void resolveAutomation()
     {
+        // (4.2.39: the pieces by their ids, sorted once - each point's piece was looked for by walking through every piece, for every point of
+        // every lane, after every change: 14,400 points on two edits of 400 pieces cost 8 to 14 ms of each change. The first piece with the id,
+        // as the walk found it.)
+        std::vector<std::pair<juce::Uuid, int>> byId;
+        bool byIdMade = false;
+        auto indexOfPiece = [&] (const juce::Uuid& id)
+        {
+            if (! byIdMade)
+            {
+                byIdMade = true; byId.reserve (regions.size());
+                for (int i = 0; i < (int) regions.size(); ++i) byId.emplace_back (regions[(size_t) i].id, i);
+                std::sort (byId.begin(), byId.end(), [] (const std::pair<juce::Uuid, int>& a, const std::pair<juce::Uuid, int>& b) { return a.first < b.first || (! (b.first < a.first) && a.second < b.second); });
+            }
+            const auto it = std::lower_bound (byId.begin(), byId.end(), id, [] (const std::pair<juce::Uuid, int>& a, const juce::Uuid& b) { return a.first < b; });
+            return it != byId.end() && it->first == id ? it->second : -1;
+        };
         for (auto& lane : lanes)
         {
             const size_t n = lane.pts.size();
@@ -1061,7 +1077,7 @@ struct EditDef
                 auto& p = lane.pts[k];
                 newTime[k] = p.time;
                 if (p.region.isNull()) continue;                                  // fixed in time
-                const int ri = [&] { for (int i = 0; i < (int) regions.size(); ++i) if (regions[(size_t) i].id == p.region) return i; return -1; }();
+                const int ri = indexOfPiece (p.region);
                 if (ri >= 0 && p.srcPos >= regions[(size_t) ri].srcIn && p.srcPos <= regions[(size_t) ri].srcOut)
                 {
                     newTime[k] = regions[(size_t) ri].startSample + (p.srcPos - regions[(size_t) ri].srcIn);

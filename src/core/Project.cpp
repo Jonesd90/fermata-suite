@@ -10,6 +10,7 @@
 #include <cstring>
 #include <set>
 #include <tuple>
+#include <unordered_map>
 #include "AudioFormats.h"
 
 namespace td
@@ -3535,14 +3536,22 @@ bool restorePiece (Project& p, const Project::UndoPiece& piece, const juce::Uuid
         {
             // a piece's file on a track that has been deleted since (its clips were moved onto another track, then the old track deleted) stays on
             // the track it is on now: put back on the deleted track it would be silent, and the edit would ask to bring the track back
+            // (4.2.39: the two lists below are made only when something asks for them - the first file on a deleted track, the first file that is
+            // gone. They were made for every file of every piece at every undo and redo, and hardly ever looked at: on an edit of 400 pieces of 40
+            // files that was most of what Ctrl+Z cost. And the disk is asked about each file once, not once for every piece that plays it.)
             std::map<std::pair<juce::Uuid, juce::String>, std::pair<juce::Uuid, juce::String>> now;          // (piece, file) -> (track, its name)
-            for (auto* rs : { &live->regions, &live->overdubs })
-                for (auto& r : *rs) for (auto& rf : r.files) now[{ r.id, rf.file.getFullPathName() }] = { rf.trackId, rf.trackName };
+            bool nowMade = false;
             for (auto* rs : { &te->regions, &te->overdubs })
                 for (auto& r : *rs)
                     for (auto& rf : r.files)
                     {
                         if (p.findTrack (rf.trackId) != nullptr) continue;
+                        if (! nowMade)
+                        {
+                            nowMade = true;
+                            for (auto* ls : { &live->regions, &live->overdubs })
+                                for (auto& lr : *ls) for (auto& lf : lr.files) now[{ lr.id, lf.file.getFullPathName() }] = { lf.trackId, lf.trackName };
+                        }
                         const auto it = now.find ({ r.id, rf.file.getFullPathName() });
                         if (it == now.end() || p.findTrack (it->second.first) == nullptr) continue;
                         const auto gone = rf.trackId;
@@ -3558,13 +3567,29 @@ bool restorePiece (Project& p, const Project::UndoPiece& piece, const juce::Uuid
             // 3.27.1: a snapshot that points at a file that is gone (the take was renamed since, or its file found again elsewhere) keeps the file the
             // same piece plays now: an undo never puts a path back that nothing can read
             std::map<std::pair<juce::Uuid, juce::Uuid>, juce::File> liveFile;                                       // (piece, track) -> the file playing now
-            for (auto* rs : { &live->regions, &live->overdubs })
-                for (auto& r : *rs) for (auto& rf : r.files) liveFile[{ r.id, rf.trackId }] = rf.file;
+            bool liveFileMade = false;
+            std::unordered_map<juce::String, bool> isThere;                                                         // (a file's path -> it is on the disk: asked once)
+            auto there = [&isThere] (const juce::File& f)
+            {
+                const auto it = isThere.find (f.getFullPathName());
+                if (it != isThere.end()) return it->second;
+                const bool yes = f.existsAsFile();
+                isThere.emplace (f.getFullPathName(), yes);
+                return yes;
+            };
             for (auto* rs : { &te->regions, &te->overdubs })
                 for (auto& r : *rs)
                     for (auto& rf : r.files)
-                        if (! rf.file.existsAsFile())
-                            if (const auto it = liveFile.find ({ r.id, rf.trackId }); it != liveFile.end() && it->second.existsAsFile()) rf.file = it->second;
+                        if (! there (rf.file))
+                        {
+                            if (! liveFileMade)
+                            {
+                                liveFileMade = true;
+                                for (auto* ls : { &live->regions, &live->overdubs })
+                                    for (auto& lr : *ls) for (auto& lf : lr.files) liveFile[{ lr.id, lf.trackId }] = lf.file;
+                            }
+                            if (const auto it = liveFile.find ({ r.id, rf.trackId }); it != liveFile.end() && there (it->second)) rf.file = it->second;
+                        }
             if (te->guide.active() && ! te->guide.file.existsAsFile() && live->guide.file.existsAsFile() && live->guide.takeId == te->guide.takeId && live->guide.trackId == te->guide.trackId)
                 te->guide.file = live->guide.file;
             keepOutsideUndo (*te, *live);

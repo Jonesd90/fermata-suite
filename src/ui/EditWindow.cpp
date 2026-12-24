@@ -1623,7 +1623,7 @@ public:
             }
         }
 
-        profPieces.next ("edit points and the rest");
+        profPieces.next ("edit points");   // (4.2.39: "edit points and the rest" is now this and the five parts after it - a slow drawing's line in the log says which)
         // The edit points: every fade of the edit, numbered in order along the timeline. Edit 1 is where the first piece starts, the last one is where
         // the final piece fades out, and each join between two pieces is one edit. (Overdubs do not count.) The flag stands in the middle of the crossfade
         // (or of the gap, when the fades do not overlap). Click one to select it; double-click or T opens the Trim window on it.
@@ -1728,6 +1728,7 @@ public:
                 clipname::draw (g, rr.reduced (1), rf->file, viewport.getViewPositionX() + kNameW, &nameCache);          // (3.62.0)
             }
         }
+        profPieces.next ("volume changes");
         // volume changes (3.45.0): a teal box round only the tracks the change moves - from where it starts to where it ends (a change between the 1/2
         // marks: to the end of its glide back), its glides shaded inside the box - and a triangle at the top of the rows where it starts and ends
         // (double-click either, or the box's edge, to change it or remove it). The level a piece starts with keeps its small mark on the lane.
@@ -1761,9 +1762,11 @@ public:
                     }
             }
         }
+        profPieces.next ("level lines");
         paintLevelLines (g, *e, tracks, rate, clip);                 // 3.49.0: the level each track really plays at (3.50.0: drawn over the boxes, so no edge runs through a figure)
         paintAreaPoints (g, *e, tracks, rate, clip);                 // 4.2.25: the points of the volume changes, on those lines
 
+        profPieces.next ("marks");
         // where the next take will be placed: a flag in its own strip under the markers (drag it; it snaps to the starts and ends of the pieces)
         if (app.showInsertFlag && viewing == 0)                      // (3.54.0: nothing is placed into a frozen version)
         {
@@ -1816,6 +1819,7 @@ public:
             if (e->fixOut >= 0) { g.setColour (juce::Colour (0xffe08a00)); g.fillRect (xOf (e->fixOut) - 1, 0, 2, rowsEnd); g.drawText ("2", xOf (e->fixOut) - 34, 16, 30, 14, juce::Justification::right); }
         }
 
+        profPieces.next ("automation lanes");
         if (lanesOn (*e))
             for (size_t i = 0; i < tracks.size(); ++i)
             {
@@ -1849,6 +1853,7 @@ public:
                 g.drawText (txt, box.toNearestInt(), juce::Justification::centred, false);
             }
 
+        profPieces.next ("names and flags");
         const int sx = viewport.getViewPositionX();
         const auto headSample = (juce::int64) std::llround (headSeconds (*e) * juce::jmax (1.0, e->sampleRate));      // (3.60.0: each lane's value there)
         for (size_t i = 0; i < tracks.size(); ++i)
@@ -4048,12 +4053,86 @@ public:
                                                               + (inView ? "" : " (outside the view)") + (clear ? "" : " (over the names or the band)"));
         }
     }
+    /** For tools/fit-check (4.2.39, the whole-program check: snappiness): what the playing line costs. While the edit plays, the thin strip the
+        line leaves and the one it moves to are drawn again at every refresh of the screen (movePlayhead) - so whatever a drawing of the timeline
+        works out for the WHOLE edit before it looks at what is to be drawn is paid sixty times a second. Here the two strips are asked for 120
+        times, 25 ms apart, as the line would; the log says how long a drawing took (from this window's own timing of its drawings). */
+    void checkLineCost()
+    {
+        struct LineCost : juce::Timer
+        {
+            juce::Component::SafePointer<EditTimeline> tl; int n = 0, x = 0; juce::int64 paints0 = 0; double ms0 = 0.0;
+            void timerCallback() override
+            {
+                auto& t = paintprof::totals ("edit window");
+                if (tl == nullptr || n >= 120)
+                {
+                    stopTimer();
+                    const int paints = (int) (t.everPaints - paints0);
+                    if (tl != nullptr)
+                        juce::Logger::writeToLog ("check: line cost - the edit window drew the playing line's two strips " + juce::String (paints) + " times, in "
+                                                  + juce::String (paints > 0 ? (t.everMs - ms0) / (double) paints : 0.0, 2) + " ms each on average"
+                                                  + (paints >= 60 ? "" : " - WRONG: too few drawings to say"));
+                    delete this; return;
+                }
+                const int h = juce::jmax (1, tl->getHeight() - tl->rulerH);
+                tl->repaint (theme::playheadStrip (x, tl->rulerH, h)); x += 6; tl->repaint (theme::playheadStrip (x, tl->rulerH, h));
+                ++n;
+            }
+        };
+        auto* lc = new LineCost(); lc->tl = this; lc->x = viewport.getViewPositionX() + kNameW + 60;
+        auto& t = paintprof::totals ("edit window"); lc->paints0 = t.everPaints; lc->ms0 = t.everMs;
+        lc->startTimer (25);
+    }
+    /** For tools/fit-check (4.2.39): a part of the timeline drawn again must look exactly as it does in a drawing of the whole - the playing
+        line's strip, a meter's column, a row lit under the mouse are all drawn that way, on top of the picture already there. What is shown
+        is drawn once whole and once in strips 23 px wide, each into a picture of its own, and the two compared dot for dot. (It is what
+        tells whether something worked out only for the part being drawn - the level a piece's rows start from, since 4.2.39 - comes out as
+        it does for the whole.) */
+    void checkStripsMatch()
+    {
+        const auto view = viewport.getViewArea();
+        if (view.getWidth() < 100 || view.getHeight() < 50) { juce::Logger::writeToLog ("check: strips - WRONG: no timeline to draw"); return; }
+        auto draw = [this, view] (juce::Image& im, juce::Rectangle<int> part)
+        {
+            juce::Graphics ig (im); ig.setOrigin (-view.getX(), -view.getY()); ig.reduceClipRegion (part); paintNow (ig);
+        };
+        juce::Image whole (juce::Image::RGB, view.getWidth(), view.getHeight(), true), parts (juce::Image::RGB, view.getWidth(), view.getHeight(), true);
+        draw (whole, view); draw (whole, view);                                    // (twice: the first may still be fetching names and waveforms)
+        int strips = 0;
+        for (int x = view.getX(); x < view.getRight(); x += 23) { draw (parts, { x, view.getY(), juce::jmin (23, view.getRight() - x), view.getHeight() }); ++strips; }
+        // (a waveform's outline is smoothed against its neighbours, and a strip's own first and last column have no neighbour beyond the strip's
+        // edge: those two columns may differ by a shade - they always have. Anything else must not differ at all.)
+        int inside = 0, onEdges = 0, x0 = view.getWidth(), x1 = -1, y0 = view.getHeight(), y1 = -1;
+        {
+            const juce::Image::BitmapData a (whole, juce::Image::BitmapData::readOnly), b (parts, juce::Image::BitmapData::readOnly);
+            for (int y = 0; y < view.getHeight(); ++y)
+                for (int x = 0; x < view.getWidth(); ++x)
+                    if (a.getPixelColour (x, y) != b.getPixelColour (x, y))
+                    {
+                        if (x % 23 == 0 || x % 23 == 22) { ++onEdges; continue; }
+                        ++inside; x0 = juce::jmin (x0, x); x1 = juce::jmax (x1, x); y0 = juce::jmin (y0, y); y1 = juce::jmax (y1, y);
+                    }
+        }
+        if (const auto out = juce::SystemStats::getEnvironmentVariable ("FIT_CHECK_OUT", {}); out.isNotEmpty())      // (the two pictures, to look at)
+            for (auto* im : { &whole, &parts })
+            {
+                const auto f = juce::File (out).getChildFile (im == &whole ? "strips-whole.png" : "strips-parts.png"); f.deleteFile();
+                juce::FileOutputStream os (f); if (os.openedOk()) juce::PNGImageFormat().writeImageToStream (*im, os);
+            }
+        juce::Logger::writeToLog ("check: strips - the timeline (" + juce::String (view.getWidth()) + " x " + juce::String (view.getHeight()) + ") drawn in " + juce::String (strips)
+                                  + " strips against one drawing of the whole: " + juce::String (inside) + " dots differ inside the strips ("
+                                  + juce::String (onEdges) + " in a strip's first or last column, where a waveform's outline is cut)"
+                                  + (inside == 0 ? " - as it should be" : " - between " + juce::String (x0) + ", " + juce::String (y0) + " and " + juce::String (x1) + ", " + juce::String (y1) + " - WRONG"));
+    }
     void checkStep (const juce::String& what)
     {
         auto* ed = edit();
+        if (what == "strips-match") { checkStripsMatch(); return; }                         // (4.2.39: a part drawn again looks as the whole does)
         if (what == "keys") { checkKeys(); return; }                                         // (4.2.28: the box that says what Ctrl / Alt / Shift do)
         if (what == "send-lanes") { checkSendLanes(); return; }                              // (4.2.28: a bus send at Off, offered for automation)
         if (what == "level-labels") { checkLevelLabels(); return; }                          // (4.2.29: figures only where the level holds)
+        if (what == "line-cost") { checkLineCost(); return; }                                // (4.2.39: what the playing line costs to draw)
         if (what.startsWith ("heads")) { checkHeads (what == "heads-lanes"); return; }       // (4.2.22: the name line and the meter either side of the middle)
         if (what == "title") { checkTitle(); return; }                                       // (4.2.24: a title in the name strip stays in view)
         if (what == "points") { checkPoints(); return; }                                     // (4.2.25: the points of a volume change)
@@ -4243,10 +4322,43 @@ private:
         auto pieces = [&] (const std::vector<EditRegion>& list, bool inARow)
         {
             std::vector<float> endOfLast (tracks.size(), 0.0f);                              // the level each row had at the end of the piece before (pieces in a row only)
-            for (auto& r : list)
+            // 4.2.39: a piece that is not in the part being drawn leaves nothing behind but the level each of its rows ends at - and that is asked
+            // for only by the next piece that IS drawn. Until now every piece of the edit was worked through at every drawing (its changes, the
+            // areas over it, the row of each of its files, its level at its start and end): 400 pieces for the thin strip the playing line
+            // leaves and moves to, at every refresh of the screen - half of what drawing the line cost. Now the pieces that are not drawn are
+            // passed over, and when one that is drawn comes, the levels the rows ended at are fetched from the pieces before it, the last
+            // first, until every row has its level (as a rule: from the one piece before). The same levels as working through them all gave.
+            size_t caughtUp = 0;                                                             // the pieces before this one have left their levels in endOfLast
+            std::vector<char> rowHas (tracks.size(), 0);
+            auto catchUp = [&] (size_t upTo)
             {
+                if (inARow && upTo > caughtUp)
+                {
+                    std::fill (rowHas.begin(), rowHas.end(), (char) 0);
+                    size_t left = rowHas.size();
+                    for (size_t j = upTo; j-- > caughtUp && left > 0;)
+                    {
+                        const auto& q = list[j];
+                        bool flat = q.gains.empty();                                         // (nothing of its own and nothing over it: 0 dB all the way)
+                        if (flat) for (auto& a : ed.areas) if (a.fade == 0 && a.to > q.startSample && a.from < q.endSample()) { flat = false; break; }
+                        for (size_t f = q.files.size(); f-- > 0;)                           // (the last file of a row is the one whose level stood, as below)
+                        {
+                            const int row = rowOf (q.files[f].trackId);
+                            if (row < 0 || rowHas[(size_t) row] != 0) continue;
+                            rowHas[(size_t) row] = 1; --left;
+                            endOfLast[(size_t) row] = flat ? 0.0f : played (q, f, q.length());
+                        }
+                    }
+                }
+                caughtUp = upTo;
+            };
+            for (size_t ri = 0; ri < list.size(); ++ri)
+            {
+                const auto& r = list[ri];
                 const int x0 = xOf ((double) r.startSample / rate), x1 = xOf ((double) r.endSample() / rate);
                 const bool seen = x1 >= clip.getX() - 160 && x0 <= clip.getRight() + 8;
+                if (! seen) continue;                                                        // (4.2.39: see catchUp)
+                catchUp (ri); caughtUp = ri + 1;                                             // (this piece leaves its own levels, below)
                 const juce::int64 len = r.length();
                 std::vector<juce::int64> at { 0, len };                                      // where the level can turn: each change's start and the end of its glide,
                 for (auto& gc : r.gains)                                                     // and where an area's fades begin and end
@@ -4791,39 +4903,18 @@ private:
         box from where the raise begins, through every piece that carries it, to the end of the glide that takes it back, round the tracks it
         raises. A later change that only brings it back is that box's fade out, and is not drawn on its own.
         Worked out again only when the edit has changed. */
-    struct OldChanges
-    {
-        using Key = std::pair<juce::Uuid, juce::int64>;                     // the piece, and where in it
-        std::map<Key, VolumeArea> areas;                                    // an old change -> the area it amounts to
-        std::set<Key> partOfAnother;                                        // a later change that is another one's way back
-    };
+    using OldChanges = volumeareas::LoneAreas;                               // (4.2.39: the working out is the core's, volumeareas::loneChangesAsAreas)
     mutable OldChanges oldChanges; mutable juce::uint64 oldChangesHash = 0; mutable bool oldChangesKnown = false;
     const OldChanges& oldChangesAsAreas (const EditDef& ed) const
     {
+        // 4.2.39: first, whether the edit has such a change at all (a look through the pieces' changes). It has none unless its volume changes
+        // were made before 3.50.0 - and then nothing more is asked. Until now the whole edit was hashed here (Project::undoHash: every piece,
+        // every file's path) at EVERY drawing of the timeline, to find out that nothing had changed: also for the thin strip the playing line
+        // leaves and moves to, at every refresh of the screen while the edit plays.
+        if (! volumeareas::hasLoneChange (ed)) { if (oldChangesKnown) { oldChanges = {}; oldChangesKnown = false; } return oldChanges; }
         const auto h = Project::undoHash (ed);
         if (oldChangesKnown && h == oldChangesHash) return oldChanges;
-        oldChangesKnown = true; oldChangesHash = h; oldChanges = {};
-        auto lone = [] (const GainChange& g) { return ! g.autoNorm && g.group.isEmpty() && ! (g.at == 0 && g.ramp == 0.0); };
-        bool any = false; for (auto& r : ed.regions) for (auto& g : r.gains) any = any || lone (g);
-        if (! any) return oldChanges;
-        for (size_t ri = 0; ri < ed.regions.size(); ++ri)
-            for (auto& g : ed.regions[ri].gains)
-            {
-                if (! lone (g)) continue;
-                const OldChanges::Key k { ed.regions[ri].id, g.at };
-                if (oldChanges.partOfAnother.count (k) != 0) continue;
-                EditDef probe = ed; probe.versions.clear();
-                VolumeArea a;
-                if (! volumeareas::takeOutLoneChange (probe, k.first, k.second, a) || a.isEmpty() || probe.regions.size() != ed.regions.size()) continue;
-                oldChanges.areas[k] = a;
-                for (size_t rj = ri; rj < ed.regions.size(); ++rj)                // what it took with it: the later changes that are in the pieces no more
-                    for (auto& g2 : ed.regions[rj].gains)
-                    {
-                        if (! lone (g2) || (rj == ri && g2.at <= g.at)) continue;
-                        bool still = false; for (auto& c : probe.regions[rj].gains) still = still || (c.at == g2.at && ! c.autoNorm && c.group.isEmpty());
-                        if (! still) oldChanges.partOfAnother.insert ({ ed.regions[rj].id, g2.at });
-                    }
-            }
+        oldChangesKnown = true; oldChangesHash = h; oldChanges = volumeareas::loneChangesAsAreas (ed);
         return oldChanges;
     }
     std::vector<GainUnit> gainUnits (const EditDef& ed, const std::vector<TrackDef>& tracks, double rate) const
@@ -7415,6 +7506,19 @@ bool EditWindowComponent::keyPressed (const juce::KeyPress& k)
 
 void EditWindowComponent::changeListenerCallback (juce::ChangeBroadcaster*) { refreshGuideButton(); repaint(); }
 
+int EditWindowComponent::takesInThisEdit (const EditDef& e)
+{
+    bool same = takesCount >= 0 && takesCounted.size() == e.regions.size();
+    for (size_t i = 0; same && i < e.regions.size(); ++i) same = takesCounted[i].first == e.regions[i].windowId && takesCounted[i].second == e.regions[i].takeName;
+    if (! same)
+    {
+        takesCounted.clear(); takesCounted.reserve (e.regions.size());
+        for (auto& r : e.regions) takesCounted.emplace_back (r.windowId, r.takeName);
+        takesCount = takesInEdit (e);
+    }
+    return takesCount;
+}
+
 void EditWindowComponent::timerCallback()
 { BusyLabel busyLabelHere ("the edit window's head keeping up (its timer)");
     if (auto* fc = juce::Component::getCurrentlyFocusedComponent(); fc != nullptr && isParentOf (fc)) app.setTransportHandler (this, [this] { togglePlay(); });
@@ -7447,7 +7551,7 @@ void EditWindowComponent::timerCallback()
         if (! leadInSecs.hasKeyboardFocus (true) && std::abs (leadInSecs.getText().getDoubleValue() - e->leadInSeconds) > 0.004) leadInSecs.setText (juce::String (e->leadInSeconds, 2), false);
     }
     if (auto* e = edit())
-        infoLabel.setText (juce::String (takesInEdit (*e)) + (takesInEdit (*e) == 1 ? " Take" : " Takes") + (e->overdubs.empty() ? juce::String() : ", " + juce::String ((int) e->overdubs.size()) + " overdub(s)") + ", " + formatTimeShort (e->lengthSeconds(), 0)
+        infoLabel.setText (juce::String (takesInThisEdit (*e)) + (takesInThisEdit (*e) == 1 ? " Take" : " Takes") + (e->overdubs.empty() ? juce::String() : ", " + juce::String ((int) e->overdubs.size()) + " overdub(s)") + ", " + formatTimeShort (e->lengthSeconds(), 0)
                            + (e->fixIn >= 0 ? "   [1] " + formatTimeShort (e->fixIn, 2) : juce::String())
                            + (e->fixOut >= 0 ? "   [2] " + formatTimeShort (e->fixOut, 2) : juce::String())
                            , juce::dontSendNotification);     // (4.1.0: the hint that followed - "click a join and press T ..." - was always cut short on this shared line: it is the line's tooltip now)
