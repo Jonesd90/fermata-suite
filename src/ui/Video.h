@@ -14,8 +14,8 @@ namespace td::video
     jobs. The lane itself is drawn and handled by the edit window (EditTimeline, EditWindow.cpp), like the guide's. fermata only. */
 
 inline juce::String windowKey (const juce::Uuid& editId) { return "video:" + editId.toString(); }
-constexpr int kLaneH = 72;          // the lane: 2 + the pictures (kPicH) + 2 + the camera's sound (kWaveH) + 2
-constexpr int kPicH = 48, kWaveH = 16;
+constexpr int kLaneH = 72;          // the lane: 2 + the pictures (48) + 2 + the camera's sound (kWaveH) + 2
+constexpr int kWaveH = 16;
 
 /** The small pictures along one video file: one every 'step' seconds from 0 (an empty Image where one could not be read). */
 struct Strip

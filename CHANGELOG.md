@@ -6,6 +6,116 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.2.40
+Built 24 December 2026 (the conversation for both programs; built with Claude Fable). The ninth and last part of the check of the whole
+program: clean-up.
+
+Asked for on 24 December 2026: "Carry on"
+
+**How it was.** The check of the whole program was asked for on 21 December ("... a really in-depth check of the code to see a few
+things: And left over old code that is no longer used that can be gotten rid of. Any potential errors or things that will cause
+conflicts, crashes, hangs or similar should be straightened out. Any slimlining of useful code ..."). Parts 1 to 7 (4.2.32 to 4.2.38)
+looked for the errors, part 8 (4.2.39) for what is slow. This part is the first of the three things asked for: old code that nothing
+uses any more, and the same code standing in two places. The plan's rule for it (`docs/CODE-SWEEP-BRIEF.md`, area I): nothing the
+program does may change at all.
+
+**How it was looked for.** Not by reading alone. Both programs were built here with every routine kept apart, and the linker was asked
+which of them the finished program does not contain: those nothing reaches. The sources were compiled a second time so that every
+routine written in them is kept, used or not, and the two lists compared: what is written and never used. Every name in the sources
+was counted (one that appears once is defined and never used); every setting that is written was matched with a place that reads
+it; and every block of code was compared with every other, to find the ones that are the same twice. Each thing found was then
+looked up by hand in all the code - also in the parts that are only built on Windows, which this machine's build does not see - and
+in the tests and the tools, before it was touched.
+
+### What was taken out (nothing used it)
+- **Left from things that are gone.** The window that drew coloured borders round the whole screen for talkback (the borders went
+  long ago; the window's code and its place in the program were still there). The bar for dragging two areas of the main window
+  apart. The remote control's old way of switching the coloured waveforms (its button has gone another way since 4.2.23), and the
+  Trim window's old way of asking for a piece to be played by its number (since 4.2.24 it hands over the piece itself). The
+  writing of a waveform's outline on the calling thread (since 4.2.8 it is written in the background). A setting written at every
+  export - the folder of the last export - that nothing has read for a long time.
+- **The Trim window's first way of not filling the undo history** (4.2.19: small changes went into the edit at once, marked "no
+  step yet"). Since 4.2.24 the Trim window works on a copy of its own and writes it back in one go, and nothing in the program has
+  marked a change that way since - only the test written for it still did. The two routines, the mark and the timer that went
+  with them are out, and so is that test (the tests of what the Trim window does now - its copy, its own undo, Write back - stay).
+- **Small routines nothing calls**, in fermata: two that put the Ctrl / Alt / Shift box's lines into one text, a width the three
+  recording lamps "would like" and one for the take-matching lamp, a look-up of a mixer strip in the edit window, which channels are
+  ticked and which hums are listed in two panels of the ReTouch window, the state of the time read-out, the main window as the
+  window-placing code knows it, a size of the video lane, and seven more of that kind in the audio code (the largest input a
+  rate converter can ask for, the two rates of the rate bridge, the cores set aside as they were asked for, a disc layout's length in
+  seconds, the factor of the true-peak meter, a spare limit in the file formats).
+- **Small routines only their own tests called**: the point of a volume change nearest a place (the edit window has its own),
+  "delete every render", the shuttle's speed as a text, a bar mark as a text. Each went with the one or two lines that tested it.
+- **In fermata:Live**: where a session's waveform ends and how coarse its overview is, the playback stream's rate and its count of
+  drop-outs (kept up to date and never asked for), the port of the link to the recorder, the last mix command, a field of the
+  second seat's key strokes, a name for files that no file was named by, and ten one-line questions nothing asks ("is it
+  connected", "is it listening", "is it open", a take's "still recording", and the like - the values behind them are all still
+  used where they are needed).
+- Two places in the ReHarmoniSer chose between a text and the same text.
+
+### The same code twice, now once
+- **Ctrl+Z and Ctrl+Y** were the same thirty lines twice, word for word but for which pile a step is taken from and which it goes
+  onto - every change to one had to be made to the other by hand. One body now. That the two were identical, and that the one
+  body is that body, was checked by program before it was changed; the undo tests (among them 200 runs of 25 operations on an
+  edit, each undone and redone all the way) pass as before.
+- **The mixer's two label looks** (the small sunk read-out, the tiny caption) stood in the mixer and again in the low-cut panel.
+- **Where a take's bars should be searched** stood in the versions window and again in the search it shares with the take window.
+- **fermata:Live's big black time display** was written out in the Primary's take window and again in the Fixer's, and the time
+  text under it likewise.
+- Each pair was compared by program first (the same but for names), and the windows were photographed before and after
+  (below).
+
+### Seen and left - with reasons
+- **The Noise-mode window and the ReTouch window share some twenty blocks of code** (the largest is the layout of the tabs' controls),
+  each written into its own window. Making them one means giving the two windows a common part: a rebuilding of two of the
+  largest files, of the kind the plan says to ask about first - like splitting `FixTools.cpp`, which was not done either. Say
+  the word and it is a build of its own.
+- The edit window and the take window have a handful of twin routines (scrolling to a time, the lasso's rectangle, the redraw
+  after waveforms arrive); fermata's and fermata:Live's main windows draw their strips alike. Two classes each time, not a helper.
+- **fermata:Live: a merged take's event is read in two places** (the Primary and the recorder window), by the same dozen lines.
+  No test reaches either, and the plan's rule here is "only where tests cover it": left, and noted as worth one shared routine
+  with a test of its own.
+- Routines only the tests use were kept where the tests need them to do their work (a save under another name, waiting for the
+  pre-roll memory, the text form of a window, a few counters).
+- The names with `rx` in them that now mean "a linked program" stay, as the plan says.
+
+### The tests
+- No new tests: nothing new can happen. Out of the tests went five lines with the four small routines only they called, and the
+  one test of the Trim window's old "no step yet" mark.
+
+### Checked here
+- **Both programs compiled whole, twice** (once plainly, once with the off-screen check in them): fermata's 58 files and
+  fermata:Live's 45, with no error. That is the first test of a clean-up: a routine taken out that something still called stops
+  the build. It did, once - one of the two video lane sizes was in use in the edit window, and was put back.
+- **The audio core rebuilt whole and its tests:** ALL TESTS PASSED.
+- **The same tests under the memory-error checker** (reads and writes outside a block, use after free, leaks, undefined
+  behaviour): the core tests, the stress test, the time formats, the remote control's hub and the ReHarmoniSer's two test
+  programs - 0 reports in each.
+- **The readers of files from outside, fed broken files:** 13 targets, 5,126,032 inputs, nothing found.
+- **Every window photographed in 4.2.39 and in this build** (the off-screen program, a 1920 x 1080 screen): fermata's 199 windows
+  and dialogs, 207 pictures. 150 of them are the same to the dot whenever the same program is run twice; all 150 are the same to
+  the dot in this build - the mixer (the label looks), the versions windows (where bars are searched) and the edit window
+  among them. The other 57 differ between two runs of one and the same program (a folder's path in a label, a
+  clock, waveforms still arriving); in this build they differ in the same places and nowhere else. The check's own report - which
+  window fits, which label is cut - is word for word the same. fermata:Live's 13 windows and dialogs: all 13 pictures the same to
+  the dot (the Primary's take window, with the big time displays, among them).
+- **The six pre-delivery checks, all run in full now that the check of the whole program is finished** (as asked on 23 December):
+  1. the compatibility check - passed; 2. fermata:Live's recorder tests - passed; 3. the Windows-only code compiled against
+  stand-ins - OK; 4. fermata:Live's recorder under the memory, the thread and the audio-thread checkers - 0 reports in each;
+  5. the whole set of test programs built and run from nothing (12 programs) - all passed; 6. the syntax of all 50 window files - clean.
+- The key map tests passed. The long session test (two simulated hours: 41 takes, 106 automatic saves, 13,979 undo ticks)
+  passed: no save failed, memory in the steady state grew by 0.19 MB.
+
+**Not checked here, and why:**
+- Nothing could be run on Windows. What was taken out was searched for in the Windows-only parts of the code by hand, and the
+  check that compiles those parts against stand-ins passed; a routine used only from somewhere this search could not see would stop
+  the Windows build with "not declared" at once, rather than change what the program does.
+- The Fixer of fermata:Live is not among the windows the off-screen check opens, so its big time display - now the shared
+  one - was compiled and compared as code (the two were the same but for the name), not photographed.
+- The off-screen check shows two labels cut on its test project, in 4.2.39 and in this build alike: the status line of "Find
+  other versions" when its text is at its longest, and an output's name in fermata:Live's mixer. Changing them would be a change
+  in what the program shows, which this part may not make; they are noted for a later build.
+
 ## 4.2.39
 Built 23 December 2026 (the conversation for both programs; built with Claude Fable). The eighth part of the check of the whole program:
 snappiness and a long session.

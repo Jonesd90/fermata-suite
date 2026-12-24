@@ -2620,6 +2620,87 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.2.40 - the fifth sweep, part 9: clean-up (24 December 2026, built with Fable)
+
+The rule of this part (`docs/CODE-SWEEP-BRIEF.md`, area I): no behaviour change at all. So nothing here is a fix, and nothing is
+new; the entry is a record of how unused code was found, what went, and what was seen and left - so that the next clean-up does
+not start from nothing. None of the harnesses is in the repository.
+
+How unused code was found (reading finds very little of it in 228,000 lines):
+- **The linker.** Both programs compiled here with `-O0 -ffunction-sections -fdata-sections`, linked with `--gc-sections`. Do NOT
+  read `--print-gc-sections`: it lists the duplicate COMDAT copies of every inline function and looks like thousands of unused
+  routines. Compare instead `nm` of all the objects (defined, `td::`) with `nm` of the finished program: what is in an object and
+  not in the program was reached by nothing. This finds unused NON-inline routines and unused classes.
+- **Inline routines** (most of this code is in headers) leave no trace when unused - the compiler never emits them. So every source
+  was compiled a second time with `-fkeep-inline-functions` (which emits every inline routine a file can see) and the symbols
+  compared with the first build's objects: defined in the second, emitted nowhere in the first = written and never used, by either
+  program. About 400 names; most are constructors, the off-screen check's `check...` routines, const / non-const twins, and
+  routines only the tests or only Windows call - each one was looked up by hand.
+- **Names that occur once** in src + tests + tools (a definition and no use), and names that occur only in src and tests.
+- **Settings**: every key written with `setValue` matched with a `getValue` / `get...Value` of the same key.
+- **The same code twice**: every run of 150 characters or more (blanks squeezed) that occurs in two places.
+- **Windows.** This rig's build does not compile `#if JUCE_WINDOWS` blocks, so a routine only they call looks unused. Every
+  candidate was grepped in all of src by name before it went. Kept for that reason: `crashreport::*`, `makeCorePlan`, `contains`,
+  `rxlink::numberAfter`, `makeFermataFileIcon`, `writeProjectIcon`.
+- The compiler at `-Wall -Wextra` over both programs: 15 `-Wmissing-field-initializers` (deliberate), one misleading indentation
+  (`ImportPlan.cpp`, split over two lines), one unused function that Windows uses. No commented-out code, no `#if 0`, no TODO.
+
+What went (nothing called it; grouped by why it was there):
+- Left from removed features: `TalkbackOverlay` (TalkbackGlow.h keeps `paintTalkbackGlow`), its member and include in AppContext;
+  `Divider` (MainWindow.h); `AppContext::setWaveColour (bool)`; the `playRegionOriginal (editId, regionId, ...)` overload;
+  `wavestore::saveThumbnail` (the background one stays); the setting `masterFolder` (written, never read).
+- **`Project::changedNoStep`, `changedLive`, `unsteppedChanges`, `Trail` / `trail` / `lastLiveSend`** - the 4.2.19 mechanism
+  for the Trim window's small changes. Since 4.2.24 (`TrimCopy.h`) the Trim window changes a copy and `writeBackEdit` puts it
+  into the project as one step; nothing in either program called either routine, so the mark was never set and the line in
+  `undo` / `redo` that looked at it never fired. Only the 4.2.19 test section did. All of it is out, with that section.
+  `markDirtyForUndo` (the mastering window, the take window's marks) stays.
+- Accessors and small helpers nothing called - fermata UI: `RecordLamps::idealWidth`, `TakeMatchLamp::idealWidth`, `hintsText`
+  (both windows), `EditTimeline::stripOf`, `kPicH` / `kWaveH`, `PictureChannelsPanel::chosen`, `HumPanel::hums`,
+  `TimeReadout::getState`, `windowplace::Tracker::mainWindow`. Core: `CoreReservation::settings`, `RateConverter::maxInputFor`,
+  `RateBridge::projectRate` / `deviceRate`, `PqLayout::totalSeconds`, `TruePeak::oversample`, `keepWithin` (AudioFormats.h).
+  fermata:Live: `PeakStore::coarseFactor` / `fineEnd` / `highest`, `StreamClient::deviceRate` / `underruns` (and the two members the
+  credit packet filled for them), `Player::underruns` / `isConnected`, `RecorderLink::portNumber` / `isConnected`,
+  `RecorderService::lastMixText`, `SecondSeat::Stroke::juceMods`, `kFileName` (Main.cpp), `RawWavReader::isOpen` / `numChannels` /
+  `sampleRate`, `ChunkTimeline::sampleRate`, `DeskCaption::setText`, `StreamServer::isListening`, `StationTake::recording`,
+  `StationModel::findTrack`.
+- Called only by their own tests, and gone with those lines: `VolumeArea::pointNear`, `MasterRenders::clearAll`,
+  `shuttle::speedText`, `barMarkText` (two overloads).
+
+One copy where there were two (each pair compared by a script first: identical once the differing names are replaced):
+- `Project::undo` / `redo` -> `takeStep (from, to, liveTake)`. The two bodies differed ONLY in which stack is popped and which is
+  pushed. If they ever have to differ, give `takeStep` a flag - do not copy the body again.
+- `MixerWindow.cpp` `styleField` / `styleCaption` forward to `lcui::field` / `lcui::caption` (LowCutPanel.h).
+- `VersionsWindow.h` `searchSpan` forwards to `takeversions::searchSpan` (VersionSearch.h).
+- fermata:Live: `TimeBox` (was in PrimaryTakeWindow.cpp, and as `FixerTimeBox` in FixerWindow.cpp) is in LiveTakeView.h;
+  FixerWindow's `hmsF` forwards to `TakeLayout::hmsText`.
+
+Seen and left (leads for another day - each needs a decision or a test first):
+- **FixToolsEdits.cpp (the Noise-mode window) and SpectralWindow.h (the ReTouch window): about 20 identical blocks**, the largest
+  1,161 characters (the tabs' controls laid out). One copy means a common base for the two windows; ask first, as for splitting
+  `FixTools.cpp`.
+- EditWindow / TakeWindow twins: `scrollTo`, `lassoRect`, `syncRedraw`, `checkKeys`, `transportKey`. The two programs' main
+  windows paint their strips alike. `panText` is in MixerWindow.cpp (ChannelStrip) and Surface.cpp.
+- fermata:Live: the `registerTake` event is parsed by the same dozen lines in PrimaryApp.cpp and RecorderWindow.cpp. No test
+  reaches either: one shared routine WITH a test would be the right change, and is a change of its own.
+- `RawWavReader::rate` (ChunkTimeline.h) is read from the file's header and no longer asked for by anyone; left where the header
+  is parsed.
+- Tests-only routines kept because the tests do their work through them: `Project::keepWindow`, `editForWindow`, `saveAs`,
+  `undoText`, `takematch::analyseRange`, `AudioEngine::waitForPreRoll`, `setBackupMaxLag`, the one-operation overloads of
+  `fixWholeFile` / `fixPiece` / `learnDenoise`, `mixerHelperLimit`, `LoudnessMeter::gainToTarget`, `LiveRecorder::ringChannels` /
+  `bufferSamples` / `primary`, `MonitorMix::routesInUse`, `StreamClient::currentGeneration` / `isConnected`.
+- Off-screen-check-only routines kept: every `check...`, `hintBounds`, `stillSquashed` and their like.
+- The `rx` names that now mean "a linked program" stay (the brief says so).
+
+Checks (all on the final code): both programs compiled whole twice (the first build caught the one wrong removal: `video::kWaveH`
+is used by EditWindow.cpp - `kPicH` is not - and went back); core tests; `tool-checks.sh asan` 0 reports in six programs; fuzz
+13 targets, 5,126,032 inputs, nothing; `fit-check.sh` at 1920x1040 against the 4.2.39 binary: 207 pictures, of which 150 are
+steady between two runs of ONE binary (the rest carry a temp folder's path, a clock or waveforms still loading - compare two
+"before" runs first, or 57 false alarms follow) and all 150 identical; the reports identical; fermata:Live (`FIT_PROGRAM=live`,
+built from a `git archive` of origin for the "before") 13 of 13 identical; the six pre-delivery checks all passed; key map; long
+session (2.01 h, 106 saves, +0.19 MB). The check's report has, before and after, two cut labels on the test project: the
+"Find other versions" status line (needs 751 px, has 690) and an output name in fermata:Live's mixer list (needs 122, has 106).
+Not touched in a no-behaviour-change build.
+
 ## 4.2.39 - the fifth sweep, part 8: snappiness and a long session (23 December 2026, built with Fable)
 
 How it was measured (none of the harnesses is in the repository; they are a page each to write again):

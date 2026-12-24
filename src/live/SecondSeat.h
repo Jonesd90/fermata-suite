@@ -89,7 +89,7 @@ private:
     {
         int device = 0; bool keyboard = false;
         unsigned short state = 0, flags = 0, code = 0; short rolling = 0; int x = 0, y = 0;
-        int juceKey = 0; juce::juce_wchar juceChar = 0; int juceMods = 0;        // (the Linux test feed: a key already mapped)
+        int juceKey = 0; juce::juce_wchar juceChar = 0;                          // (the Linux test feed: a key already mapped)
     };
     class PointerWindow;
     class SeatList;

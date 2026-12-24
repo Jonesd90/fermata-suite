@@ -3,7 +3,6 @@
 #include "../core/EditVersions.h"
 #include "../core/Ravenna.h"
 #include "TakeDisplay.h"
-#include "TalkbackGlow.h"
 #include "BusyWindow.h"
 #include "Video.h"
 #include "TimeReadout.h"
@@ -203,7 +202,6 @@ AppContext::~AppContext()
     *anemanAlive = false;
     preampTicker.stopTimer();
     talkbackPoller.stopTimer();
-    talkbackOverlay.reset();
     engine.setCrMic (false); engine.setTalkbackPlayback (false);
     takeDisplayHub.reset();
     project.structure.removeChangeListener (this);
@@ -378,7 +376,6 @@ void AppContext::applyTalkback()
     engine.setCrMic (crMicOpen());
     engine.setTalkbackPlayback (tbPlaybackOn());
     // (the coloured borders that used to flash round the screen are gone: Pre-Rec, C-R and P-B are shown as squares in the menu bar)
-    talkbackOverlay.reset();
 }
 
 void AppContext::changeListenerCallback (juce::ChangeBroadcaster* source)
@@ -1172,12 +1169,6 @@ void AppContext::refreshAnyWaveColour()
         }
     waveColour = any;
     engine.setLiveFeeds (waveColour || tuningShow);                       // (takes started from now on are coloured while they record, if a window shows colours)
-}
-
-void AppContext::setWaveColour (bool on)
-{
-    const auto id = counterTakeWindow();
-    if (! id.isNull()) setWaveColourOn (id, on);
 }
 
 void AppContext::showArrivedColours()
@@ -3159,15 +3150,6 @@ juce::String AppContext::playRenders (const std::vector<RenderPlayItem>& items, 
     auto err = engine.startPlayback (std::move (session), false);
     if (err.isEmpty()) playInfo = { PlayInfo::Kind::Other, juce::Uuid::null(), token, (double) a / rate };
     return err;
-}
-
-juce::String AppContext::playRegionOriginal (const juce::Uuid& editId, const juce::Uuid& regionId, juce::int64 fromSample, juce::int64 toSample)
-{
-    auto* e = project.findEdit (editId);
-    if (e == nullptr) return "That edit no longer exists";
-    auto* r = e->find (regionId);
-    if (r == nullptr) return "That piece no longer exists";
-    return playRegionOriginal (editId, *r, fromSample, toSample);
 }
 
 juce::String AppContext::playRegionOriginal (const juce::Uuid& editId, const EditRegion& piece, juce::int64 fromSample, juce::int64 toSample, bool dead)

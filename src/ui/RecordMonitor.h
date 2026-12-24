@@ -35,8 +35,6 @@ public:
         startTimerHz (5);
         refresh();
     }
-    /** The width the three lamps want for a given height. */
-    static int idealWidth (int height) { return 3 * lampWidth (height) + 2 * kGap; }
     static constexpr int kGap = 3;
     static int lampWidth (int height) { return juce::jmax (72, height * 3); }
 

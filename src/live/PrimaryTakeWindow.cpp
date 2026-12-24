@@ -15,27 +15,6 @@ namespace td::live
 {
 static juce::String hms (double seconds, bool ms = true) { return TakeLayout::hmsText (seconds, ms); }
 
-/** The big black display: a caption over the time. */
-class TimeBox final : public juce::Component
-{
-public:
-    explicit TimeBox (juce::String cap, float size = 34.0f) : caption (std::move (cap)), fontSize (size) {}
-    void set (const juce::String& t, juce::Colour c = juce::Colours::white) { if (t != text || c != colour) { text = t; colour = c; repaint(); } }
-    void setCaption (const juce::String& c) { if (c != caption) { caption = c; repaint(); } }
-    void paint (juce::Graphics& g) override
-    {
-        auto r = getLocalBounds().toFloat();
-        g.setColour (juce::Colour (0xff0a0e13)); g.fillRoundedRectangle (r, 4.0f);
-        g.setColour (theme::border); g.drawRoundedRectangle (r.reduced (0.5f), 4.0f, 1.0f);
-        g.setColour (theme::dimText); g.setFont (juce::FontOptions (10.0f, juce::Font::bold));
-        g.drawText (caption, getLocalBounds().reduced (8, 3).removeFromTop (12), juce::Justification::centredLeft, false);
-        g.setColour (colour); g.setFont (juce::Font (theme::figureFont (fontSize)));
-        g.drawFittedText (text, getLocalBounds().reduced (8, 2).withTrimmedTop (12), juce::Justification::centred, 1, 0.6f);
-    }
-private:
-    juce::String caption, text; juce::Colour colour { juce::Colours::white }; float fontSize;
-};
-
 /** The flags, newest first, with their notes and the Fixer's replies (the Primary reads the replies here): the session's, and those the project
     already has from earlier sessions (its take window's flag markers). */
 class FlagList final : public juce::Component, private juce::ListBoxModel

@@ -15,35 +15,7 @@ namespace td::live
 {
 static juce::var obj() { return juce::var (new juce::DynamicObject()); }
 static void put (juce::var& o, const juce::Identifier& k, const juce::var& v) { o.getDynamicObject()->setProperty (k, v); }
-static juce::String hmsF (double seconds, bool ms = true)
-{
-    if (seconds < 0.0) seconds = 0.0;
-    const auto total = (juce::int64) std::floor (seconds);
-    juce::String t = juce::String ((int) (total / 3600)).paddedLeft ('0', 2) + ":" + juce::String ((int) ((total / 60) % 60)).paddedLeft ('0', 2) + ":" + juce::String ((int) (total % 60)).paddedLeft ('0', 2);
-    if (ms) t << "." << juce::String ((int) std::floor ((seconds - (double) total) * 1000.0)).paddedLeft ('0', 3);
-    return t;
-}
-
-/** A black display with a caption over a time (as the Primary's take window). */
-class FixerTimeBox final : public juce::Component
-{
-public:
-    explicit FixerTimeBox (juce::String cap, float size) : caption (std::move (cap)), fontSize (size) {}
-    void set (const juce::String& t, juce::Colour c = juce::Colours::white) { if (t != text || c != colour) { text = t; colour = c; repaint(); } }
-    void setCaption (const juce::String& c) { if (c != caption) { caption = c; repaint(); } }
-    void paint (juce::Graphics& g) override
-    {
-        auto r = getLocalBounds().toFloat();
-        g.setColour (juce::Colour (0xff0a0e13)); g.fillRoundedRectangle (r, 4.0f);
-        g.setColour (theme::border); g.drawRoundedRectangle (r.reduced (0.5f), 4.0f, 1.0f);
-        g.setColour (theme::dimText); g.setFont (juce::FontOptions (10.0f, juce::Font::bold));
-        g.drawText (caption, getLocalBounds().reduced (8, 3).removeFromTop (12), juce::Justification::centredLeft, false);
-        g.setColour (colour); g.setFont (juce::Font (theme::figureFont (fontSize)));
-        g.drawFittedText (text, getLocalBounds().reduced (8, 2).withTrimmedTop (12), juce::Justification::centred, 1, 0.6f);
-    }
-private:
-    juce::String caption, text; juce::Colour colour { juce::Colours::white }; float fontSize;
-};
+static juce::String hmsF (double seconds, bool ms = true) { return TakeLayout::hmsText (seconds, ms); }      // (4.2.40 / 0.10.69: the same lines stood here again)
 
 /** What one ReTouch try needs, gathered on the message thread; the work reads the audio itself (its own readers) on the job's thread. */
 struct FixTry
@@ -1349,7 +1321,7 @@ private:
     juce::ToggleButton followBtn { "Follow Primary" }, tellPrimary { "Tell the Primary" };
     juce::TextEditor delayBox, fixNote;
     IconButton backBtn, playBtn, fwdBtn;
-    FixerTimeBox playhead { "PLAYHEAD  H : M : S . MS", 30.0f }, behind { "BEHIND LIVE", 26.0f };
+    TimeBox playhead { "PLAYHEAD  H : M : S . MS", 30.0f }, behind { "BEHIND LIVE", 26.0f };
     juce::TextButton noteBtn { "Note [N]" }, todBtn { "Time of day" };
     juce::Label nameLabel;
     juce::TextEditor nameBox;

@@ -449,8 +449,6 @@ bool CoreReservation::supported() const noexcept
 
 const std::vector<CpuCore>& CoreReservation::cores() const noexcept { return impl->coreList; }
 
-CoreReservationSettings CoreReservation::settings() const { return impl->current; }
-
 void CoreReservation::configure (const CoreReservationSettings& s)
 {
     impl->current = s;

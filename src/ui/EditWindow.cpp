@@ -1173,7 +1173,6 @@ public:
 public:
     /** For tools/fit-check: the box as the keys 'bits' would show it (0: hidden), and what it says. */
     void showHintsFor (int bits) { shownMods = bits; fitHold = bits != 0; placeHintBox(); }
-    juce::String hintsText() const { return hintBox.isVisible() ? modhint::keysText (hintBox.keysShown()) + ": " + hintBox.linesShown().joinIntoString (" | ") : juce::String(); }
     juce::Rectangle<int> hintBounds() const { return hintBox.isVisible() ? hintBox.getBounds() : juce::Rectangle<int>(); }
     bool fitHold = false;                                // (for tools/fit-check: the box stays as asked for, though no key is held)
     juce::StringArray modifierHints (int bits) const
@@ -2824,11 +2823,6 @@ private:
     }
     juce::Rectangle<int> muteRect (int sx, int rowTop) const { return headRow (sx, rowTop).mute; }      // (4.1.0: TrackHead.h; 4.2.22: where the name line is now)
     juce::Rectangle<int> soloRect (int sx, int rowTop) const { return headRow (sx, rowTop).solo; }
-    StripState* stripOf (const juce::Uuid& trackId) const
-    {
-        auto* m = mixerFor (juce::Uuid::null());
-        return m != nullptr ? m->stripFor (trackId) : nullptr;
-    }
     /** The mute / solo flags and meter values of a row: an audio track's strip, an Int Bus's strip, or a VCA (which has no meter). */
     struct MsRef { Flag* mute = nullptr; Flag* solo = nullptr; Param* pkL = nullptr; Param* pkR = nullptr; bool pkTake = false; };
     MsRef msOf (const juce::Uuid& id) const

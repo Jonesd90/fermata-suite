@@ -482,16 +482,6 @@ struct VolumeArea
         if (shapes.empty()) { db.clear(); return; }
         fit();
     }
-    /** The point of a track nearest 'at', no further from it than 'within' samples: its place in the track's points, or -1. */
-    int pointNear (const juce::Uuid& track, juce::int64 at, juce::int64 within) const noexcept
-    {
-        const auto* sh = shapeOf (track);
-        if (sh == nullptr) return -1;
-        int best = -1; juce::int64 bestD = within + 1;
-        for (size_t i = 0; i < sh->size(); ++i)
-            if (const auto d = std::abs ((*sh)[i].at - at); d < bestD) { bestD = d; best = (int) i; }
-        return best;
-    }
     /** A new point on a track's line at 'at', at the level the line has there (so nothing is heard of it until it is moved). The change is
         made drawn first. Its place in the track's points; -1: the change is not on that track, or 'at' is not inside its points. ('key': the
         number it gets - 0: one no point has yet.) */

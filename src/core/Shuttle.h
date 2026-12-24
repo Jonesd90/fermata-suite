@@ -42,12 +42,5 @@ inline float turned (float pointer, float wasRaw, float nowRaw) noexcept
     while (d < -180.0f) d += 360.0f;
     return juce::jlimit (-kFullDeg, kFullDeg, pointer + d);
 }
-
-/** "x0.25", "x1.00", "x4.00" - and which way; "stopped" at 0. */
-inline juce::String speedText (float speed)
-{
-    if (speed == 0.0f) return "stopped";
-    return juce::String (speed < 0.0f ? "<<  x" : ">>  x") + juce::String (std::abs (speed), 2);
-}
 } // namespace shuttle
 } // namespace td

@@ -18,7 +18,7 @@
 
     Now the Trim window takes a copy of the edit when it opens (and again after each Write Back) and everything in it - the drags, the typed
     lengths, the levels, what the audition plays, the waveforms - is that copy. This file is the part of it with no window in it:
-      - settle: a copy brought up to date after a change, as Project::changedNoStep does for the edits in the project;
+      - settle: a copy brought up to date after a change, as Project::changed does for the edits in the project;
       - Steps:  the Trim window's own Ctrl+Z / Ctrl+Y - the copy as it was after each adjustment. Nothing of it is in the project's history.
     Project::writeBackEdit puts the copy into the live edit (one undo step, made by the caller). */
 namespace td
@@ -26,7 +26,7 @@ namespace td
 namespace trimcopy
 {
 /** After one of the trim's changes to its copy: the pieces' edges at the edit points, the automation's points where their pieces are, the
-    levels that glide back worked out again - what Project::changedNoStep did when the change was made in the project's own edit. */
+    levels that glide back worked out again - what Project::changed does when a change is made in the project's own edit. */
 inline void settle (EditDef& e)
 {
     e.commitAllJoins();

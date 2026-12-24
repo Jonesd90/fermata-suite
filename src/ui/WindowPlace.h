@@ -82,7 +82,6 @@ public:
         if (auto* m = main.getComponent(); usable (m) && m != notThis) return m;
         return nullptr;
     }
-    juce::Component* mainWindow() const { return main.getComponent(); }
 
 private:
     Tracker() = default;

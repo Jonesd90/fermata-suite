@@ -378,13 +378,6 @@ void MasterRenders::removeTemps() const
     for (auto& f : dir.findChildFiles (juce::File::findFiles, false, "mrtmp-*")) f.deleteFile();
 }
 
-void MasterRenders::clearAll()
-{
-    const juce::ScopedLock sl (storeLock());
-    for (auto& f : dir.findChildFiles (juce::File::findFiles, false, "*.wav")) f.deleteFile();
-    dir.getChildFile ("renders.json").deleteFile();
-}
-
 // ----------------------------------------------------------------------------- the batch
 MasterRenderBatch::MasterRenderBatch (const Project& live, const std::vector<juce::Uuid>& editIds, const RenderParams& rp, bool force,
                                       const std::vector<juce::Uuid>& stemIds, const juce::File& stemFolder, bool keepSurroundStems, bool stemsOnly)

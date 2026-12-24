@@ -20,6 +20,11 @@ The history:
 - First sweep: areas A-F, versions 3.1.2 to 3.1.7 (26 October 2026), everything up to 3.1.1.
 - Second sweep: areas A-E, 3.18.2 / 3.18.3, everything up to 3.18.1; then the clean-up 3.18.5 and 3.18.6.
 - Third sweep: all nine areas at once (3.27.1, 3 November 2026), everything up to 3.27.0 - the findings and what was checked are in the 3.27.1 section of `docs/DEVELOPMENT-NOTES.md`. A fourth sweep starts from there (and from the "Not fuzzed" list in that section).
+- Fourth sweep: areas A-C in 3.46.1, D-I in 3.47.0 (9 and 10 November 2026), everything up to 3.46.0.
+- Fifth sweep: all nine areas, one build each - A 4.2.32, B 4.2.33, C 4.2.34, D 4.2.35, E 4.2.36, F 4.2.37, G 4.2.38, H 4.2.39, I 4.2.40
+  (21 to 24 December 2026), everything up to 4.2.31, fermata:Live with it. Each area's findings, what was read and found sound, and the
+  leads it left ("seen and left") are in that version's section of `docs/DEVELOPMENT-NOTES.md`; how areas H and I were measured and
+  searched is described there too (the harnesses are not in the repository). A sixth sweep starts from those sections.
 - 3.19.0 to 3.27.0 were first swept in 3.27.1 - **the closest look inside their areas** when the next sweep comes round again:
   - 3.19.0 save this window / the quit list; 3.20.0 the Trim window scroll bar and Match edit; 3.21.x N and V bar keys, the quit list's mixer comparison;
   - 3.22.0 / 3.24.0 sending to linked programs (RX, Melodyne): `RxLink.*`, `RxWatch.h`, `WaitingPiece::rx` / `program`, `RegionFile::rxFrom`, `Project::rxSeen`, the once-a-second watcher, Export for Processing's menu;

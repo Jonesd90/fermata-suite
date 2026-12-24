@@ -51,9 +51,6 @@ public:
         blockAlign = channels * (bits / 8);
         return true;
     }
-    bool isOpen() const noexcept            { return in != nullptr; }
-    int numChannels() const noexcept        { return channels; }
-    double sampleRate() const noexcept      { return rate; }
     /** The frames in the file now (it may still be growing). */
     juce::int64 frames() const              { return in == nullptr || blockAlign <= 0 ? 0 : juce::jmax<juce::int64> (0, (file.getSize() - dataStart) / blockAlign); }
     /** Frames [from, from + n) of channel 'channel' (or all channels into dest[0..channels-1] when channel < 0) as floats; what is not in the
@@ -121,7 +118,6 @@ public:
     }
     bool valid() const noexcept             { return haveIndex; }
     const SessionIndex& sessionIndex() const noexcept { return index; }
-    double sampleRate() const noexcept      { return index.sampleRate; }
 
     /** One session track's channels for the timeline's samples [start, start + n): dest[c] for each of its channels (n floats each). Silence where
         nothing is there. Returns true if any of it was audio. */

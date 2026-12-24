@@ -10,6 +10,7 @@
 #include "../core/AudioOps.h"
 #include "WaveStore.h"
 #include "TakeMatchService.h"
+#include "VersionSearch.h"
 #include "../core/Playback.h"
 #include <set>
 #include <deque>
@@ -594,12 +595,7 @@ private:
     }
     /** Where in a take with these bars bars lo..hi should be (seconds), with room either side for the bars not being evenly spread: two bars, plus a
         twentieth of the take's music, plus two seconds. */
-    static void searchSpan (const takematch::BarMap& m, int lo, int hi, double& from, double& to)
-    {
-        const double margin = 2.0 * m.barLength() + 0.05 * (m.to - m.from) + 2.0;
-        from = m.timeOf (juce::jmax (lo, m.barIn)) - margin;
-        to = m.timeOf (juce::jmin (hi, m.barOut) + 1) + margin;
-    }
+    static void searchSpan (const takematch::BarMap& m, int lo, int hi, double& from, double& to) { takeversions::searchSpan (m, lo, hi, from, to); }     // (4.2.40: the same lines stood here; VersionSearch.h has them)
 
     /** Every take of the window: its versions, its possible ones, or a pending row. Called again by the timer while takes are still being analysed. */
     void search()

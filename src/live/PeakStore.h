@@ -19,7 +19,6 @@ public:
     }
     int channels() const noexcept          { return numCh; }
     int samplesPerPoint() const noexcept   { return spp; }
-    int coarseFactor() const noexcept      { return coarseK; }
     /** Changes whenever the store is cleared (a new session): a drawing cache keyed on it knows to start again. */
     int changeCount() const noexcept       { return generation; }
     /** Goes up with every add (a view repaints when it changes). */
@@ -45,9 +44,7 @@ public:
             }
             if (! b.has[(size_t) at]) { b.has[(size_t) at] = 1; ++b.count; }
         }
-        if (! coarseLevel) highest = juce::jmax (highest, first + n);
     }
-    juce::int64 fineEnd() const noexcept   { return highest; }
 
     /** The lowest and highest sample of channel ch over the timeline's samples [s0, s1) (-1 .. 1). The fine points where they are here, the
         coarse ones for a stretch that has none and is long enough for them. False: nothing known there. */
@@ -143,7 +140,6 @@ private:
 
     int numCh = 0, spp = 512, coarseK = 16, generation = 0;
     juce::uint32 adds = 0;
-    juce::int64 highest = 0;
     Level fine, coarse;
 };
 } // namespace td::live

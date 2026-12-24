@@ -32,25 +32,4 @@ inline void paintTalkbackGlow (juce::Graphics& g, juce::Rectangle<float> area, b
         }
     }
 }
-
-/** A see-through window laid over one whole display that draws only the talkback borders. Mouse clicks go straight through it. */
-class TalkbackOverlay : public juce::Component, private juce::Timer
-{
-public:
-    TalkbackOverlay (std::function<bool()> cr, std::function<bool()> tb, juce::Rectangle<int> area) : crFn (std::move (cr)), tbFn (std::move (tb))
-    {
-        setInterceptsMouseClicks (false, false);
-        setOpaque (false);
-        setBounds (area);
-        addToDesktop (juce::ComponentPeer::windowIgnoresMouseClicks | juce::ComponentPeer::windowIsTemporary);
-        setAlwaysOnTop (true);
-        setVisible (true);
-        setBounds (area);
-        startTimerHz (30);
-    }
-    void paint (juce::Graphics& g) override { paintTalkbackGlow (g, getLocalBounds().toFloat().reduced (0.5f), crFn(), tbFn()); }
-private:
-    void timerCallback() override { repaint(); }
-    std::function<bool()> crFn, tbFn;
-};
 } // namespace td

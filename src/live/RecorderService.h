@@ -140,7 +140,6 @@ private:
     StreamServer streams;                                       // 0.3.0: the stations' playback (the control port + 1)
     PeakTap peakTap;                                            // 0.3.0: the waveform of the session, for the stations
     int controlPort = kDefaultPort;
-    juce::String lastMixText;                                   // (the last "mix" command, so a window that comes back can be told what is sounding)
     juce::String projectName, windowName; juce::File projectFolder;
     std::vector<juce::File> backupRoots;
     int preTakeSeconds = 120;

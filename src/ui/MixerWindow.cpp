@@ -64,30 +64,10 @@ void fitStrip (StripLayout& L, int h, int faderPref)
     L.topScroll = juce::jlimit (0, L.maxScroll(), L.topScroll);
 }
 
-/** A small recessed read-out field (peak value, fader value, pan position). */
-void styleField (juce::Label& l, float size = 10.0f, bool bold = true)
-{
-    const auto& t = mixTheme();
-    l.setFont (juce::FontOptions (size, bold ? juce::Font::bold : juce::Font::plain));
-    l.setJustificationType (juce::Justification::centred);
-    l.setColour (juce::Label::backgroundColourId, t.field);
-    l.setColour (juce::Label::outlineColourId, t.line);
-    l.setColour (juce::Label::textColourId, t.text);
-    l.setBorderSize (juce::BorderSize<int> (0, 1, 0, 1));
-    l.setMinimumHorizontalScale (0.8f);
-    l.setInterceptsMouseClicks (false, false);
-}
-
-/** A tiny caption (no background). */
-void styleCaption (juce::Label& l, const juce::String& text, juce::Justification j = juce::Justification::centredLeft)
-{
-    l.setText (text, juce::dontSendNotification);
-    l.setFont (juce::FontOptions (8.5f, juce::Font::bold));
-    l.setColour (juce::Label::textColourId, mixTheme().dim);
-    l.setJustificationType (j);
-    l.setMinimumHorizontalScale (0.8f);
-    l.setInterceptsMouseClicks (false, false);
-}
+/** A small recessed read-out field (peak value, fader value, pan position), and a tiny caption (no background). The looks themselves are
+    lcui::field and lcui::caption (LowCutPanel.h): until 4.2.40 the same lines stood here a second time. */
+void styleField (juce::Label& l, float size = 10.0f, bool bold = true) { lcui::field (l, size, bold); }
+void styleCaption (juce::Label& l, const juce::String& text, juce::Justification j = juce::Justification::centredLeft) { lcui::caption (l, text, j); }
 
 /** A small arrow button beside the fader reading: the down arrow on its left and the up arrow on its right move the fader 1 dB in the direction they
     point. Held down, it repeats. */

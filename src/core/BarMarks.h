@@ -41,9 +41,6 @@ inline juce::String ordinal (int n)
     const char* end = tens == 1 ? "th" : ones == 1 ? "st" : ones == 2 ? "nd" : ones == 3 ? "rd" : "th";
     return juce::String (n) + end;
 }
-/** What a bar mark shows: "40", or "40 - 2nd time". */
-inline juce::String barMarkText (int bar, int repeat) { return juce::String (bar) + (repeat > 0 ? " - " + ordinal (repeat) + " time" : juce::String()); }
-inline juce::String barMarkText (const BarMark& m) { return barMarkText (m.bar, m.repeat); }
 
 inline BarMark* findBarMark (std::vector<BarMark>& list, const juce::Uuid& id) { for (auto& m : list) if (m.id == id) return &m; return nullptr; }
 inline const BarMark* findBarMark (const std::vector<BarMark>& list, const juce::Uuid& id) { for (auto& m : list) if (m.id == id) return &m; return nullptr; }

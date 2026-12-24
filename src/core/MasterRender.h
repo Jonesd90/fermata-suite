@@ -58,8 +58,6 @@ public:
     bool setUsePrevious (const juce::Uuid& editId, bool on);
     /** The next check says Stale, so the Edit is rendered again (into the older slot, as always). */
     void markStale (const juce::Uuid& editId);
-    /** Deletes every render. */
-    void clearAll();
     void removeTemps() const;
     const juce::File& folder() const { return dir; }
 

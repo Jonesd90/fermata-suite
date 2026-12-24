@@ -2584,7 +2584,7 @@ int main()
         {
             const auto pl = A().pointsOf (tA, 48000.0);
             CHECK (pl.size() == 4 && pl[0].at == S * 4 && pl[0].db == 0.0f && pl[1].at == S * 5 && pl[1].db == -12.0f && pl[2].at == S * 12 && pl[2].db == -12.0f && pl[3].at == S * 14 && pl[3].db == 0.0f);
-            CHECK (! A().drawn() && A().shapes.empty() && A().pointsOf (juce::Uuid(), 48000.0).empty() && A().pointNear (tA, S * 5, 100) == -1);
+            CHECK (! A().drawn() && A().shapes.empty() && A().pointsOf (juce::Uuid(), 48000.0).empty());
         }
         // ---- made drawn: every track gets them, and not one sample plays differently
         std::vector<float> plainA; for (juce::int64 t = S * 3; t < S * 15; t += 997) plainA.push_back (E().areaGainAt (tA, t));
@@ -2632,7 +2632,6 @@ int main()
             CHECK (A().addPoint (tA, S * 2, 48000.0) == -1 && A().addPoint (tA, S * 14, 48000.0) == -1 && A().addPoint (juce::Uuid(), S * 9, 48000.0) == -1 && A().shapeOf (tA)->size() == 5);
             A().movePoint (tA, ni, S * 9, 3.0f);                                          // a bump up in the middle of the dip
             CHECK (dbNear (E().areaGainAt (tA, S * 9), 3.0f) && dbNear (E().areaGainAt (tB, S * 9), -12.0f) && A().dbOf (tA) == -12.0f);
-            CHECK (A().pointNear (tA, S * 9 + 100, 200) == ni && A().pointNear (tA, S * 9 + 300, 200) == -1 && A().pointNear (tB, S * 9, 200) == -1);
             // it plays: through the pieces, across the join at 10 s, each track its own
             const auto segs = segmentsForEdit (q, E());
             auto heard = [&] (const juce::Uuid& track, juce::int64 t)
@@ -2933,7 +2932,6 @@ int main()
         CHECK (turned (0.0f, 10.0f, 40.0f) == 30.0f && turned (160.0f, 160.0f, 175.0f) == 170.0f);
         CHECK (turned (170.0f, 175.0f, -175.0f) == 170.0f);                                  // on past 6 o'clock: still full speed FORWARDS
         CHECK (turned (170.0f, -175.0f, 170.0f) == 155.0f && turned (-170.0f, -175.0f, 175.0f) == -170.0f);
-        CHECK (speedText (0.0f) == "stopped" && speedText (0.5f).contains ("x0.50") && speedText (-2.0f).contains ("<<"));
 
         // ---- a file whose every sample says where it is (sample i = i / 1,000,000): the stretch 1 s .. 5 s of it in memory
         const auto ramp = tmp.getChildFile ("shuttle_ramp.wav");
@@ -5293,8 +5291,7 @@ int main()
                 CHECK (st.check (id, "d").file.getFileName().endsWith ("-A.wav") && st.folder().findChildFiles (juce::File::findFiles, false, "*.wav").size() == 2);
                 CHECK (st.setUsePrevious (id, true) && st.check (id, "zzz").state == MasterRenders::State::Previous && st.check (id, "zzz").file.loadFileAsString() == "c");
                 CHECK (st.setUsePrevious (id, false) && st.check (id, "d").state == MasterRenders::State::Ready);
-                st.markStale (id); CHECK (st.check (id, "d").state == MasterRenders::State::Stale);
-                st.clearAll(); CHECK (st.check (id, "d").state == MasterRenders::State::None); }
+                st.markStale (id); CHECK (st.check (id, "d").state == MasterRenders::State::Stale); }
 
             // exporting keeps native-resolution renders, reuses them while nothing changes, and only the DDP is 44.1 kHz / 16 bit
             {   const auto rdir = MasterRenders::folderFor (mp);
@@ -5793,55 +5790,6 @@ int main()
                 CHECK (f.regions.size() == 4 && ep (f.regions[0], false, true) && ep (f.regions[1], true, false) && own (f.regions[1], false, true));
             }
         }
-    } ();
-
-    SECTION ("4.2.19 changes that are no undo step of their own (the trim editor before Accept): one step when it is accepted; Ctrl+Z before that takes them off");
-    TEST_PART {
-        const juce::int64 S = 48000;
-        Project q; q.setInputCount (2); q.setOutputCount (2); q.tracks.clear(); q.buses.clear();
-        const juce::Uuid tA = q.addTrack ("A", TrackFormat::Mono, 0).id;
-        auto piece = [&] (juce::int64 len)
-        {
-            EditRegion r; r.id = juce::Uuid(); r.takeId = juce::Uuid(); r.takeName = "t"; r.sampleRate = 48000.0; r.srcIn = S * 30; r.srcOut = S * 30 + len; r.sourceLength = S * 600;
-            RegionFile f; f.trackId = tA; f.file = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("t.wav"); r.files.push_back (f);
-            return r;
-        };
-        auto& tw = q.addTakeWindow ("W");
-        const auto eid = q.addEdit ("E", tw.id).id;
-        auto E = [&] () -> EditDef& { return *q.findEdit (eid); };
-        E().insertRegion (piece (S * 10)); E().insertRegion (piece (S * 10));
-        auto near = [] (double a, double b) { return std::abs (a - b) < 1.0e-9; };
-        auto outFade = [&] { return -E().regions[0].outStart; };
-        const double was = outFade();
-        q.undoReset();
-        // three small changes, each told to the windows but none an undo step: half a second later (the ticker), and forced, there is still no step
-        for (double len : { 0.1, 0.2, 0.3 }) { E().regions[0].outStart = -len; q.changedNoStep(); q.undoTick (false, true); }
-        E().regions[0].outStart = -0.35; q.changedLive (false); q.undoTick (false, true);
-        CHECK (q.undoDepth() == 0 && near (outFade(), 0.35) && q.dirty);
-        // Accept: one step, with everything done since
-        q.changed(); q.undoTick (false, true);
-        CHECK (q.undoDepth() == 1);
-        CHECK (q.undo() && near (outFade(), was) && q.undoDepth() == 0 && q.redoDepth() == 1);
-        CHECK (q.redo() && near (outFade(), 0.35) && q.undoDepth() == 1 && q.redoDepth() == 0);
-        // Ctrl+Z while there are changes no step has yet: THEY are taken off (back to what was accepted) - not the step before them
-        E().regions[0].outStart = -0.5; q.changedNoStep();
-        E().regions[1].inEnd = 0.4;     q.changedNoStep();
-        CHECK (q.undoDepth() == 1 && q.undo() && near (outFade(), 0.35) && E().regions[1].inEnd < 0.4 && q.undoDepth() == 1 && q.redoDepth() == 1);
-        CHECK (q.redo() && near (outFade(), 0.5) && near (E().regions[1].inEnd, 0.4) && q.undoDepth() == 2);
-        CHECK (q.undo() && q.undo() && near (outFade(), was) && q.undoDepth() == 0 && ! q.undo());        // ... then the accepted step, then nothing left
-        // changes without a step, then something else that IS a step: they are part of that step
-        CHECK (q.redo() && q.redo() && near (outFade(), 0.5));
-        E().regions[0].outStart = -0.6; q.changedNoStep();
-        E().regions[1].inEnd = 0.7; q.changed(); q.undoTick (false, true);
-        CHECK (q.undoDepth() == 3 && q.undo() && near (outFade(), 0.5) && near (E().regions[1].inEnd, 0.4));
-        // nothing changed since the last step: Ctrl+Z makes no step of nothing, redo after a new change has nothing to redo
-        const int depth = q.undoDepth();
-        q.undoTick (false, true); CHECK (q.undoDepth() == depth && q.redoDepth() == 1);
-        E().regions[0].outStart = -0.8; q.changedNoStep();
-        CHECK (! q.redo() && near (outFade(), 0.8) && q.undoDepth() == depth + 1 && q.redoDepth() == 0);    // (the change is a step now: what could be redone is gone, as after any change)
-        // a window closed without Accept (markDirtyForUndo): what was changed in it is one step at the next tick
-        E().regions[0].outStart = -0.9; q.changedNoStep(); q.markDirtyForUndo(); q.undoTick (false, true);
-        CHECK (q.undoDepth() == depth + 2 && q.undo() && near (outFade(), 0.8));
     } ();
 
     SECTION ("4.2.19 an overdub trimmed by its start or its end: its audio stays where it is, nothing else moves");
@@ -6506,11 +6454,10 @@ int main()
     TEST_PART {
         CHECK (ordinal (1) == "1st" && ordinal (2) == "2nd" && ordinal (3) == "3rd" && ordinal (4) == "4th" && ordinal (10) == "10th" && ordinal (11) == "11th"
                && ordinal (12) == "12th" && ordinal (13) == "13th" && ordinal (21) == "21st" && ordinal (22) == "22nd" && ordinal (23) == "23rd" && ordinal (101) == "101st" && ordinal (111) == "111th");
-        CHECK (barMarkText (40, 0) == "40" && barMarkText (40, 2) == "40 - 2nd time" && barMarkText (65, 4) == "65 - 4th time" && barMarkText (7, 10) == "7 - 10th time");
         std::vector<BarMark> list;
         const auto a = addBarMark (list, 10.0, 40), b = addBarMark (list, 2.0, 12), c = addBarMark (list, 5.0, 40, 2);
         CHECK (list.size() == 3 && list[0].id == b && list[1].id == c && list[2].id == a);              // kept in order of time
-        CHECK (findBarMark (list, c) != nullptr && findBarMark (list, c)->repeat == 2 && barMarkText (*findBarMark (list, c)) == "40 - 2nd time");
+        CHECK (findBarMark (list, c) != nullptr && findBarMark (list, c)->repeat == 2);
         std::vector<BarMark> back;
         barMarksFromVar (juce::JSON::parse (juce::JSON::toString (barMarksToVar (list))), back);
         CHECK (back == list);                                                                           // written and read: ids, times, bars, repeats

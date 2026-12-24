@@ -26,7 +26,6 @@ namespace td::takeversions { class Search; }  // (4.2.7: TakeVersions.h)
 namespace td
 {
 class TakeDisplayHub;
-class TalkbackOverlay;
 class SurfaceController;
 
 /** What the Bounce Out window is asked to bounce. */
@@ -96,7 +95,6 @@ struct AppContext : private juce::Timer, private juce::ChangeListener
     /** 3.59.0: WaveColour while a take records - the engine feeds what it records (setLiveFeeds, while WaveColour is on) and this colours it as
         it comes in; a finished take's colours go straight to waveColors (see takeInFinishedTakes). */
     LiveWaveColours liveColours;
-    void setWaveColour (bool on);                        // (4.2.23: the window in front - or the take window used last; the remote control's button, and the weighting menu)
     /** 3.63.0 (asked for on 23 November 2026): the tuning line (src/ui/TuningLine.h) - the ensemble's tuning across each take, in a lane under the
         take banners of the take and edit windows. Shown or hidden (the Tuning button; remembered on this computer); Absolute (cents from A = the Hz
         set) or Relative (from the take's starting pitch; in an edit, from the edit's) and the tracks it is measured from are the project's own
@@ -335,7 +333,6 @@ struct AppContext : private juce::Timer, private juce::ChangeListener
     void clearTransportHandler (const void* owner) { if (transportOwner == owner) { transportOwner = nullptr; transportHandler = nullptr; } }
     std::function<void()> transportHandler; const void* transportOwner = nullptr;
     bool crWanted = false, tbWanted = false, minusWasDown = false, crClickLatch = false;     // crClickLatch: the C-R square in the menu bar was clicked (it stays on until clicked again)
-    std::unique_ptr<TalkbackOverlay> talkbackOverlay;
     struct TalkbackPoller : juce::Timer { std::function<void()> fn; void timerCallback() override { if (fn) fn(); } } talkbackPoller;
     /** Display Organiser (set by Main.cpp): the windows it can arrange - the main window, every take window, edit and mixer of the project (open or
         not: a closed one is opened when it is arranged) and the other windows open now; 'recency' orders them by when they were last in front
@@ -485,12 +482,10 @@ public:
         driver outputs outFirst and outFirst + 1 at unity: no mixer, no gain change. From fromSec to toSec (-1 = to the end of the last one); 'token' goes
         into playInfo.id so the caller knows it is its own playback. */
     juce::String playRenders (const std::vector<RenderPlayItem>& items, double fromSec, double toSec, const juce::Uuid& token, int outFirst);
-    /** Plays one region's raw files (no fades, no neighbours) on the timeline of the file's own samples:
-        the trim window's 'play original A / B'. */
-    juce::String playRegionOriginal (const juce::Uuid& editId, const juce::Uuid& regionId, juce::int64 fromSample, juce::int64 toSample);
-    /** 4.2.24: the same for a piece that is given (the Trim window's own copy of it - where its edit point is now may not be where the project's
-        is). 'dead': the sound begins and ends within a millisecond of the two places asked for, without a click ("Play out stream until edit",
-        "Play in stream from edit" - so the edit point itself is heard as the place the sound stops, or starts). */
+    /** Plays one piece's raw files (no fades, no neighbours) on the timeline of the file's own samples: the trim window's 'play original A / B'.
+        The piece is given (4.2.24: the Trim window's own copy of it - where its edit point is now may not be where the project's is). 'dead':
+        the sound begins and ends within a millisecond of the two places asked for, without a click ("Play out stream until edit", "Play in
+        stream from edit" - so the edit point itself is heard as the place the sound stops, or starts). */
     juce::String playRegionOriginal (const juce::Uuid& editId, const EditRegion& piece, juce::int64 fromSample, juce::int64 toSample, bool dead = false);
     /** 4.2.24: plays an edit that is NOT the project's own - the Trim window's copy of it, as the trim has it now - through the edit's mixer,
         from 'fromSec' to 'toSec' on the copy's timeline. The edit it is a copy of must still be there. */

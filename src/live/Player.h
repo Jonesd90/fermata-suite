@@ -38,7 +38,6 @@ public:
     void setLimit (double seconds)                              { limit = seconds; }
     void setLoop (bool on, double a, double b)                  { const std::lock_guard<std::mutex> l (lock); loopOn = on && b > a; loopA = a; loopB = b; }
     void setAudition (std::shared_ptr<const Audition> a)        { const std::lock_guard<std::mutex> l (lock); audition = std::move (a); }
-    bool isConnected() const                                    { return client.isConnected(); }
     /** A track's level (linear peak, before its fader) in what was played since the last time it was asked: the station's mixer meters. */
     float takePeak (const juce::Uuid& id)
     {
@@ -48,7 +47,6 @@ public:
         const float p = it->second; it->second = 0.0f;
         return p;
     }
-    juce::uint32 underruns() const                              { return client.underruns(); }
 
     void play (double fromSeconds)
     {

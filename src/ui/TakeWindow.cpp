@@ -672,7 +672,6 @@ public:
         }
     }
 
-    juce::String hintsText() const { return hintBox.isVisible() ? modhint::keysText (hintBox.keysShown()) + ": " + hintBox.linesShown().joinIntoString (" | ") : juce::String(); }
     juce::Rectangle<int> hintBounds() const { return hintBox.isVisible() ? hintBox.getBounds() : juce::Rectangle<int>(); }
     bool fitHold = false;                                // (for tools/fit-check: the box stays as asked for, though no key is held)
     static juce::StringArray modifierHints (int bits)

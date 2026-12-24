@@ -108,7 +108,6 @@ public:
 
     /** Message thread. Puts the settings into effect (or takes them away again when not enabled). Safe to call again with new settings. */
     void configure (const CoreReservationSettings&);
-    CoreReservationSettings settings() const;
     bool active() const noexcept { return isActive.load(); }
     /** 4.2.18. Message thread. Tells the reservation whether the engine needs its cores now (coresNeededNow). With settings().when other than
         kAlways the cores are kept only while this is true: turning true puts them into force at once (the audio threads move at their next

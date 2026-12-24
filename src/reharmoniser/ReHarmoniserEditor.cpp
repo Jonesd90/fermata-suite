@@ -1428,7 +1428,7 @@ void ReHarmoniserEditor::measure()
     [this, res, lookForOthers] (const juce::String& err)
     {
         measuring = false;
-        if (err.isNotEmpty()) { cand.has = false; view->clearSelection(); setStatus (err == "Cancelled." ? err : err, err != "Cancelled."); updateInfo(); view->repaint(); return; }
+        if (err.isNotEmpty()) { cand.has = false; view->clearSelection(); setStatus (err, err != "Cancelled."); updateInfo(); view->repaint(); return; }
         cand.ts = res->ts; cand.f0 = res->f0; cand.nb = res->nb; cand.nbActive = res->nbActive; cand.hint = res->hint;
         if (res->refFound)
         {
@@ -1598,7 +1598,7 @@ void ReHarmoniserEditor::renderAndSet (bool withPending, std::function<void()> t
         host.setCorrected (corr, [this, then, newState] (const juce::String& e2)
         {
             hostBusy = false; updateButtons();
-            if (e2.isNotEmpty()) { setStatus (e2 == "Cancelled." ? e2 : e2, e2 != "Cancelled."); return; }
+            if (e2.isNotEmpty()) { setStatus (e2, e2 != "Cancelled."); return; }
             hostState = newState; auditionStale = false;
             if (then) then();
         });

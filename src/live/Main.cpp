@@ -28,9 +28,9 @@
 
 namespace td::live
 {
-/** The program's name on screen. Never use it in a file or folder name - Windows allows no colon there: kFileName is the name for files. */
+/** The program's name on screen. Never use it in a file or folder name - Windows allows no colon there: files and folders are named
+    "fermata-Live" (the settings file: PrimaryApp.cpp, FixerApp.cpp). */
 constexpr const char* kDisplayName = "fermata:Live";
-constexpr const char* kFileName    = "fermata-Live";
 
 static juce::File logFolder() { return juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("Fermata"); }
 static juce::File crashLogFile;                      // this process's own log (the window's or the recorder's)

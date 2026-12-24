@@ -25,9 +25,7 @@ public:
     /** Starts looking for the recorder; launchIfNone: starts one when nothing answers for about two seconds. */
     void start (bool launchIfNone);
     void send (const juce::var& command);
-    bool isConnected() const noexcept        { return connected.load(); }
     bool startedTheRecorder() const noexcept { return launched.load(); }
-    int  portNumber() const noexcept         { return port; }
     /** Stops looking (and the connection); the recorder is left running. */
     void stop();
     /** 0.3.1: closing - from now on no recorder is started when none answers (the one told to close must not be replaced by a new one). */

@@ -72,7 +72,6 @@ public:
     double getPosition() const noexcept { return position; }
 
     void setState (State s) { if (s != state) { state = s; repaint(); } }
-    State getState() const noexcept { return state; }
 
     /** For Samples. */
     void setSampleRate (double rate) { if (rate > 0.0 && rate != sampleRate) { sampleRate = rate; repaint(); } }

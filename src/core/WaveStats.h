@@ -78,7 +78,6 @@ public:
             for (int t = 0; t < kTaps; ++t) taps[p][t] = (float) (h[t] / sum);
         }
     }
-    int oversample() const noexcept { return os; }
 
     /** The peak (magnitude) of the cell of sample i: the sample itself and the points between it and the next one. xi points at sample i, with
         kHalf - 1 samples before it and kHalf after it there to read. */

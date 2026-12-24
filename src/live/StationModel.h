@@ -17,7 +17,6 @@ struct StationTrack
 struct StationTake
 {
     int number = 0; juce::String label; juce::int64 start = 0, end = -1, recordPoint = 0; bool merged = false, registered = false; juce::String mergeError;
-    bool recording() const noexcept { return end < 0; }
 };
 struct StationDrive
 {
@@ -84,7 +83,6 @@ public:
     }
     const StationTake* findTake (int number) const { for (auto& t : takes) if (t.number == number) return &t; return nullptr; }
     const FlagRec* findFlag (const juce::String& id) const { for (auto& f : flags) if (f.id == id) return &f; return nullptr; }
-    const StationTrack* findTrack (const juce::Uuid& id) const { for (auto& t : tracks) if (t.id == id) return &t; return nullptr; }
 
     /** RecorderLink's connection came or went. */
     void setConnected (bool c)

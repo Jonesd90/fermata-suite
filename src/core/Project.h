@@ -793,12 +793,12 @@ public:
     static UndoPiece pieceOf (UndoKind, const juce::Uuid&, const UndoSnap&);
     UndoSnap masteringSnap() const;                      // the mastering list's hash and text
     std::vector<UndoStep> undoStack, redoStack;          // older / newer states
+    bool takeStep (std::vector<UndoStep>& from, std::vector<UndoStep>& to, const juce::Uuid& liveTake);     // (undo and redo: Project.cpp)
     void trimUndo();                                     // (4.2.10: kUndoLevels steps, not counting those of marks alone)
     bool lastStepWasMarks = false;                       // (4.2.10: the step the last undo() or redo() took was of marks 1 / 2 alone - for the words on screen)
     std::map<juce::Uuid, UndoSnap> undoTakes, undoEdits; // the state of each window as of the last quiet moment
     UndoSnap undoMastering;
     bool undoPending = false; juce::uint32 undoDirtyAt = 0;
-    bool unsteppedChanges = false;        // 4.2.19: something was changed without asking for an undo step (changedNoStep) and no step has been made since
     /** What the history looks at, as a hash (cheap: no text is made) and as text. The hashes cover exactly the fields the texts hold: see the
         "undo hash" test, which changes every one of them. View state (playheads, cursors, marks, markers, hidden tracks) is in neither. */
     static juce::uint64 undoHash (const TakeWindowDef&);
@@ -853,33 +853,13 @@ public:
     void resolveAllAutomation() { for (auto& e : edits) if (e != nullptr && ! e->lanes.empty()) e->resolveAutomation(); }
     void refreshNormalisedGains() { for (auto& e : edits) if (e != nullptr) e->refreshNormalised(); }
     void commitAllJoins()   { for (auto& e : edits) if (e != nullptr) e->commitAllJoins(); }          // the pieces' edges sit at the edit points (see EditDef::commitJoin)
-    /** Like changed(), for edits that come in quick succession (a slider being dragged, a nudge button clicked repeatedly): the data is brought up to date at once, but the
-        windows (which redraw everything) are told at most about every 100 ms, and always once more after the last change, so the display never stays out of date. */
-    void changedLive (bool undoStep = true)
-    {
-        commitAllJoins(); resolveAllAutomation(); refreshNormalisedGains(); dirty = true; backupDirty = true;
-        if (undoStep) { undoPending = true; undoDirtyAt = juce::Time::getMillisecondCounter(); } else unsteppedChanges = true;      // (4.2.19: false - see changedNoStep)
-        const auto now = juce::Time::getMillisecondCounter();
-        if (now - lastLiveSend >= 100u) { lastLiveSend = now; trail.stopTimer(); sendChangeMessage(); }
-        else if (! trail.isTimerRunning()) trail.startTimer (100);
-    }
     void changed()          { commitAllJoins(); resolveAllAutomation(); refreshNormalisedGains(); dirty = true; backupDirty = true; undoPending = true; undoDirtyAt = juce::Time::getMillisecondCounter(); sendChangeMessage(); }
-    /** 4.2.19 (asked for on 15 December 2026: "each tiny change I make in the trim window becomes part of the undo history - what I really need is
-        for ONLY the action of Accept the trim edit is saved"): as changed() - the data brought up to date, every window told, the project to be
-        saved - but NOT a step of the undo history: nothing is asked of undoTick. The trim editor's small changes (a fade dragged, a length typed, a
-        curve chosen, a level moved): they are in the project at once, and become ONE step when Accept (or Accept and go to the next or previous
-        edit) calls changed(). Should anything else make a step first, they are part of that step; and Ctrl+Z before any step has been made takes
-        them off as a step of their own ('unsteppedChanges': Project::undo makes a step of them first). */
-    void changedNoStep()    { commitAllJoins(); resolveAllAutomation(); refreshNormalisedGains(); dirty = true; backupDirty = true; unsteppedChanges = true; sendChangeMessage(); }
     /** Tracks / effects channels / mixers / inputs / outputs / names changed: UI must rebuild, engine must re-plan. */
     void structureChanged() { resolveAllAutomation(); dirty = true; backupDirty = true; undoPending = true; undoDirtyAt = juce::Time::getMillisecondCounter(); structure.sendChangeMessage(); sendChangeMessage(); }
     void markDirty() noexcept { dirty = true; backupDirty = true; }          // value tweaks (faders etc.) that need saving but no UI refresh
     /** A change that needs saving and is an undo step (the mastering list, which has its own hash), but tells no window: as markDirty, plus the undo
         tick (3.1.4: the mastering window's edits only called markDirty, so Ctrl+Z straight after one undid the step before it instead). */
     void markDirtyForUndo() noexcept { dirty = true; backupDirty = true; undoPending = true; undoDirtyAt = juce::Time::getMillisecondCounter(); }
-    struct Trail : juce::Timer { Project& p; explicit Trail (Project& o) : p (o) {} void timerCallback() override { stopTimer(); p.lastLiveSend = juce::Time::getMillisecondCounter(); p.sendChangeMessage(); } };
-    Trail trail { *this };
-    juce::uint32 lastLiveSend = 0;
     juce::ChangeBroadcaster structure;
     std::atomic<bool> dirty { false };
 };

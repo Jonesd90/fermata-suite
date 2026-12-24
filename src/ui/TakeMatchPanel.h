@@ -216,7 +216,6 @@ public:
         startTimerHz (2);
         timerCallback();
     }
-    static int idealWidth (int height) { return juce::jmax (78, height * 3); }
     void paint (juce::Graphics& g) override
     {
         auto box = getLocalBounds().toFloat();

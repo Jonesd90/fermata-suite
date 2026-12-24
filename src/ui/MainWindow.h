@@ -24,26 +24,6 @@ public:
     }
 };
 
-/** A thin bar you drag to resize the two areas next to it. */
-class Divider : public juce::Component
-{
-public:
-    explicit Divider (bool isVertical) : vertical (isVertical) { setMouseCursor (vertical ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::UpDownResizeCursor); }
-    std::function<void (juce::Point<int>)> onMove;      // pointer position in the parent's coordinates
-    void mouseDrag (const juce::MouseEvent& e) override { if (onMove && getParentComponent() != nullptr) onMove (e.getEventRelativeTo (getParentComponent()).getPosition()); }
-    void paint (juce::Graphics& g) override
-    {
-        g.setColour (juce::Colours::white.withAlpha (isMouseOver() ? 0.45f : 0.22f));
-        auto b = getLocalBounds().toFloat();
-        if (vertical) g.fillRoundedRectangle (b.withSizeKeepingCentre (3.0f, juce::jmin (60.0f, b.getHeight())), 1.5f);
-        else          g.fillRoundedRectangle (b.withSizeKeepingCentre (juce::jmin (60.0f, b.getWidth()), 3.0f), 1.5f);
-    }
-    void mouseEnter (const juce::MouseEvent&) override { repaint(); }
-    void mouseExit (const juce::MouseEvent&) override { repaint(); }
-private:
-    bool vertical;
-};
-
 /** Minimised windows: each one is a title bar along the bottom of the main window; a click brings the window back. */
 class DockBar : public juce::Component, private juce::ChangeListener, private juce::Timer
 {

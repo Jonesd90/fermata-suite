@@ -38,8 +38,6 @@ public:
     juce::uint32 currentGeneration() const noexcept { return generation.load(); }
     /** Frames of generation 'g' that have reached the speakers (0 until the recorder has started on it). */
     juce::uint64 playedFrames (juce::uint32 g) const noexcept { return creditGen.load() == g ? played.load() : 0; }
-    double deviceRate() const noexcept         { return rate.load(); }
-    juce::uint32 underruns() const noexcept    { return under.load(); }
 
 private:
     void run() override
@@ -99,7 +97,7 @@ private:
                         {
                             if (type != stream::kCredit || bytes < sizeof (stream::Credit)) return;
                             stream::Credit c; std::memcpy (&c, d, sizeof c);
-                            window = (int) c.window; played = c.played; creditGen = c.generation; rate = c.sampleRate; under = c.underruns;
+                            window = (int) c.window; played = c.played; creditGen = c.generation;
                         }))
                         lost = true;
                 }
@@ -118,8 +116,7 @@ private:
     std::atomic<bool> isPlaying { false }, dirty { true }, connected { false };
     std::atomic<int> window { 4096 };
     std::atomic<juce::uint64> played { 0 };
-    std::atomic<juce::uint32> creditGen { 0 }, under { 0 };
-    std::atomic<double> rate { 0.0 };
+    std::atomic<juce::uint32> creditGen { 0 };
     JUCE_DECLARE_NON_COPYABLE (StreamClient)
 };
 } // namespace td::live

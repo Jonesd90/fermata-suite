@@ -1512,7 +1512,6 @@ void MasteringComponent::startVmExport()
     const auto err = makeFilesSpec (app.project, def(), spec);
     if (err.isNotEmpty()) { vmStatus.setColour (juce::Label::textColourId, theme::warn); vmStatus.setText (err, juce::dontSendNotification); return; }
     spec.out.feedbackForm = false;                                         // (the listening copies are made on their own tab now)
-    if (auto* st = app.props.getUserSettings()) { st->setValue ("masterFolder", def().vm.folder); app.props.saveIfNeeded(); }
     startJob (spec, 0);
 }
 

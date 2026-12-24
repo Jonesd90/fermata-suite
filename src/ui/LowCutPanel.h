@@ -8,7 +8,7 @@ namespace td
 {
 namespace lcui
 {
-/** A small recessed read-out field, and a tiny caption: the mixer's own look (MixerWindow.cpp has the same two for its strips). */
+/** A small recessed read-out field, and a tiny caption: the mixer's own look (MixerWindow.cpp's styleField and styleCaption are these). */
 inline void field (juce::Label& l, float size, bool bold)
 {
     const auto& t = mixTheme();

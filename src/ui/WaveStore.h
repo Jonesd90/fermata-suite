@@ -42,22 +42,8 @@ inline void loadThumbnailInBackground (WaveThumb& t, const juce::File& folder, c
         return in;
     }, std::move (then));
 }
-inline void saveThumbnail (WaveThumb& t, const juce::File& folder, const juce::File& audio)
-{
-    if (! t.isFullyLoaded() || t.getTotalLength() <= 0.0 || ! audio.existsAsFile()) return;
-    if (! folder.createDirectory().wasOk()) return;
-    const auto f = fileFor (folder, audio, ".fwave2");
-    juce::TemporaryFile tmp (f);
-    {
-        juce::FileOutputStream out (tmp.getFile());
-        if (! out.openedOk()) return;
-        writeHeader (out, kMagicThumb, audio);
-        if (! t.saveTo (out)) return;                             // (nothing is written: the temporary file goes)
-    }
-    tmp.overwriteTargetFileWithTemporary();
-}
-
-/** 4.2.8: saveThumbnail by one of the thumbnail's background readers. Writing an outline took the message thread about 45 ms on a Windows disc
+/** 4.2.8: the outline of a file written to its place in the folder, by one of the thumbnail's background readers (until then it was written
+    on the calling thread). Writing an outline took the message thread about 45 ms on a Windows disc
     (the file made, written, closed - where the virus scan looks at it - and renamed); the outlines of a few hundred files, read after zooming
     right out, were all written in one go and held it for 16 s. Nothing is done on the calling thread but taking hold of the outline. */
 inline void saveThumbnailInBackground (WaveThumb& t, const juce::File& folder, const juce::File& audio)

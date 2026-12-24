@@ -508,3 +508,11 @@ copies it like everything else, which is fine.
     (`lanesSignature`, a number kept in memory only, is made a word at a time), `src/core/VolumeAreas.h`
     (`volumeareas::loneChangesAsAreas`, moved here from fermata's edit window), and `tests/core_test.cpp`. All of it is about
     edits, which fermata:Live does not have: built into it with the rest of the core, called by nothing of its own.
+  - Still contract 3 (fermata 4.2.40, fermata:Live 0.10.69): the ninth and last part of the check of the whole of both programs
+    (clean-up). Code that nothing called was taken out and five pieces of code that stood twice stand once; no file format, no
+    saved value, no message between the two programs and nothing either program does changed. Shared files touched:
+    `src/core/Project.h` / `Project.cpp` (undo and redo share one body; the Trim window's unused "no step yet" mark of 4.2.19
+    is out), `src/core/Edit.h`, `MasterRender.h` / `.cpp`, `Shuttle.h`, `BarMarks.h`, `CoreReservation.h` / `.cpp`,
+    `RateBridge.h`, `MasterDef.h`, `WaveStats.h`, `AudioFormats.h`, `TrimCopy.h` (two comments), `ImportPlan.cpp` (one line
+    split in two), and `tests/core_test.cpp`. One setting is no longer WRITTEN by fermata (`masterFolder`, which nothing read):
+    an old settings file that has it is read as before and the value ignored, as it always was.

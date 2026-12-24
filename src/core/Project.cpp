@@ -3400,7 +3400,7 @@ Project::UndoPiece Project::pieceOf (UndoKind kind, const juce::Uuid& id, const 
 
 void Project::undoReset()
 {
-    undoStack.clear(); redoStack.clear(); undoPending = false; unsteppedChanges = false;
+    undoStack.clear(); redoStack.clear(); undoPending = false;
     undoTakes.clear(); undoEdits.clear();
     // every window is copied, not serialised: a copy costs about a millisecond, the text of a big window several hundred
     for (auto& w : takeWindows) undoTakes[w->id] = snapOf (*w);
@@ -3419,7 +3419,6 @@ void Project::undoTick (bool recording, bool force)
     if (! force && juce::Time::getMillisecondCounter() - undoDirtyAt < 500) return;
     undoPending = false;
     if (recording) { undoPending = true; undoDirtyAt = juce::Time::getMillisecondCounter(); return; }     // the take growing is not an undo step: look again after it stops
-    unsteppedChanges = false;                              // (4.2.19: whatever was changed without a step is in the step made now)
     UndoStep step;
     // the take windows: a changed hash means the window is serialised again and its previous text becomes part of the step
     std::set<juce::Uuid> seen;
@@ -3718,16 +3717,18 @@ bool Project::writeBackEdit (const EditDef& work, const EditDef& base)
     return true;
 }
 
-bool Project::undo (const juce::Uuid& liveTake)
+bool Project::undo (const juce::Uuid& liveTake) { return takeStep (undoStack, redoStack, liveTake); }
+bool Project::redo (const juce::Uuid& liveTake) { return takeStep (redoStack, undoStack, liveTake); }
+
+/** Ctrl+Z and Ctrl+Y: the newest step of 'from' is put back, and the way back from it goes onto 'to'. (4.2.40: undo and redo were this body
+    twice, word for word but for the two names - every change to one had to be made to the other by hand.) */
+bool Project::takeStep (std::vector<UndoStep>& from, std::vector<UndoStep>& to, const juce::Uuid& liveTake)
 {
-    // 4.2.19: what was changed without asking for a step (changedNoStep: the trim editor's small changes before Accept) becomes a step first. So
-    // Ctrl+Z takes those off, back to how things were at the last step - without this it would undo the step BEFORE them, and they would be lost.
-    if (unsteppedChanges) undoPending = true;
-    undoTick (false, true);
-    if (undoStack.empty()) return false;
-    const auto step = std::move (undoStack.back()); undoStack.pop_back();
+    undoTick (false, true);                                // (a change still waiting for its step becomes that step first)
+    if (from.empty()) return false;
+    const auto step = std::move (from.back()); from.pop_back();
     lastStepWasMarks = std::all_of (step.pieces.begin(), step.pieces.end(), [] (const UndoPiece& pc) { return pc.kind == UndoKind::takeMarks; });
-    UndoStep back; bool structural = false;                // what redo will put back: the windows as they are now
+    UndoStep back; bool structural = false;                // the way back: the windows as they are now
     for (auto& piece : step.pieces)
     {
         const UndoTimes* made = nullptr;                   // (3.47.0: an edit - where its markers and marks stood when the state being left was made)
@@ -3743,45 +3744,10 @@ bool Project::undo (const juce::Uuid& liveTake)
         structural = restorePiece (*this, piece, liveTake, made) || structural;
         if (piece.kind == UndoKind::takeWindow) if (auto* w = findTakeWindow (piece.id)) putMarks (*w, piece.marks);      // (4.2.10: a take window comes back with its marks of then)
     }
-    redoStack.push_back (std::move (back));
+    to.push_back (std::move (back));
     if (structural) structureChanged(); else changed();           // (a structure change rebuilds the main window's strips, the mixer windows and the engine's plan: only when an edit came back)
     undoPending = false;
     for (auto& piece : step.pieces)                        // the snapshots follow (what was just put back is the state as of now)
-    {
-        if (piece.kind == UndoKind::takeWindow || piece.kind == UndoKind::takeMarks) { if (auto* w = findTakeWindow (piece.id)) undoTakes[piece.id] = snapOf (*w); }
-        else if (piece.kind == UndoKind::edit) { if (auto* e = findEdit (piece.id)) undoEdits[piece.id] = snapOf (*e); }
-        else undoMastering = masteringSnap();
-    }
-    return true;
-}
-
-bool Project::redo (const juce::Uuid& liveTake)
-{
-    if (unsteppedChanges) undoPending = true;              // (4.2.19, as undo: what was changed without a step is a step now - and, as after any new step, there is then nothing to redo)
-    undoTick (false, true);
-    if (redoStack.empty()) return false;
-    const auto step = std::move (redoStack.back()); redoStack.pop_back();
-    lastStepWasMarks = std::all_of (step.pieces.begin(), step.pieces.end(), [] (const UndoPiece& pc) { return pc.kind == UndoKind::takeMarks; });
-    UndoStep back; bool structural = false;
-    for (auto& piece : step.pieces)
-    {
-        const UndoTimes* made = nullptr;                   // (3.47.0: an edit - where its markers and marks stood when the state being left was made)
-        if (piece.kind == UndoKind::takeWindow) { auto it = undoTakes.find (piece.id); if (it != undoTakes.end()) back.pieces.push_back (pieceOf (piece.kind, piece.id, it->second)); }
-        else if (piece.kind == UndoKind::takeMarks)                // (4.2.10: the way back is the marks as they are now)
-        {
-            if (auto it = undoTakes.find (piece.id); it != undoTakes.end()) { UndoPiece m; m.kind = UndoKind::takeMarks; m.id = piece.id; m.marks = it->second.marks; back.pieces.push_back (std::move (m)); }
-            if (auto* w = findTakeWindow (piece.id)) putMarks (*w, piece.marks);
-            continue;
-        }
-        else if (piece.kind == UndoKind::edit) { auto it = undoEdits.find (piece.id); if (it != undoEdits.end()) { back.pieces.push_back (pieceOf (piece.kind, piece.id, it->second)); made = &it->second.made; } }
-        else { UndoPiece m; m.kind = piece.kind; m.id = piece.id; m.text = undoMastering.text; back.pieces.push_back (m); }
-        structural = restorePiece (*this, piece, liveTake, made) || structural;
-        if (piece.kind == UndoKind::takeWindow) if (auto* w = findTakeWindow (piece.id)) putMarks (*w, piece.marks);      // (4.2.10: a take window comes back with its marks of then)
-    }
-    undoStack.push_back (std::move (back));
-    if (structural) structureChanged(); else changed();           // (a structure change rebuilds the main window's strips, the mixer windows and the engine's plan: only when an edit came back)
-    undoPending = false;
-    for (auto& piece : step.pieces)
     {
         if (piece.kind == UndoKind::takeWindow || piece.kind == UndoKind::takeMarks) { if (auto* w = findTakeWindow (piece.id)) undoTakes[piece.id] = snapOf (*w); }
         else if (piece.kind == UndoKind::edit) { if (auto* e = findEdit (piece.id)) undoEdits[piece.id] = snapOf (*e); }

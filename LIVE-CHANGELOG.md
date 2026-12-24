@@ -8,6 +8,32 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.69
+Built 24 December 2026 (the conversation for both programs), with fermata 4.2.40: the ninth and last part of the check of the whole of
+both programs - clean-up. Nothing fermata:Live does has changed; code that nothing used is out, and two things that were written twice
+are written once.
+
+- **One big time display.** The black box with the large time in it was written out in the Primary's take window and again, the same
+  but for its name, in the Fixer's. It is in one place now (`src/live/LiveTakeView.h`) and both windows use it. The time text beside
+  it in the Fixer uses the take view's own routine instead of a copy of it.
+- **Taken out - nothing asked for them:** where a session's fine waveform ends (kept up to date with every block, never asked for) and how coarse
+  its overview is (`PeakStore.h`); the playback stream's rate and its count of drop-outs, which every credit packet filled in and nobody read
+  (`StreamClient.h`, `Player.h`); the port of the link to the recorder (`RecorderLink.h`); the text of the last mix command
+  (`RecorderService.h`); a field of the second seat's key strokes (`SecondSeat.h`); a file name no file had (`Main.cpp`); and ten
+  one-line questions - is the link connected, is the stream server listening, is the raw reader open and what are its channels and
+  rate, a session's rate, is a take still recording, a station's track by its id, a caption's new text (`RecorderLink.h`,
+  `Player.h`, `StreamServer.h`, `ChunkTimeline.h`, `StationModel.h`, `LiveDesk.h`). The values behind them are all still used where
+  they are needed; only the unused way of asking went.
+- **Seen and left:** a merged take's event is read by the same dozen lines in the Primary and in the recorder window. No test
+  reaches either, so they were not touched; one shared routine with a test of its own would be a change for another day.
+- **Shared:** Ctrl+Z and Ctrl+Y share one body in the core (`src/core/Project.cpp`), and a mark the Trim window used in fermata
+  4.2.19 and nothing has set since 4.2.24 is out. fermata:Live has no edits: built in, not called.
+- **Shared:** small routines nothing called are out of `src/core/Edit.h`, `MasterRender.h`, `Shuttle.h`, `BarMarks.h`,
+  `CoreReservation.h`, `RateBridge.h`, `MasterDef.h`, `WaveStats.h` and `AudioFormats.h`. None was used by fermata:Live.
+- The tests: fermata:Live's recorder tests pass as before, and under the memory, thread and audio-thread checkers with 0 reports. Its 13
+  windows and dialogs were photographed in 0.10.68 and in this build: all 13 pictures are the same to the dot. The Fixer's window is
+  not one of them: its time display was compared as code.
+
 ## 0.10.68
 Built 23 December 2026 (the conversation for both programs), with fermata 4.2.39: the eighth part of the check of the whole of both
 programs (snappiness and a long session). Nothing of fermata:Live's own changed, and its own windows were not measured in this part.

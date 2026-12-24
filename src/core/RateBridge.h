@@ -90,8 +90,6 @@ public:
 
     /** Input samples needed for 'outputs' more output samples (from where it stands now). */
     int inputFor (int outputs) const noexcept { return outputs <= 0 ? 0 : (int) ((acc + (juce::int64) (outputs - 1) * M) / L + 1); }
-    /** The most input samples inputFor can ask for, for 'outputs' outputs. */
-    int maxInputFor (int outputs) const noexcept { return outputs <= 0 ? 0 : (int) (((juce::int64) outputs * M - 1) / L + 1); }
     /** The most output samples 'inputs' input samples can give. */
     int maxOutputFor (int inputs) const noexcept { return inputs <= 0 ? 0 : (int) (((juce::int64) inputs * L + M - 1) / M); }
     /** How many outputs the next process() call of n samples gives. */
@@ -187,7 +185,7 @@ public:
         numIn = juce::jlimit (0, kMaxInputs, inputs); numOut = juce::jlimit (0, kMaxInputs, outputs);
         int up = 1, down = 1;
         if (! RateConverter::ratio (projectRate, deviceRate, up, down)) return false;
-        engBlock = (int) (((juce::int64) devBlock * down - 1) / up + 1);                       // the most the engine is asked for (see RateConverter::maxInputFor)
+        engBlock = (int) (((juce::int64) devBlock * down - 1) / up + 1);                       // the most the engine is asked for (RateConverter::inputFor at its largest)
         if (! fromEngine.prepare (projectRate, deviceRate, numOut, engBlock)) return false;
         if (! toEngine.prepare (deviceRate, projectRate, numIn, devBlock)) return false;
         const int perPiece = toEngine.maxOutputFor (devBlock);
@@ -205,8 +203,6 @@ public:
         ok = true;
         return true;
     }
-    double projectRate() const noexcept { return rateProject; }
-    double deviceRate() const noexcept { return rateDevice; }
     /** The largest block the engine is ever asked to render (prepare it for this). */
     int engineBlock() const noexcept { return engBlock; }
     /** How much later the outputs sound than they would without the bridge (seconds). */

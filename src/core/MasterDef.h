@@ -164,7 +164,6 @@ struct PqLayout
     std::vector<PqTrack> tracks;
     int leadOut = 150;                // absolute sector of the lead-out
     juce::StringArray warnings;       // things that break the Red Book rules or will not fit
-    int totalSeconds() const { return (leadOut - 150) / 75; }
 };
 
 /** Auto PQ: where every track starts and where its pause begins, from the order and the gaps. 'frames' = the 44.1 kHz length of each clip of disc.clips

@@ -22,7 +22,6 @@ public:
     /** Listens on 127.0.0.1:port. False when the port cannot be opened. */
     bool start (int port);
     void stop();
-    bool isListening() const noexcept         { return listening; }
     /** The device's rate (credits carry it; the window is sized from it). Any thread. */
     void setSampleRate (double r) noexcept    { rate.store (r); }
     /** 0.3.0: the device's block size: the window is at least two blocks (a driver block as big as the 85 ms window would leave a station no slack,

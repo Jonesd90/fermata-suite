@@ -119,7 +119,6 @@ class DeskCaption final : public juce::Component
 {
 public:
     explicit DeskCaption (juce::String t = {}) : text (std::move (t)) { setInterceptsMouseClicks (false, false); }
-    void setText (const juce::String& t) { if (t != text) { text = t; repaint(); } }
     void paint (juce::Graphics& g) override
     {
         g.setColour (desk::pal().cream); g.setFont (juce::FontOptions (11.5f, juce::Font::bold));

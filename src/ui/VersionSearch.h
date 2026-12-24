@@ -30,7 +30,8 @@ inline Passage passageOf (const takematch::Fingerprint& fp, double in, double ou
     r.part = fp.slice (p0, p1); r.passage = fp.slice (c0, c1); r.innerFrom = p0 - c0; r.innerTo = p1 - c0;
     return r;
 }
-/** Where in a take with these bars bars lo..hi should be, with room either side (as VersionsComponent::searchSpan). */
+/** Where in a take with these bars bars lo..hi should be (seconds), with room either side for the bars not being evenly spread: two bars, plus
+    a twentieth of the take's music, plus two seconds. (VersionsComponent::searchSpan is this.) */
 inline void searchSpan (const takematch::BarMap& m, int lo, int hi, double& from, double& to)
 {
     const double margin = 2.0 * m.barLength() + 0.05 * (m.to - m.from) + 2.0;

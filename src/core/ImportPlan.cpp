@@ -805,7 +805,8 @@ juce::String copyImportFiles (juce::AudioFormatManager& fm, const ImportPlan& pl
     {
         if (openOne != nullptr) openOne->reset();
         if (openMany != nullptr) openMany->clear();
-        for (auto& f : made) f.deleteFile(); files.clear(); return m;
+        for (auto& f : made) f.deleteFile();
+        files.clear(); return m;
     };
     for (size_t ti = 0; ti < plan.takes.size(); ++ti)
     {

@@ -60,9 +60,6 @@ public:
         auto* r = juce::WavAudioFormat::createMemoryMappedReader (fin);          // (the stream is gone after this: it is read and freed inside)
         return checkedformat::checked (r, [r] { return r->getFile().getSize(); });
     }
-
-    template <typename FileBytes>
-    static void keepWithin (juce::AudioFormatReader& r, FileBytes&& fileBytes) { checkedformat::keepWithin (r, fileBytes); }
 };
 
 /** 3.27.1: the same checks over JUCE's AIFF reader (an AIFF is accepted everywhere a WAV is: imports, relinks, AAF-linked files). */

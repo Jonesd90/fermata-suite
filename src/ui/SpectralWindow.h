@@ -227,7 +227,6 @@ public:
             rows[i]->tick.setBounds (row);
         }
     }
-    const std::vector<char>& chosen() const { return mask; }
 private:
     static constexpr int kRowH = 24, kTop = 70;
     struct Row { juce::ToggleButton tick; juce::TextButton only { "Only" }; };
@@ -2029,7 +2028,6 @@ public:
         rebuild();
         if (onChange) onChange();
     }
-    const std::vector<dehum::Hum>& hums() const noexcept { return list; }
     bool anyOn() const { for (auto& h : list) if (h.on) return true; return false; }
     bool hasScanned() const noexcept { return scanned; }
     double hardness() const { return hard.getValue() / 100.0; }
