@@ -435,7 +435,24 @@ std::unique_ptr<AudioEngine::Plan> AudioEngine::buildPlan() const
                 if (m->immersive && surround::isSurround (mainNode.format))
                 {
                     mainNode.encoder = true;
-                    mainNode.monitorFormat = immersive::monitorFormat (mainNode.format, mainNode.bus->monitor.load (std::memory_order_relaxed));
+                    const int heardAs = mainNode.bus->monitor.load (std::memory_order_relaxed);
+                    mainNode.monitorFormat = immersive::monitorFormat (mainNode.format, heardAs);
+                    if (immersive::monitorIsBinaural (heardAs))
+                    {
+                        // 4.4.0: on headphones - the bus mixes for the room's own speakers (monitorFormat is the room's), and everything sent to
+                        // it is gathered again by binaural mode for fermata's own headphone render (Headphones)
+                        auto ph = std::make_unique<Headphones>();
+                        const int w = mainNode.width;
+                        ph->rate = sampleRate > 0.0 ? sampleRate : 48000.0;
+                        ph->renderer.prepare (ph->rate, immersive::binauralSpeakers (mainNode.format));
+                        ph->acc.setSize (binaural::kDistances * w + 2, maxBlock); ph->acc.clear();
+                        ph->out.setSize (2, maxBlock); ph->out.clear();
+                        immersive::bedRoomModes (mainNode.format, m->dolby, ph->chMode);
+                        const auto& lay = surround::layout (surround::speakersOf (mainNode.format));
+                        for (int c = 0; c < lay.count; ++c)                      // (an LFE goes to the renderer, which plays it to both ears with no model at any distance)
+                            if (surround::info (lay.spk[c]).lfe) ph->chMode[c] = binaural::Mid;
+                        mainNode.phones = std::move (ph);
+                    }
                 }
             }
             for (size_t i = 0; i < nodes.size(); ++i)
@@ -498,20 +515,25 @@ std::unique_ptr<AudioEngine::Plan> AudioEngine::buildPlan() const
                     else              { sp.kind = SendPlan::Kind::Across; sp.srcCh = trackCh; }
                 }
                 else if (! surround::isSurround (src.format)) { sp.kind = SendPlan::Kind::Pan; sp.srcCh = 2; sp.stripPans = false; }
-                else if (src.format == dst.format && ! (dst.encoder && dst.monitorFormat != dst.format)) { sp.kind = SendPlan::Kind::Direct; sp.srcCh = src.width; }
+                else if (src.format == dst.format && ! (dst.encoder && (dst.monitorFormat != dst.format || immersive::activeTrim (dst.monitorFormat, m->dolby) != nullptr || immersive::detail::fiveFamily (dst.monitorFormat))))
+                                                              { sp.kind = SendPlan::Kind::Direct; sp.srcCh = src.width; }
                 else                                          { sp.kind = SendPlan::Kind::Fold; sp.srcCh = src.width; }
                 if (sp.kind == SendPlan::Kind::Fold)
                 {
                     // 4.3.0: into an encoder bus heard in another layout - folded to that layout, and that placed on the room's speakers
-                    if (dst.encoder && surround::isSurround (src.format)) sp.matrix = immersive::busPath (src.format, dst.format, dst.monitorFormat);
+                    // (4.4.0: under Dolby's downmix and trim settings)
+                    if (dst.encoder && surround::isSurround (src.format)) sp.matrix = immersive::busPath (src.format, dst.format, dst.monitorFormat, m->dolby);
                     else { sp.matrix.assign ((size_t) sp.srcCh * (size_t) sp.dstCh, 0.0f); surround::foldMatrix (src.format, dst.format, sp.matrix.data()); }
                 }
                 if (sp.kind == SendPlan::Kind::Pan && dst.encoder)
                 {
                     // 4.3.0: a mono / stereo source into the encoder bus - an object is panned for the layout that is heard, a bed source into
                     // the 7.1.2 bed; 'post' takes either to the room's speakers (empty: an object heard in the room's own layout, as before)
-                    auto path = immersive::panPath (dst.format, dst.monitorFormat, e.st->bed.get());
+                    // (4.4.0: under Dolby's downmix and trim settings; an object's trims go by where it is, block by block)
+                    auto path = immersive::panPath (dst.format, dst.monitorFormat, e.st->bed.get(), m->dolby);
                     sp.dstFormat = path.panFormat; sp.post = std::move (path.post);
+                    sp.trimSurroundDb = path.trimSurroundDb; sp.trimHeightDb = path.trimHeightDb; sp.roomBalance = path.roomBalance;
+                    sp.binObject = ! e.st->bed.get();
                 }
                 nodes[(size_t) e.src]->sends.push_back (std::move (sp));
                 nodes[(size_t) e.dst]->receives = true;
@@ -617,6 +639,7 @@ std::unique_ptr<AudioEngine::Plan> AudioEngine::buildPlan() const
                 if (nd->kind == NodeKind::ExtBus) longest = juce::jmax (longest, nd->postOutLat());       // (3.40.0: an Ext Bus's outputs come after its post-fader slot)
             }
             for (auto& nd : mp->order) if (nd->kind == NodeKind::ExtBus) nd->outDelay.init (longest - nd->postOutLat(), nd->width);
+            for (auto& nd : mp->order) if (nd->phones != nullptr) nd->phones->delay.init (longest - nd->inLat, 2);      // (4.4.0: the headphone pair leaves from the bus's input: no plug-in of the bus is in it)
             if (mp->mixer != nullptr) for (int v = 0; v < kMaxVcas; ++v) mp->mixer->vcas[v].autoLat.store (vcaLat[v], std::memory_order_relaxed);
             mp->latency = longest;
             int tapLongest = 0;
@@ -951,11 +974,18 @@ void AudioEngine::carryOver (Plan& from, Plan& to) noexcept
             takeDelay (tn.srcDelay, fn->srcDelay);
             takeDelay (tn.alignDelay, fn->alignDelay);
             takeDelay (tn.outDelay, fn->outDelay);
+            if (tn.phones != nullptr && fn->phones != nullptr && tn.phones->rate == fn->phones->rate
+                && tn.phones->renderer.numSpeakers() == fn->phones->renderer.numSpeakers() && tn.format == fn->format)
+            {   // 4.4.0: the headphone render goes on from where it was (its echoes, its tails)
+                std::swap (tn.phones->renderer, fn->phones->renderer);
+                takeDelay (tn.phones->delay, fn->phones->delay);
+            }
             for (auto& sp : tn.sends)
                 for (auto& fsp : fn->sends)
                     if (fsp.st == sp.st)
                     {
                         takeDelay (sp.delay, fsp.delay);
+                        sp.lastBinMode = fsp.lastBinMode;
                         if (sp.kind == SendPlan::Kind::Pan && fsp.kind == sp.kind && fsp.srcCh == sp.srcCh && fsp.dstCh == sp.dstCh && fsp.hasLast)     // (3.39.0: the panner's last gains go on being crossfaded from)
                         { std::copy (fsp.lastM, fsp.lastM + 2 * kMaxBusChannels, sp.lastM); sp.hasLast = true; }
                         break;
@@ -1513,6 +1543,7 @@ void AudioEngine::processMixer (const Plan& pl, MixerPlan& mp, const float* cons
     }
 
     for (auto& nd : mp.order) if (nd->receives) nd->incoming.clear (0, n);
+    for (auto& nd : mp.order) if (nd->phones != nullptr) nd->phones->acc.clear (0, n);            // 4.4.0
     const bool playingForDelays = playing && ! mp.tailNow;
     if (playingForDelays != mp.wasPlaying || mp.resumeClear)    // playing starts (or jumps): old audio must not come out of the delay lines. When it stops they are
     {                                                      // left alone, so what is on its way through (a reverb's input, say) still comes out: the tail
@@ -1522,6 +1553,7 @@ void AudioEngine::processMixer (const Plan& pl, MixerPlan& mp, const float* cons
         for (auto& nd : mp.order)
         {
             nd->srcDelay.clear(); nd->alignDelay.clear(); nd->outDelay.clear(); nd->tapDelay.clear(); nd->tapDelayPre.clear();
+            if (nd->phones != nullptr) { nd->phones->renderer.reset(); nd->phones->delay.clear(); }
             for (auto& sp : nd->sends) sp.delay.clear();
         }
     }
@@ -1538,6 +1570,7 @@ void AudioEngine::processMixer (const Plan& pl, MixerPlan& mp, const float* cons
         bool audible = true, soloOk = true;           // soloOk: not silenced by someone else's solo (the mute button left out)
         float faderGain = 1.0f;
         float* lastGain = nullptr; float* lastPre = nullptr;
+        float busIn0 = 1.0f, busIn1 = 1.0f;          // (4.4.0) a bus: its input gain at the start and the end of this block
         Param *meterL = nullptr, *meterR = nullptr;
         int srcCh = 2;                                // the channels a send's panner takes from this node (a track: its own, before the fold; a bus: its width)
 
@@ -1652,6 +1685,7 @@ void AudioEngine::processMixer (const Plan& pl, MixerPlan& mp, const float* cons
             juce::AudioBuffer<float> view (mp.pre.getArrayOfWritePointers(), W, n);
             {   // the bus's input gain (automatable "gain"): before the inserts and the fader
                 const float gIn = dbToGain (b->inGainDb.get());
+                busIn0 = b->lastIn; busIn1 = gIn;                           // (4.4.0: the headphone pair of an encoder bus gets the same)
                 if (gIn != 1.0f || b->lastIn != 1.0f) { view.applyGainRamp (0, n, b->lastIn, gIn); b->lastIn = gIn; }
             }
             if (nd.kind == NodeKind::IntBus)
@@ -1693,6 +1727,21 @@ void AudioEngine::processMixer (const Plan& pl, MixerPlan& mp, const float* cons
         const float g0 = *lastGain;
         *lastGain = target;
         for (int c = 0; c < W; ++c) mp.post.copyFromWithRamp (c, 0, mp.pre.getReadPointer (c), n, g0, target);
+
+        // 4.4.0 (the immersive mix, build 2): an encoder bus heard on headphones - everything that was sent to it, gathered by binaural mode
+        // (Headphones::acc), through fermata's own headphone render; then the bus's input gain, fader and mute, and the wait that keeps it
+        // in step with the speaker outputs
+        if (nd.phones != nullptr)
+        {
+            auto& ph = *nd.phones;
+            const int pw = ph.renderer.numSpeakers();
+            const float* in[binaural::kDistances * kMaxBusChannels];
+            for (int i = 0; i < binaural::kDistances * pw; ++i) in[i] = ph.acc.getReadPointer (i);
+            ph.renderer.process (in, ph.acc.getReadPointer (binaural::kDistances * pw), ph.acc.getReadPointer (binaural::kDistances * pw + 1),
+                                 ph.out.getWritePointer (0), ph.out.getWritePointer (1), n);
+            ph.out.applyGainRamp (0, n, busIn0 * g0, busIn1 * target);
+            if (ph.delay.len > 0) { float* chp[2] = { ph.out.getWritePointer (0), ph.out.getWritePointer (1) }; ph.delay.run (chp, 2, n); }
+        }
 
         // 3.40.0: the post-fader slot (the project's switch on): after the fader and the mute, on all the channel's W channels - a track's stereo fold,
         // a bus's every channel. The meters, the post-fader tap, the output, the post-fader sends that follow mute and an Ext Bus's driver outputs all
@@ -1859,12 +1908,19 @@ void AudioEngine::processMixer (const Plan& pl, MixerPlan& mp, const float* cons
                     const auto pos = sd->panPos();
                     if (sp.stripPans) surround::sourceXs (pos, sc, nd.strip->pan.get(), nd.strip->panL.get(), nd.strip->panR.get(), xs);
                     else              surround::sourceXs (pos, sc, 0.0f, -1.0f, 1.0f, xs);
-                    if (sp.post.empty()) surround::sourceMatrix (sp.dstFormat, sc, xs, pos, m1);
+                    auto panAt = pos;                                 // (4.4.0: "Direct render with room balance" - the back half of the room is the surrounds alone)
+                    if (sp.roomBalance) panAt.y = immersive::roomBalanceY (pos.y);
+                    if (sp.post.empty()) surround::sourceMatrix (sp.dstFormat, sc, xs, panAt, m1);
                     else
                     {   // 4.3.0: panned in the layout that is heard (or the bed), then taken to the bus's own channels (SendPlan::post)
                         float mp_[2 * kMaxBusChannels] = {};
-                        surround::sourceMatrix (sp.dstFormat, sc, xs, pos, mp_);
+                        surround::sourceMatrix (sp.dstFormat, sc, xs, panAt, mp_);
                         immersive::multiply (mp_, sc, surround::channels (sp.dstFormat), sp.post.data(), dc, m1);
+                    }
+                    if (sp.trimSurroundDb != 0.0f || sp.trimHeightDb != 0.0f)        // 4.4.0: an object's trims, by where it is now
+                    {
+                        const float tg = immersive::trimGain (pos.y, pos.z, sp.trimSurroundDb, sp.trimHeightDb);
+                        for (int k = 0; k < sc * dc; ++k) m1[k] *= tg;
                     }
                     const float* m0 = sp.hasLast ? sp.lastM : m1;
                     for (int c = 0; c < sc; ++c)
@@ -1911,6 +1967,37 @@ void AudioEngine::processMixer (const Plan& pl, MixerPlan& mp, const float* cons
                 src = &mp.sendTmp;
             }
             for (int c = 0; c < dc; ++c) sp.dest->incoming.addFromWithRamp (c, 0, src->getReadPointer (c), n, sd->lastGain, st1);
+            if (auto* ph = sp.dest->phones.get())
+            {   // 4.4.0: the same signal once more for the headphone render, by binaural mode - an object in its own (a change of mode is
+                // crossfaded over this block), everything else speaker by speaker in the bed's; Off: its plain left and right (the Lo/Ro fold)
+                const int pw = ph->renderer.numSpeakers();
+                const auto& fold = sp.dest->foldLoRo;
+                auto put = [&] (int mode, int c, float from, float to)
+                {
+                    if (from == 0.0f && to == 0.0f) return;
+                    if (mode == binaural::Off)
+                    {
+                        if (fold.size() < (size_t) (c + 1) * 2) return;
+                        for (int side = 0; side < 2; ++side)
+                            if (const float k = fold[(size_t) c * 2 + (size_t) side]; k != 0.0f)
+                                ph->acc.addFromWithRamp (binaural::kDistances * pw + side, 0, src->getReadPointer (c), n, from * k, to * k);
+                    }
+                    else ph->acc.addFromWithRamp ((mode - 1) * pw + c, 0, src->getReadPointer (c), n, from, to);
+                };
+                const int cc = juce::jmin (dc, pw);
+                if (sp.binObject)
+                {
+                    const int mode = binaural::cleanMode (sd->binMode.load (std::memory_order_relaxed));
+                    const int was = sp.lastBinMode < 0 ? mode : sp.lastBinMode;
+                    for (int c = 0; c < cc; ++c)
+                    {
+                        if (was != mode) { put (was, c, sd->lastGain, 0.0f); put (mode, c, 0.0f, st1); }
+                        else put (mode, c, sd->lastGain, st1);
+                    }
+                    sp.lastBinMode = mode;
+                }
+                else for (int c = 0; c < cc; ++c) put (ph->chMode[c], c, sd->lastGain, st1);
+            }
             sd->lastGain = st1;
         }
 
@@ -1945,9 +2032,11 @@ void AudioEngine::processMixer (const Plan& pl, MixerPlan& mp, const float* cons
             };
             if (tapL != nullptr && nd.isMainOut) stereoOf (tapL + offset, tapR + offset);      // talkback playback: the processing mixer's main output, for the TB pair
             if (mainL != nullptr && nd.isMainOut) stereoOf (mainL + offset, mainR + offset);   // the main output, for the cue mixers that follow this mixer
-            for (int c = 0; c < nd.speakerCh; ++c)                                // 3.39.0: one driver output per speaker channel, from the first one chosen
+            // 4.4.0: an encoder bus heard on headphones plays its headphone pair on the room's left and right outputs, and nothing else
+            const juce::AudioBuffer<float>* heardBuf = nd.phones != nullptr ? &nd.phones->out : outBuf;
+            for (int c = 0; c < (nd.phones != nullptr ? 2 : nd.speakerCh); ++c)   // 3.39.0: one driver output per speaker channel, from the first one chosen
                 if (first >= 0 && ! silenceOwnOutput && first + c < numOut && out[first + c] != nullptr)
-                    juce::FloatVectorOperations::add (out[first + c] + offset, outBuf->getReadPointer (c), n);
+                    juce::FloatVectorOperations::add (out[first + c] + offset, heardBuf->getReadPointer (c), n);
             if (surround::isMonitorFormat (nd.format))                            // ... and the headphone pair after them (the Dolby Atmos Composer's binaural output)
             {
                 const int h = nd.bus->hpFirst.load (std::memory_order_relaxed);
@@ -1959,7 +2048,7 @@ void AudioEngine::processMixer (const Plan& pl, MixerPlan& mp, const float* cons
             {
                 const int ac = alsoToFirst + c;                          // the audited cue mixer is also heard on the engineer's output pair (a surround bus: its L and R)
                 if (alsoToFirst >= 0 && ac != first + c && ac < numOut && out[ac] != nullptr)
-                    juce::FloatVectorOperations::add (out[ac] + offset, outBuf->getReadPointer (c), n);
+                    juce::FloatVectorOperations::add (out[ac] + offset, heardBuf->getReadPointer (c), n);
             }
         }
     }

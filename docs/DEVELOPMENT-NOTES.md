@@ -2620,6 +2620,77 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.4.0 - the immersive mix, build 2: headphones and Dolby's settings (29 December 2026, built with Fable)
+
+The plan and the user's words: `docs/IMMERSIVE.md`. What was built is listed there ("Built in 4.4.0"); this is how, and why.
+
+**The headphone render is the ROOM on headphones** (`src/core/Binaural.h`): virtual speakers, not one head filter per moving object.
+Considered and not done: a filter pair per object, moved with it. It needs a delay that changes as the object moves (clicks or pitch
+wobble unless interpolated with care), and it would be a second panner beside the tested one. With virtual speakers the panning is the
+room's own, amplitude only, and the render is a fixed thing after it - every number of it can be tested. The price: the headphone
+picture has the room's speakers and no more (a 9.1.6 room is the finest).
+
+**The model** (all in `Binaural.h`, numbers at the top of `detail`): Woodworth's delay round a sphere of 8.75 cm for the far ear,
+rounded to a sample; Brown and Duda's one-pole head shadow per ear, by the angle between the speaker and that ear's axis (6 dB brighter
+straight in, 20 dB duller at 150 degrees); a high shelf of up to -6 dB at 4 kHz for a speaker behind; a peak of up to +3.5 dB at 7.5 kHz
+for one overhead (the band the ear reads as "above"); a speaker straight ahead reaches each ear 3 dB down, so the two ears carry its
+power. Per distance (Near / Mid / Far) a room: six first echoes a side (every other one from the far wall, the right ear's 7 % later
+than the left's so they never line up), then four delay lines in a Householder loop for the tail; `detail::distance` has the levels,
+sizes and times. An LFE: both ears, 3 dB down, no head, no room. No latency: the nearer ear is never delayed.
+These are fermata's OWN numbers. Nobody has heard them yet (see "not checked"): expect to tune `distance()` and the two shelves.
+
+**In the engine** (`Node::phones`, `Headphones`): the encoder bus goes on exactly as on speakers (so its meters, plug-ins, taps and a
+bounce are untouched), and every send into it is ADDED A SECOND TIME into `acc` - the room's channels once per distance, plus a stereo
+pair for Off - right where it is added into the bus (`sp.dest->incoming`), after the send's own inserts, delay line and level. So the
+headphone path needs no state per send but `lastBinMode` (a change of an object's mode is ramped out of one distance and into the
+other within the block). After the bus's fader is known, the renderer makes the pair, the bus's input gain x fader x mute is ramped
+onto it, and `Headphones::delay` (the mixer's longest path minus the bus's own arrival) keeps it in step with the other Ext Buses.
+The output stage plays the pair on the bus's first two outputs and leaves the other speakers silent.
+- The bus's PLUG-INS are not in the headphone path (they run on the room's channels, after the point where the sends are gathered).
+  That matches build 3, where the file is made from what feeds the bus. If the user wants a limiter on headphones, it has to come
+  after the render - a slot of its own on `Headphones::out`.
+- `carryOver` swaps the renderer from the old plan into the new one when the room and the rate are the same, so a plan rebuilt while
+  it rings does not cut the room off.
+- `chMode` (the bed's mode for each room channel) is worked out when the plan is built: a change in the Dolby page rebuilds the plan.
+  An object's own mode is read each block: no rebuild.
+
+**Dolby's settings** (`immersive::DolbySettings` in `MixerState::dolby`; one per mixer, belongs to the immersive mix, not swapped with
+the mixes). What the monitor does with them is in `Immersive.h`:
+- `downmixMatrix (src, monitor, d)`: channels to channels. At the defaults it equals `surround::foldMatrix` for every pair (a test
+  pins that), so nothing that is channels already changed its sound from 4.3.0.
+- `panPath`: an OBJECT heard as stereo, 5.1 or 5.1.4 is panned in 7.1 (7.1.4) and brought down by `sevenToFive` / `fiveToTwo` -
+  Dolby's Lo/Ro and Pro Logic IIx are defined as downmixes of a 7.1 render. "Direct render" pans straight into 5.1 (what 4.3.0 did);
+  "with room balance" maps the panner's y first (`roomBalanceY`). **This changed how an object in the surrounds sounds in stereo**
+  (3 dB down instead of full level on one side): two 4.3.0 tests were changed for it, on purpose.
+- Trims: only when `manual`; an object's by position each block (`trimGain` in the Pan block: `SendPlan::trimSurroundDb / HeightDb`),
+  channels' by speaker (`speakerTrimGain`, inside `downmixMatrix`). The law is from Alan Wuensche's thesis on Dolby's trim and downmix
+  controls (HdM Stuttgart): surround trim by Y, height trim by Z, linear in dB between. Automatic trims and the two balances are NOT
+  applied: their values / law are not published. They are stored for the file (the dbmd chunk has a place for each: see build 3).
+- A surround bus into the encoder bus is `Direct` (channel for channel) only when nothing at all is done to it; otherwise `Fold` with
+  `busPath`.
+
+**The windows.** The panner's "On headphones" row (four keys; hidden for a bed source, which says where its mode comes from). The room
+view has two pages: `RoomView::showPage`; the Dolby page is `DolbySettingsPanel`, which writes straight into `MixerState::dolby` and
+calls back (rebuild the plan, mark the project changed) - a slider only when it is let go. The monitor boxes now hold SAVED values
+(`immersive::monitorCodes`: 0, a layout, or `kMonitorBinaural`), not layouts.
+
+**Leads.**
+- The Dolby settings are not in Undo (they are the mixer's, like every fader).
+- `Project::mixKeepHash` does not hold them either.
+- A bounce of the encoder bus while it is heard on headphones is still the room's mix (the tap is the bus). A "headphone file" would
+  be a tap on `Headphones::out`.
+- The talkback tap and a cue mixer that follows still get the Lo/Ro fold of the room, not the headphone pair.
+
+**Checks, and what they found.**
+- Core tests pass (plain; asan / ubsan 0 reports; rtcheck 0 reports - the headphone render allocates everything in `buildPlan`).
+  compat-check, live-check (first run), check-windows-code, fuzz (13 targets), the syntax of all 50 UI files: clean.
+- `far` was a variable in `Binaural.h` (now `later`): caught by reading, before the Windows check ran. The same trap as 4.3.0's `near`.
+- Off-screen: 214 windows, the 3 known problems. The headphones scene's own line said "in the saved project as "binaural": NO" on its
+  first full run: the SCENE was wrong (JUCE writes `"monitor": "binaural"` with a space, the scene looked for it without). The scene
+  now takes the spaces out; the core tests had it right all along.
+- Pictures against 4.3.0's: 42 of 182 differ, all by a time, a date, the folder the run is in, or background work - when comparing
+  two runs, run both into the SAME folder name or the export folders' paths differ in every export window.
+
 ## 4.3.0 - the immersive mix, build 1: the mix (29 December 2026, built with Fable)
 
 `docs/IMMERSIVE.md` is the plan and the design (three builds; what was asked for, word for word; why one mixer holds two mixes).

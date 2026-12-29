@@ -529,3 +529,13 @@ copies it like everything else, which is fine.
     Shared files touched: `src/core/Mixer.h`, `Edit.h`, `Automation.h`, `Project.h` / `.cpp`, `AudioEngine.h` / `.cpp`, `Playback.cpp`,
     `Bounce.h` / `.cpp`, `MasterRender.cpp`, `MasterExport.cpp`, `VideoExport.cpp`, new `src/core/Immersive.h`; `src/ui/SurroundUi.h`
     (fermata's own: the old panner is out); `tests/core_test.cpp`.
+  - Still contract 3 (fermata 4.4.0, fermata:Live 0.10.71): **the immersive mix, build 2** - headphones and Dolby's settings. New keys,
+    all optional and all written only when they differ from the defaults: in a mixer that has an immersive mix, `dolby` (an object:
+    `downmix51`, `downmix20`, `trims` - by layout: `manual`, `surroundDb`, `heightDb`, `overhead`, `listener` - and `bedBinaural`, ten
+    mode names); in a send's or an output's `surroundPan` / `outSurroundPan`, `binaural` (`off`, `near`, `far`; `mid` is not written);
+    and a bus's `monitor` may now be `binaural`. A program from before these versions reads the project as before; if it SAVES it,
+    `dolby` and `binaural` are dropped (rule 3), and fermata 4.3.0 reads `monitor: "binaural"` as a layout it does not know (it plays
+    the room's own layout or stereo). **Heard differently from 4.3.0 on purpose**: an immersive mix heard as stereo, 5.1 or 5.1.4 now
+    goes through Dolby's downmixes (Lo/Ro by default), where 4.3.0 panned straight into that layout - the mix itself is the same.
+    Shared files touched: `src/core/Mixer.h`, `Immersive.h`, `Project.cpp`, `AudioEngine.h` / `.cpp`, new `src/core/Binaural.h`;
+    `tests/core_test.cpp`.

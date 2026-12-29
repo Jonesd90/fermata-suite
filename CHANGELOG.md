@@ -6,6 +6,126 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.4.0
+Built 29 December 2026 (the conversation for both programs; built with Claude Fable). **The immersive mix, the second of three builds:
+headphones, and Dolby's own settings.** The mix can be heard on headphones through fermata's own binaural render; every object has its
+binaural render mode (Off / Near / Mid / Far) and so has every channel of the bed; and the downmixes and trims of the Dolby Atmos Renderer
+are there, kept with the mix and heard in the smaller layouts. The file with real objects, and these settings written into it, is the
+next build (`docs/IMMERSIVE.md`).
+
+Asked for on 29 December 2026: "We should also be able to switch between speaker sets, including headphones, binaural, stereo etc...
+Could you research all of the settings that Dolby Atmos needs and try building a package for it." And: "Ultimately, I want this to match
+AS CLOSELY the real thing, but I understand I will always need to import into the Fiedler Mastering Console to check".
+
+**How it was (4.3.0).** The encoder bus could be heard in the room's layout, a smaller one, or stereo - a plain fold-down. There was no
+headphone render, no binaural mode anywhere, and none of Dolby's downmix or trim settings.
+
+### What is new
+- **Heard as: Headphones (binaural)** - the last choice in the encoder bus's "heard as" box and in the room view. The room is heard on
+  headphones: each of its speakers is a speaker round your head, heard through a model of a head (the far ear later and duller, a speaker
+  behind a little duller, one overhead a little brighter), with a little room round it. It plays on the room's **left and right outputs**;
+  the other speakers are silent meanwhile. It adds no delay.
+  - The bus goes on mixing for the room underneath: its meters are still the room's speakers, and a bounce of it is still the room's mix.
+  - The bus's own fader and mute work on the headphones; **plug-ins on the encoder bus are not heard on headphones** (they work on the
+    speaker channels) - and will not be in the Dolby file either, which is made from what feeds the bus.
+  - For the most detail on headphones make the room 9.1.6 (right-click the encoder bus's name): the headphone render has the room's
+    speakers, no more.
+- **An object's binaural render mode** - Off, Near, Mid, Far: a row of four keys in its panner ("On headphones"), and a click on the
+  object in the room view's list. How far away it is heard on headphones: more of the room the farther; Off is no head at all - plain
+  left and right. Mid is Dolby's default. It is heard at once on headphones (no click: the change is crossfaded), is saved with the
+  mix, and goes into the file with the object in the next build. Dolby's renderer cannot automate it, so there is no lane for it.
+- **Dolby settings** - a second page in the room view (the keys Room | Dolby settings):
+  - **The bed's binaural render modes**, one for each of its ten channels (the LFE has none), with three starting points: All Mid, All
+    Off, and "Near front, Mid sides, Far behind and above". Everything in the bed, and every surround bus that feeds the encoder bus, is
+    heard through them, speaker by speaker.
+  - **The downmixes.** To 5.1 and 5.1.x: Lo/Ro (Dolby's default), Dolby Pro Logic IIx, Direct render, Direct render with room balance.
+    From 5.1 to stereo: Lo/Ro (default), Lt/Rt (Dolby Pro Logic II), the same with phase 90.
+  - **The trims** of each layout that has them - 2.0 Direct, 5.1 and 2.0, 5.1.2, 5.1.4, 7.1: Automatic (default) or Manual, and by hand
+    Surround (0 to -9 dB), Height (0 to -12 dB) and the two front / back balances (overhead, ear level).
+- **What of that is heard here** (and it says so at the foot of the page):
+  - the downmixes, when the mix is heard as 5.1, 5.1.4 or stereo. **Stereo and 5.1 now go Dolby's way**: an object is made for 7.1
+    first, side and rear surrounds are added together for 5.1, and stereo is made from that 5.1 (so a sound in the surrounds is 3 dB
+    down in stereo, where 4.3.0 put it on the left or right speaker at full level). "Direct render" is what 4.3.0 did in 5.1;
+  - the Surround and Height trims set by hand, heard as 5.1, 5.1.4, 7.1 or stereo: an object by where it is (nothing at the front wall,
+    all of the surround trim from the middle of the room back, the height trim overhead), a bed source and a surround bus by their
+    speakers;
+  - the bed's and the objects' binaural modes, heard as Headphones.
+- **Not heard here, kept for the file**: Automatic trims (the Dolby renderer's own values, which Dolby does not publish - fermata
+  applies none), the two front / back balances (their law is not published either), and the quarter-wave turn of "phase 90" (heard as
+  the plain Lt/Rt).
+
+### What it is not
+- **fermata's headphone render is not Dolby's, and not Apple's.** Theirs are their makers' own - measured ears, their own rooms - and
+  cannot be had. This one is a guide: where things are, and how Off / Near / Mid / Far differ from each other. What a mix sounds like
+  on AirPods or through Dolby's renderer has to be checked there (the Fiedler Mastering Console, as now). Apple's Spatial Audio does not
+  use the Near / Mid / Far settings at all; Dolby's own headphone render does.
+- The trims by hand follow Dolby's published description (surround by depth, height by height, in between a mix of the two), not
+  Dolby's code: close, not certified.
+
+### How it is built
+- `src/core/Binaural.h` (new, no JUCE): `binaural::Renderer` - per virtual speaker and distance a delay line (the far ear: Woodworth's
+  path round a sphere), a one-pole head shadow per ear (Brown and Duda), a shelf for "behind" and a peak for "above"; per distance a
+  room (six first echoes a side, a four-line tail). `prepare` allocates, `process` does not.
+- `src/core/Immersive.h`: `DolbySettings` (`Trim`, the downmix choices, the bed's modes), `downmixMatrix`, `trimDb` / `trimGain`,
+  `panPath` and `busPath` under the settings, `kMonitorBinaural`, `monitorCodes`, `binauralSpeakers`, `bedRoomModes`.
+- `src/core/Mixer.h`: `SendState::binMode`, `MixerState::dolby`. `src/core/Project.cpp`: saved with the immersive mix (`dolby`, a
+  send's `binaural`, a bus's `monitor: "binaural"`).
+- `src/core/AudioEngine.*`: `Node::phones` (`Headphones`) - everything sent to the encoder bus is gathered once more by binaural mode
+  beside the bus's own mix, rendered after the bus's fader, delayed like the speaker outputs, and played on the room's left and right
+  outputs; `SendPlan::trim...`, `roomBalance`, `binObject`.
+- `src/ui/ImmersiveUi.h`: the panner's "On headphones" row, `DolbySettingsPanel`, the room view's two pages and its list's click.
+- `tools/fit-check`: two more scenes (the Dolby page, the mix heard on headphones).
+
+### The tests
+- **The settings and the sums** (`tests/core_test.cpp`, "4.4.0 the immersive mix, build 2"): Dolby's defaults; at the defaults every
+  channel layout is folded exactly as 4.3.0 folded it; the Pro Logic IIx and Lt/Rt numbers; the trims by depth and height, and a
+  speaker's own; which layouts have trims; what an object is panned in under each downmix; the monitor choices with headphones last;
+  the bed's modes speaker by speaker in a 5.1, a 7.1.4 and a 9.1.6 room.
+- **The headphone render**, at 44.1, 48, 96 and 192 kHz, at each distance: a speaker on the left is at least 9 dB louder in the left
+  ear (and the mirror); the centre is the same in both ears within half a dB, and about as loud as it went in; the LFE is exactly alike
+  in both ears; the room after the sound has stopped grows from Near to Mid to Far; a click reaches the nearer ear at once and the other
+  between 0.5 and 0.75 ms later; Off comes out untouched; the same output whatever the block sizes; silence in gives silence out.
+- **Through the engine** (a 7.1.4 room, 16 outputs): on headphones only the room's left and right outputs play; the bus's meters are
+  still the room's; an object at the left wall is much louder in the left ear; Off is its plain stereo fold, sample for sample; the
+  bus's fader and mute; Far differs from Mid; a bed source follows the bed's modes (all Off: plain left and right; its own mode means
+  nothing there); a 7.1.4 Int Bus is heard the same way; back on the speakers as it was. Then Dolby's settings, speaker by speaker:
+  Lo/Ro, Pro Logic IIx, Lt/Rt, Direct render, room balance; the trims by hand on an object as it moves (no new plan), on a bed source,
+  on a surround bus, in stereo and in 7.1; automatic: none; the room's own layout: none.
+- **Saved**: nothing written while everything is at Dolby's defaults; every setting, the object's mode and the headphones choice
+  written with the immersive mix and read back exactly; the stereo mix knows none of it; the settings wait while the stereo mix is
+  loaded; a render copy has them; removing the immersive mix removes them; a file with nonsense in those keys reads as the defaults.
+- **Off-screen** (`tools/fit-check`): two new scenes after the four of 4.3.0 - the room window's page of Dolby's settings, and the
+  panner with its "On headphones" row while the mix is heard as Headphones. The log says what the project holds.
+
+### Checked here
+- The core tests: **all pass** (the plain build), and under the address and undefined-behaviour checkers (the core tests and the
+  stress test): all pass, **0 reports**.
+- **The real-time check** (nothing inside the engine's audio callback may allocate, lock, sleep or touch a file - it matters here,
+  because the headphone render runs in that callback): the core tests and the stress test, **0 reports**.
+- The compatibility check: passes. fermata:Live's check: passes, first run (the timing test that failed once on 4.3.0 passed). The check
+  for Windows: passes (one word was renamed before it ran: `far` in the head model, a word Windows' headers take away). The readers' fuzz
+  test (13 targets, 60 s each, 3,183,914 inputs): nothing found. The syntax of all 50 files of the two programs' windows: clean. The whole
+  of fermata compiled for the off-screen check: 0 errors.
+- Off-screen, 1920 x 1080: **214 windows, 3 problems - the same three as 4.2.40 and 4.3.0** (the "Find other versions" status line).
+  The new scenes: "the page of Dolby's settings: shown", "heard as Headphones (binaural); in the saved project as "binaural": yes";
+  their pictures looked at (the page with the bed's ten boxes, the two downmixes and the trims; the panner's row of Off / Near / Mid /
+  Far; the room's list saying "object - Mid"; the encoder strip's box saying Headphones).
+- The pictures against 4.3.0's: the panner is 26 dots taller (its new row). Every other difference is a time of day, a date, the name
+  of the folder the check ran in, or background work caught at another moment (the other-versions search, the De-hum picture) - nothing
+  in a window this build touches.
+
+**Not checked here, and why:**
+- **Nothing could be listened to.** The headphone render is tested for what can be counted - which ear, how much, how late, how long
+  the room rings - not for how convincing it sounds. It may well want its numbers changed after you have heard it: say what is wrong
+  (too roomy, too dull behind, heights not above) and they are a line each in `Binaural.h`.
+- Against Dolby's own renderer: nothing here could be compared with it. The downmix numbers are Dolby's published ones; the trims'
+  law is from a published description of Dolby's renderer, not from Dolby.
+- The carry-over of the headphone render from one mixer plan to the next (a fader moved, a send added while it plays) happens only
+  with a real audio device running: the tests cannot reach it. It uses the same swap every bus's delay line has used since 3.39.0.
+- The key map's test was not run (no key changed). The six pre-delivery checks were not run as a set: they are run in full on the
+  last of the three builds (as agreed). Of the six, the compatibility check, fermata:Live's check, the check for Windows and the syntax
+  of the windows were run here; the long session, the tool checks of fermata:Live and the sandbox script were not.
+
 ## 4.3.0
 Built 29 December 2026 (the conversation for both programs; built with Claude Fable). **The immersive mix: fermata's own Dolby Atmos mixing,
 the first of three builds.** This one is the mix itself: an edit gets a second mix beside its stereo one, with a surround main output, 3D

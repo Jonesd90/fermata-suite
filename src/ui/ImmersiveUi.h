@@ -87,6 +87,29 @@ public:
         bedButton.onClick = [this] { setBed (true); };
         objectButton.setVisible (opt.intoEncoder); bedButton.setVisible (opt.intoEncoder);
 
+        // 4.4.0: an object's binaural render mode (Dolby's Off / Near / Mid / Far) - how far away it is heard on headphones
+        binCap.setText ("On headphones", juce::dontSendNotification);
+        binCap.setFont (juce::FontOptions (10.5f, juce::Font::bold)); binCap.setColour (juce::Label::textColourId, theme::dimText);
+        addChildComponent (binCap);
+        binNote.setFont (juce::FontOptions (10.5f)); binNote.setColour (juce::Label::textColourId, theme::dimText);
+        binNote.setText ("as the bed: Room > Dolby settings", juce::dontSendNotification);
+        addChildComponent (binNote);
+        for (int i = 0; i < 4; ++i)
+        {
+            auto& b = binButtons[i];
+            b.setButtonText (binaural::modeName (kBinOrder[i]));
+            b.setClickingTogglesState (true); b.setRadioGroupId (4402);
+            b.setConnectedEdges ((i > 0 ? juce::Button::ConnectedOnLeft : 0) | (i < 3 ? juce::Button::ConnectedOnRight : 0));
+            b.setColour (juce::TextButton::buttonOnColourId, immersiveui::speakerOn());
+            b.setColour (juce::TextButton::textColourOnId, juce::Colour (0xff14181f));
+            b.setTooltip ("Dolby's binaural render mode of this object: how far away it is heard on headphones - Near, Mid (Dolby's default) or Far; Off: no head at all, plain left and right. "
+                          "It is heard here when the mix is heard as Headphones (binaural), and goes into the Dolby Atmos file with the object. "
+                          "(Dolby's own headphone render uses it; Apple's Spatial Audio does not.)");
+            b.onClick = [this, i] { setBinMode (kBinOrder[i]); };
+            addChildComponent (b);
+        }
+        binCap.setVisible (opt.intoEncoder);
+
         follow.setButtonText (channels == 1 ? "Left-right follows the channel's pan" : "Left-right follows the channel's two pans");
         follow.setTooltip ("Ticked: the sound's place from left to right is the channel's own pan (so it lands where the stereo mix has it); drag the dot for front to back and height. "
                            "Not ticked: drag it anywhere. An automation lane of the left-right position unticks it.");
@@ -128,7 +151,7 @@ public:
         addAndMakeVisible (reset);
         refresh();
         startTimerHz (20);                     // (the channel's pan, or an automation lane, may move the sound while this is open: the dots follow)
-        setSize (kTop + kSide + 28, kTop + 30 + 26 + 18);
+        setSize (kTop + kSide + 28, kTop + 30 + 26 + 18 + (opt.intoEncoder ? 26 : 0));
     }
 
     void paint (juce::Graphics& g) override
@@ -224,6 +247,15 @@ public:
         }
         title.setBounds (head);
         r.removeFromTop (6);
+        if (opt.intoEncoder)
+        {
+            auto line = r.removeFromTop (20);
+            binCap.setBounds (line.removeFromLeft (92));
+            for (auto& b : binButtons) b.setBounds (line.removeFromLeft (48));
+            line.removeFromLeft (8);
+            binNote.setBounds (line);
+            r.removeFromTop (6);
+        }
         auto views = r.removeFromTop (kTop);
         topArea = views.removeFromLeft (kTop);
         views.removeFromLeft (10);
@@ -347,6 +379,13 @@ private:
         }
         changedNow();
     }
+    void setBinMode (int mode)
+    {
+        if (send.binMode.load() == mode) { refresh(); return; }
+        send.binMode.store (mode);                     // (the engine reads it block by block: nothing to rebuild)
+        refresh();
+        if (onChanged) onChanged();
+    }
     void setBed (bool bed)
     {
         if (send.bed.get() == bed) return;
@@ -395,6 +434,16 @@ private:
         centreValue.setText (juce::String (juce::roundToInt (send.panCentre.get() * 100.0f)) + " %", juce::dontSendNotification);
         widthValue.setText (juce::String (juce::roundToInt (send.panWidth.get() * 100.0f)) + " %", juce::dontSendNotification);
         objectButton.setToggleState (! send.bed.get(), juce::dontSendNotification); bedButton.setToggleState (send.bed.get(), juce::dontSendNotification);
+        {
+            const bool object = opt.intoEncoder && ! send.bed.get();
+            const int mode = binaural::cleanMode (send.binMode.load());
+            for (int i = 0; i < 4; ++i)
+            {
+                binButtons[i].setVisible (object);
+                binButtons[i].setToggleState (kBinOrder[i] == mode, juce::dontSendNotification);
+            }
+            binNote.setVisible (opt.intoEncoder && ! object);
+        }
         auto pc = [] (float v) { const int n = juce::roundToInt (v * 100.0f); return juce::String (n > 0 ? "+" : "") + juce::String (n); };
         readout.setText ("L-R " + pc (currentCentreX()) + "    back-front " + pc (send.panY.get()) + "    height " + juce::String (juce::roundToInt (send.panZ.get() * 100.0f)), juce::dontSendNotification);
         lastShown = shownNow();
@@ -406,7 +455,7 @@ private:
     {
         const auto p = pans();
         return { p[0], p[1], p[2], send.panX.get(), send.panY.get(), send.panZ.get(), send.panSpread.get(), send.panCentre.get(), send.panWidth.get(),
-                 (send.panFollow.get() ? 1.0f : 0.0f) + (send.bed.get() ? 2.0f : 0.0f) };
+                 (send.panFollow.get() ? 1.0f : 0.0f) + (send.bed.get() ? 2.0f : 0.0f) + 4.0f * (float) binaural::cleanMode (send.binMode.load()) };
     }
     void timerCallback() override
     {
@@ -428,8 +477,252 @@ private:
     juce::ToggleButton follow;
     juce::Slider size, centre, width;
     juce::TextButton reset, objectButton, bedButton;
+    static constexpr int kBinOrder[4] = { binaural::Off, binaural::Near, binaural::Mid, binaural::Far };
+    juce::Label binCap, binNote; juce::TextButton binButtons[4];
     juce::Rectangle<int> topArea, rearArea;
     int dragIn = 0;
+};
+
+/** 4.4.0 (the immersive mix, build 2): Dolby's own settings of an immersive mix (MixerState::dolby) - the page beside the room in the room
+    view. Asked for on 29 December 2026: "Could you research all of the settings that Dolby Atmos needs and try building a package for it."
+    Three groups, as the Dolby Atmos Renderer has them:
+      the binaural render mode of each channel of the BED (an object's own is in its panner);
+      the DOWNMIXES - how the mix becomes 5.1 (and 5.1.x), and how that becomes stereo;
+      the TRIMS of each smaller layout - how much quieter the surrounds and the heights are played there - and the two balances.
+    All of it is for the Dolby Atmos file, where Dolby's renderer and the encoders read it. What fermata's own monitor does with it is said
+    at the foot of the page: the downmixes and the hand-set surround and height trims are heard here; automatic trims and the balances are
+    Dolby's renderer's own and are not. changed(): called after every change (the engine's plan is rebuilt, the project marked changed). */
+class DolbySettingsPanel : public juce::Component
+{
+public:
+    DolbySettingsPanel (std::function<MixerState*()> mixerOf, std::function<void()> changed)
+        : mixer (std::move (mixerOf)), onChanged (std::move (changed))
+    {
+        static const int order[4] = { binaural::Off, binaural::Near, binaural::Mid, binaural::Far };
+        for (int i = 0; i < immersive::DolbySettings::kBedChannels; ++i)
+        {
+            auto& c = bedBox[i];
+            for (int m : order) c.addItem (binaural::modeName (m), m + 1);
+            c.setTooltip ("The binaural render mode of this channel of the bed: how far away it is heard on headphones (Dolby's default: Mid). Everything in the bed, and every surround bus, is heard through it.");
+            c.onChange = [this, i] { if (filling) return; if (auto* d = settings()) { d->bedModes[i] = bedBox[i].getSelectedId() - 1; apply(); } };
+            addAndMakeVisible (c);
+        }
+        bedBox[immersive::DolbySettings::kBedLfe].setEnabled (false);
+        bedBox[immersive::DolbySettings::kBedLfe].setTooltip ("The LFE has no binaural render mode: it is always Off.");
+        auto preset = [this] (juce::TextButton& b, const juce::String& text, const juce::String& tip, std::function<int (int)> modeOf)
+        {
+            b.setButtonText (text); b.setTooltip (tip);
+            b.onClick = [this, modeOf]
+            {
+                if (auto* d = settings())
+                {
+                    for (int i = 0; i < immersive::DolbySettings::kBedChannels; ++i) d->bedModes[i] = i == immersive::DolbySettings::kBedLfe ? (int) binaural::Off : modeOf (i);
+                    refresh(); apply();
+                }
+            };
+            addAndMakeVisible (b);
+        };
+        preset (allMid, "All Mid", "Every channel of the bed at Mid: Dolby's default", [] (int) { return (int) binaural::Mid; });
+        preset (allOff, "All Off", "No binaural render for the bed: it is heard as plain left and right on headphones", [] (int) { return (int) binaural::Off; });
+        preset (nearFar, "Near front, Mid sides, Far behind and above", "The front three Near, the side surrounds Mid, the rear surrounds and the top speakers Far: a layout many music mixers start from",
+                [] (int i) { return i < 3 ? (int) binaural::Near : i < 6 ? (int) binaural::Mid : (int) binaural::Far; });
+
+        for (int i = 0; i < immersive::kDownmix51Count; ++i) down51.addItem (immersive::downmix51Name (i), i + 1);
+        for (int i = 0; i < immersive::kDownmix20Count; ++i) down20.addItem (immersive::downmix20Name (i), i + 1);
+        down51.setTooltip ("How the mix becomes 5.1 (and 5.1.4). Lo/Ro: made for 7.1, then side and rear surrounds added together. Dolby Pro Logic IIx: the same, the rears a little lower and crossed over. "
+                           "Direct render: every object placed straight into 5.1. With room balance: the back half of the room is the surrounds alone.");
+        down20.setTooltip ("How that 5.1 becomes stereo. Lo/Ro: centre and surrounds 3 dB down, no LFE. Lt/Rt: a Pro Logic II encode, for players that unfold it again "
+                           "(with phase 90 the surrounds are also turned a quarter of a wave - heard here as the plain Lt/Rt).");
+        down51.onChange = [this] { if (filling) return; if (auto* d = settings()) { d->downmix51 = down51.getSelectedId() - 1; apply(); } };
+        down20.onChange = [this] { if (filling) return; if (auto* d = settings()) { d->downmix20 = down20.getSelectedId() - 1; apply(); } };
+        addAndMakeVisible (down51); addAndMakeVisible (down20);
+
+        for (int i = 0; i < immersive::kTrimLayouts; ++i)
+        {
+            auto& b = layoutButton[i];
+            b.setButtonText (immersive::trimLayoutName (i));
+            b.setClickingTogglesState (true); b.setRadioGroupId (4403);
+            b.setConnectedEdges ((i > 0 ? juce::Button::ConnectedOnLeft : 0) | (i < immersive::kTrimLayouts - 1 ? juce::Button::ConnectedOnRight : 0));
+            b.setTooltip ("The trims of this layout: what a player with these speakers does to the surrounds and the heights of the mix");
+            b.onClick = [this, i] { shown = i; refresh(); };
+            addAndMakeVisible (b);
+        }
+        for (auto* b : { &autoButton, &manualButton })
+        {
+            b->setClickingTogglesState (true); b->setRadioGroupId (4404);
+            addAndMakeVisible (*b);
+        }
+        autoButton.setButtonText ("Automatic"); manualButton.setButtonText ("Manual");
+        autoButton.setConnectedEdges (juce::Button::ConnectedOnRight); manualButton.setConnectedEdges (juce::Button::ConnectedOnLeft);
+        autoButton.setTooltip ("Dolby's renderer uses its own trims for this layout (its default). They are Dolby's own and are not heard in fermata's monitor.");
+        manualButton.setTooltip ("Set this layout's trims by hand: they go into the file, and the surround and height trims are heard here in 5.1, 5.1.4, 7.1 and stereo.");
+        autoButton.onClick = [this] { setManual (false); };
+        manualButton.onClick = [this] { setManual (true); };
+
+        auto slider = [this] (int k, const juce::String& text, double lo, double hi, double step, const juce::String& tip)
+        {
+            auto& sl = trimSlider[k];
+            sl.setSliderStyle (juce::Slider::LinearHorizontal); sl.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+            sl.setRange (lo, hi, step); sl.setDoubleClickReturnValue (true, 0.0); sl.setScrollWheelEnabled (false); sl.setTooltip (tip);
+            sl.onValueChange = [this, k] { if (filling) return; store (k); if (! trimSlider[k].isMouseButtonDown()) apply(); };
+            sl.onDragEnd = [this] { apply(); };
+            addAndMakeVisible (sl);
+            trimCap[k].setText (text, juce::dontSendNotification);
+            trimCap[k].setFont (juce::FontOptions (11.0f)); trimCap[k].setColour (juce::Label::textColourId, theme::text);
+            addAndMakeVisible (trimCap[k]);
+            trimValue[k].setFont (juce::FontOptions (11.0f)); trimValue[k].setColour (juce::Label::textColourId, theme::text);
+            trimValue[k].setJustificationType (juce::Justification::centredRight);
+            addAndMakeVisible (trimValue[k]);
+        };
+        slider (0, "Surround", immersive::kTrimSurroundMin, 0.0, 0.25, "How much quieter what is in the surrounds is played in this layout (0 to -9 dB): nothing at the front wall, all of it from the middle of the room back");
+        slider (1, "Height", immersive::kTrimHeightMin, 0.0, 0.25, "How much quieter what is overhead is played in this layout (0 to -12 dB)");
+        slider (2, "Front / back, overhead", -100.0, 100.0, 1.0, "The balance of what is overhead between front and back (0: as mixed). For the file: not heard in fermata's monitor.");
+        slider (3, "Front / back, ear level", -100.0, 100.0, 1.0, "The balance of what is at ear level between front and back (0: as mixed). For the file: not heard in fermata's monitor.");
+
+        note.setFont (juce::FontOptions (10.5f)); note.setColour (juce::Label::textColourId, theme::dimText);
+        note.setJustificationType (juce::Justification::topLeft);
+        note.setText ("All of this is for the Dolby Atmos file. Heard here as well: the bed's binaural modes (heard as Headphones), the two downmixes (heard as 5.1, 5.1.4 or stereo) and "
+                      "the surround and height trims set by hand (heard as 5.1, 5.1.4, 7.1 or stereo). Automatic trims and the two balances are the Dolby renderer's own: they are not heard here.",
+                      juce::dontSendNotification);
+        addAndMakeVisible (note);
+        refresh();
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.setColour (theme::dimText); g.setFont (juce::FontOptions (10.5f, juce::Font::bold));
+        g.drawText ("BINAURAL RENDER MODE OF THE BED (ON HEADPHONES)", headBed, juce::Justification::centredLeft, false);
+        g.drawText ("DOWNMIXES", headDown, juce::Justification::centredLeft, false);
+        g.drawText ("TRIMS", headTrim, juce::Justification::centredLeft, false);
+        g.setFont (juce::FontOptions (10.5f)); g.setColour (theme::text);
+        for (int i = 0; i < immersive::DolbySettings::kBedChannels; ++i)
+            g.drawText (surround::channelLabel (immersive::kBedFormat, i), bedLabel[i], juce::Justification::centred, false);
+        g.drawText ("To 5.1 and 5.1.x", cap51, juce::Justification::centredLeft, false);
+        g.drawText ("5.1 to stereo", cap20, juce::Justification::centredLeft, false);
+        g.setColour (theme::dimText);
+        g.drawText ("An object's own mode is in its panner.", bedNote, juce::Justification::centredLeft, true);
+    }
+
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (4, 0);
+        headBed = r.removeFromTop (18);
+        {
+            auto labels = r.removeFromTop (14), boxes = r.removeFromTop (24);
+            const int w = juce::jlimit (52, 76, boxes.getWidth() / immersive::DolbySettings::kBedChannels);
+            for (int i = 0; i < immersive::DolbySettings::kBedChannels; ++i)
+            {
+                bedLabel[i] = labels.removeFromLeft (w);
+                bedBox[i].setBounds (boxes.removeFromLeft (w).reduced (1, 1));
+            }
+        }
+        r.removeFromTop (5);
+        {
+            auto line = r.removeFromTop (22);
+            allMid.setBounds (line.removeFromLeft (70)); line.removeFromLeft (4);
+            allOff.setBounds (line.removeFromLeft (70)); line.removeFromLeft (4);
+            nearFar.setBounds (line.removeFromLeft (juce::jmin (290, line.getWidth()))); line.removeFromLeft (10);
+            bedNote = line;
+        }
+        r.removeFromTop (12);
+        headDown = r.removeFromTop (18);
+        {
+            auto line = r.removeFromTop (24);
+            const int half = line.getWidth() / 2;
+            auto a = line.removeFromLeft (half).withTrimmedRight (10);
+            cap51 = a.removeFromLeft (104); down51.setBounds (a.reduced (0, 1));
+            cap20 = line.removeFromLeft (84); down20.setBounds (line.reduced (0, 1));
+        }
+        r.removeFromTop (12);
+        headTrim = r.removeFromTop (18);
+        {
+            auto line = r.removeFromTop (22);
+            auto mode = line.removeFromRight (170);
+            autoButton.setBounds (mode.removeFromLeft (85)); manualButton.setBounds (mode);
+            line.removeFromRight (12);
+            const int w = juce::jmin (96, line.getWidth() / immersive::kTrimLayouts);
+            for (auto& b : layoutButton) b.setBounds (line.removeFromLeft (w));
+        }
+        r.removeFromTop (6);
+        for (int k = 0; k < 4; ++k)
+        {
+            auto line = r.removeFromTop (23);
+            trimCap[k].setBounds (line.removeFromLeft (150));
+            trimValue[k].setBounds (line.removeFromRight (64));
+            trimSlider[k].setBounds (line.removeFromLeft (juce::jmin (420, line.getWidth())));
+        }
+        r.removeFromTop (8);
+        note.setBounds (r.removeFromTop (juce::jmin (46, r.getHeight())));
+    }
+
+    /** Everything shown again from the mixer's settings (the mixer may have changed under it: another mix loaded, a project read). */
+    void refresh()
+    {
+        const auto* d = settings();
+        filling = true;
+        const immersive::DolbySettings none;
+        const auto& s = d != nullptr ? *d : none;
+        for (int i = 0; i < immersive::DolbySettings::kBedChannels; ++i) bedBox[i].setSelectedId (binaural::cleanMode (s.bedModes[i]) + 1, juce::dontSendNotification);
+        down51.setSelectedId (juce::jlimit (0, immersive::kDownmix51Count - 1, s.downmix51) + 1, juce::dontSendNotification);
+        down20.setSelectedId (juce::jlimit (0, immersive::kDownmix20Count - 1, s.downmix20) + 1, juce::dontSendNotification);
+        shown = juce::jlimit (0, immersive::kTrimLayouts - 1, shown);
+        for (int i = 0; i < immersive::kTrimLayouts; ++i) layoutButton[i].setToggleState (i == shown, juce::dontSendNotification);
+        const auto& t = s.trims[shown];
+        autoButton.setToggleState (! t.manual, juce::dontSendNotification); manualButton.setToggleState (t.manual, juce::dontSendNotification);
+        trimSlider[0].setValue (t.surroundDb, juce::dontSendNotification); trimSlider[1].setValue (t.heightDb, juce::dontSendNotification);
+        trimSlider[2].setValue (t.overhead * 100.0, juce::dontSendNotification); trimSlider[3].setValue (t.listener * 100.0, juce::dontSendNotification);
+        for (int k = 0; k < 4; ++k) { trimSlider[k].setEnabled (t.manual && d != nullptr); trimCap[k].setEnabled (t.manual); trimValue[k].setEnabled (t.manual); }
+        for (auto* c : getChildren()) if (d == nullptr) c->setEnabled (false);
+        showValues (t);
+        filling = false;
+        last = s;
+    }
+    /** The room view's timer: has anything else changed the settings? */
+    void follow()
+    {
+        const auto* d = settings();
+        const immersive::DolbySettings none;
+        bool dragging = false;
+        for (auto& sl : trimSlider) dragging = dragging || sl.isMouseButtonDown();
+        if (! dragging && (d != nullptr ? *d : none) != last) refresh();
+    }
+
+private:
+    immersive::DolbySettings* settings() const { auto* m = mixer ? mixer() : nullptr; return m != nullptr ? &m->dolby : nullptr; }
+    void apply() { if (const auto* d = settings()) last = *d; if (onChanged) onChanged(); }
+    void setManual (bool on)
+    {
+        if (auto* d = settings()) { d->trims[shown].manual = on; refresh(); apply(); }
+    }
+    void store (int k)
+    {
+        auto* d = settings();
+        if (d == nullptr) return;
+        auto& t = d->trims[shown];
+        const float v = (float) trimSlider[k].getValue();
+        if (k == 0) t.surroundDb = v; else if (k == 1) t.heightDb = v; else if (k == 2) t.overhead = v / 100.0f; else t.listener = v / 100.0f;
+        showValues (t);
+    }
+    void showValues (const immersive::Trim& t)
+    {
+        auto dB = [&] (float v) { return t.manual ? juce::String (v, 2) + " dB" : juce::String ("automatic"); };
+        auto pc = [&] (float v)
+        {
+            if (! t.manual) return juce::String ("automatic");
+            const int n = juce::roundToInt (v * 100.0f);
+            return n == 0 ? juce::String ("as mixed") : juce::String (std::abs (n)) + (n > 0 ? " % front" : " % back");
+        };
+        trimValue[0].setText (dB (t.surroundDb), juce::dontSendNotification); trimValue[1].setText (dB (t.heightDb), juce::dontSendNotification);
+        trimValue[2].setText (pc (t.overhead), juce::dontSendNotification); trimValue[3].setText (pc (t.listener), juce::dontSendNotification);
+    }
+    std::function<MixerState*()> mixer; std::function<void()> onChanged;
+    immersive::DolbySettings last;
+    juce::ComboBox bedBox[immersive::DolbySettings::kBedChannels], down51, down20;
+    juce::TextButton allMid, allOff, nearFar, layoutButton[immersive::kTrimLayouts], autoButton, manualButton;
+    juce::Slider trimSlider[4]; juce::Label trimCap[4], trimValue[4], note;
+    juce::Rectangle<int> headBed, headDown, headTrim, bedLabel[immersive::DolbySettings::kBedChannels], cap51, cap20, bedNote;
+    int shown = immersive::Trim51;
+    bool filling = false;
 };
 
 /** The room view of an immersive mix: everything that feeds its encoder bus, in the room, in three dimensions - what the Dolby Atmos file will
@@ -442,14 +735,31 @@ class RoomView : public juce::Component, private juce::Timer
 {
 public:
     /** mixerOf(): the mixer (null once it is gone, or holds no immersive mix any more). setMonitor (format): the layout chosen in the box. */
-    RoomView (Project& p, std::function<MixerState*()> mixerOf, std::function<void (BusFormat)> setMonitor)
-        : project (p), mixer (std::move (mixerOf)), onMonitor (std::move (setMonitor))
+    RoomView (Project& p, std::function<MixerState*()> mixerOf, std::function<void (int)> setMonitor, std::function<void()> settingsChanged = {})
+        : project (p), mixer (std::move (mixerOf)), onMonitor (std::move (setMonitor)), dolby (mixer, std::move (settingsChanged))
     {
+        // 4.4.0: two pages - the room, and Dolby's own settings of the mix
+        for (auto* b : { &roomTab, &dolbyTab })
+        {
+            b->setClickingTogglesState (true); b->setRadioGroupId (4401);
+            b->setColour (juce::TextButton::buttonOnColourId, immersiveui::speakerOn());
+            b->setColour (juce::TextButton::textColourOnId, juce::Colour (0xff14181f));
+            addAndMakeVisible (*b);
+        }
+        roomTab.setButtonText ("Room"); dolbyTab.setButtonText ("Dolby settings");
+        roomTab.setConnectedEdges (juce::Button::ConnectedOnRight); dolbyTab.setConnectedEdges (juce::Button::ConnectedOnLeft);
+        roomTab.setToggleState (true, juce::dontSendNotification);
+        dolbyTab.setTooltip ("Dolby's own settings of this mix: the bed's binaural render modes, the 5.1 and stereo downmixes, the trims");
+        roomTab.onClick = [this] { showPage (false); };
+        dolbyTab.onClick = [this] { showPage (true); };
+        addChildComponent (dolby);
+
         heardCap.setText ("Heard as", juce::dontSendNotification);
         heardCap.setFont (juce::FontOptions (11.0f, juce::Font::bold)); heardCap.setColour (juce::Label::textColourId, theme::dimText);
         addAndMakeVisible (heardCap);
         heard.setTooltip ("The speaker layout this mix is heard in. An object is placed for that layout (as a player with those speakers would place it); "
-                          "a bed and a surround bus are folded down to it. The room's own layout is what the mix is made on.");
+                          "a bed and a surround bus are folded down to it. The room's own layout is what the mix is made on. "
+                          "Headphones (binaural): the room heard on headphones through fermata's own head model, on the room's left and right outputs - a guide, not Dolby's or Apple's render.");
         heard.onChange = [this] { if (filling) return; const int i = heard.getSelectedId() - 1; if (juce::isPositiveAndBelow (i, (int) choices.size()) && onMonitor) onMonitor (choices[(size_t) i]); };
         addAndMakeVisible (heard);
         summary.setFont (juce::FontOptions (11.0f)); summary.setColour (juce::Label::textColourId, theme::text);
@@ -463,6 +773,7 @@ public:
     void paint (juce::Graphics& g) override
     {
         g.fillAll (theme::row);
+        if (onDolbyPage) return;                                      // (4.4.0: the page of Dolby's settings draws itself)
         const auto r = roomRect();
         g.setColour (immersiveui::stage()); g.fillRoundedRectangle (r, 8.0f);
         g.setColour (immersiveui::stageEdge()); g.drawRoundedRectangle (r, 8.0f, 1.0f);
@@ -584,6 +895,7 @@ public:
         g.setColour (theme::dimText); g.setFont (juce::FontOptions (10.5f, juce::Font::bold));
         g.drawText ("WHAT FEEDS THE ENCODER BUS", list.removeFromTop (18), juce::Justification::centredLeft, false);
         const int rowH = juce::jlimit (16, 22, sources.empty() ? 22 : (list.getHeight() - 4) / (int) sources.size());
+        listTop = list.getY(); listRowH = rowH;
         for (auto& s : sources)
         {
             auto row = list.removeFromTop (rowH);
@@ -596,7 +908,7 @@ public:
             auto meter = row.removeFromRight (46).toFloat().withSizeKeepingCentre (42.0f, 5.0f);
             g.setColour (immersiveui::stage()); g.fillRoundedRectangle (meter, 2.0f);
             g.setColour (s.colour.withAlpha (0.9f)); g.fillRoundedRectangle (meter.withWidth (meter.getWidth() * s.level), 2.0f);
-            auto kind = row.removeFromRight (74);
+            auto kind = row.removeFromRight (104);
             g.setColour (theme::dimText); g.setFont (juce::FontOptions (10.0f));
             g.drawText (s.kindText, kind, juce::Justification::centredRight, false);
             g.setColour (theme::text); g.setFont (juce::FontOptions (11.0f));
@@ -607,32 +919,57 @@ public:
             g.setColour (theme::dimText); g.setFont (juce::FontOptions (11.0f));
             g.drawFittedText ("Nothing goes to the encoder bus yet: switch a strip's OUT on (to Main), or send to the bus.", list.removeFromTop (48), juce::Justification::topLeft, 3);
         }
+        else
+        {
+            g.setColour (theme::dimText.withAlpha (0.8f)); g.setFont (juce::FontOptions (9.5f));
+            g.drawText ("click an object: its distance on headphones", listRect().removeFromBottom (14), juce::Justification::centredLeft, true);
+        }
     }
 
     void resized() override
     {
         auto r = getLocalBounds().reduced (10);
         auto top = r.removeFromTop (26);
-        heardCap.setBounds (top.removeFromLeft (64));
-        heard.setBounds (top.removeFromLeft (150).reduced (0, 1));
+        roomTab.setBounds (top.removeFromLeft (58).reduced (0, 1)); dolbyTab.setBounds (top.removeFromLeft (104).reduced (0, 1));
+        top.removeFromLeft (14);
+        heardCap.setBounds (top.removeFromLeft (60));
+        heard.setBounds (top.removeFromLeft (168).reduced (0, 1));
         top.removeFromLeft (10);
         top.removeFromRight (76);                                     // (the window's own pin and sun / moon keys sit in this corner)
         summary.setBounds (top);
         r.removeFromTop (8);
-        listArea = r.removeFromRight (juce::jlimit (210, 300, r.getWidth() / 3));
+        dolby.setBounds (r);
+        listArea = r.removeFromRight (juce::jlimit (230, 320, r.getWidth() / 3));
         r.removeFromRight (10);
         roomArea = r;
     }
-    void mouseDown (const juce::MouseEvent& e) override { turning = roomRect().contains (e.position); yaw0 = yaw; pitch0 = pitch; }
+
+    /** 4.4.0: the room, or the page of Dolby's settings. */
+    void showPage (bool settings)
+    {
+        onDolbyPage = settings;
+        roomTab.setToggleState (! settings, juce::dontSendNotification); dolbyTab.setToggleState (settings, juce::dontSendNotification);
+        dolby.setVisible (settings);
+        if (settings) dolby.refresh();
+        repaint();
+    }
+    bool showingSettings() const noexcept { return onDolbyPage; }
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (onDolbyPage) return;
+        turning = roomRect().contains (e.position); yaw0 = yaw; pitch0 = pitch;
+        if (! turning && listRect().contains (e.getPosition())) listClicked (e);
+    }
     void mouseDrag (const juce::MouseEvent& e) override
     {
+        if (onDolbyPage) return;
         if (! turning) return;
         yaw = juce::jlimit (-1.3f, 1.3f, yaw0 + (float) e.getDistanceFromDragStartX() * 0.008f);
         pitch = juce::jlimit (0.08f, 1.45f, pitch0 + (float) e.getDistanceFromDragStartY() * 0.006f);
         repaint();
     }
     void mouseUp (const juce::MouseEvent&) override { turning = false; }
-    void mouseDoubleClick (const juce::MouseEvent& e) override { if (roomRect().contains (e.position)) { yaw = kYaw; pitch = kPitch; repaint(); } }
+    void mouseDoubleClick (const juce::MouseEvent& e) override { if (! onDolbyPage && roomRect().contains (e.position)) { yaw = kYaw; pitch = kPitch; repaint(); } }
 
     /** For tools/fit-check: the view turned to a given angle (so a picture shows what it should). */
     void setAngles (float newYaw, float newPitch) { yaw = newYaw; pitch = newPitch; repaint(); }
@@ -647,6 +984,7 @@ private:
     {
         enum class Kind { Object, Bed, Bus } kind = Kind::Object;
         juce::String name, kindText; juce::Colour colour;
+        const SendState* send = nullptr;                              // (only ever compared, to find the same source again)
         int channels = 1; float x[2] = {}, y = 1.0f, z = 0.0f, size = 0.0f, level = 0.0f;
         BusFormat format = BusFormat::Stereo; float chLevel[kMaxBusChannels] = {};
     };
@@ -694,13 +1032,15 @@ private:
         auto* enc = m != nullptr ? project.encoderBus (*m) : nullptr;
         std::vector<Shown> now;
         juce::String sum;
-        std::vector<BusFormat> ch;
-        BusFormat heardNow = BusFormat::Stereo;
+        std::vector<int> ch;                                          // (4.4.0: as saved values - the last one is headphones)
+        int heardNow = 0;
+        BusFormat roomNow = BusFormat::Stereo;
         if (enc != nullptr)
         {
             const auto room = project.busFormat (*m, enc->busId);
-            ch = immersive::monitorChoices (room);
-            heardNow = immersive::monitorFormat (room, enc->monitor.load());
+            roomNow = room;
+            ch = immersive::monitorCodes (room);
+            heardNow = immersive::monitorCode (room, enc->monitor.load());
             int objects = 0, bedSources = 0, busObjects = 0, busBeds = 0;
             for (auto& s : project.encoderSources (*m))
             {
@@ -722,7 +1062,9 @@ private:
                     if (s.kind == NodeKind::Track) { const auto* st = m->stripFor (s.id); surround::sourceXs (pos, sh.channels, st->pan.get(), st->panL.get(), st->panR.get(), sh.x); sh.level = immersiveui::lit (juce::jmax (st->rmsL.get(), st->rmsR.get()) * 1.4142f); }
                     else                           { const auto* bs = m->busFor (s.id);  surround::sourceXs (pos, sh.channels, 0.0f, -1.0f, 1.0f, sh.x); sh.level = immersiveui::lit (juce::jmax (bs->rmsL.get(), bs->rmsR.get()) * 1.4142f); }
                     sh.y = pos.y; sh.z = pos.z; sh.size = pos.spread;
-                    sh.kindText = juce::String (s.bed ? "bed" : "object") + (sh.channels == 2 ? " x 2" : "") + (s.viaOutput ? "" : " (send)");
+                    sh.send = s.send;
+                    sh.kindText = juce::String (s.bed ? "bed" : "object") + (sh.channels == 2 ? " x 2" : "") + (s.viaOutput ? "" : " (send)")
+                                  + (s.bed ? juce::String() : juce::String (" - ") + binaural::modeName (binaural::cleanMode (s.send->binMode.load())));       // (4.4.0: its binaural render mode)
                     if (s.bed) ++bedSources; else objects += sh.channels;
                 }
                 now.push_back (std::move (sh));
@@ -733,28 +1075,62 @@ private:
         }
         sources = std::move (now);
         if (summary.getText() != sum) summary.setText (sum, juce::dontSendNotification);
-        if (ch != choices)
+        if (ch != choices || roomNow != choicesRoom)
         {
-            choices = ch;
+            choices = ch; choicesRoom = roomNow;
             filling = true;
             heard.clear (juce::dontSendNotification);
             for (size_t i = 0; i < choices.size(); ++i)
-                heard.addItem (surround::name (choices[i]) + (i == 0 ? "  (the room)" : juce::String()), (int) i + 1);
+                heard.addItem (immersive::monitorName (roomNow, choices[i]) + (i == 0 ? "  (the room)" : juce::String()), (int) i + 1);
             filling = false;
         }
         for (size_t i = 0; i < choices.size(); ++i)
             if (choices[i] == heardNow && heard.getSelectedId() != (int) i + 1) { filling = true; heard.setSelectedId ((int) i + 1, juce::dontSendNotification); filling = false; }
         heard.setEnabled (! choices.empty());
+        if (onDolbyPage) dolby.follow();
         repaint();
+    }
+    /** 4.4.0: a click on an object in the list - its binaural render mode (how far away it is heard on headphones). */
+    void listClicked (const juce::MouseEvent& e)
+    {
+        if (listRowH <= 0 || e.y < listTop) return;
+        const int row = (e.y - listTop) / listRowH;
+        if (! juce::isPositiveAndBelow (row, (int) sources.size())) return;
+        const auto& sh = sources[(size_t) row];
+        juce::PopupMenu menu;
+        menu.addSectionHeader (sh.name);
+        if (sh.kind != Shown::Kind::Object || sh.send == nullptr)
+            menu.addItem (99, sh.kind == Shown::Kind::Bed ? "In the bed: heard on headphones as the bed's channels are (Dolby settings)" : "A surround bus: heard on headphones as the bed's channels are (Dolby settings)", false);
+        else
+        {
+            const int now = binaural::cleanMode (sh.send->binMode.load());
+            menu.addSectionHeader ("On headphones (binaural render mode)");
+            for (int mode : { (int) binaural::Off, (int) binaural::Near, (int) binaural::Mid, (int) binaural::Far })
+                menu.addItem (mode + 1, juce::String (binaural::modeName (mode)) + (mode == binaural::Mid ? "  (Dolby's default)" : mode == binaural::Off ? "  (no head: plain left and right)" : ""), true, mode == now);
+        }
+        const SendState* want = sh.send;
+        juce::Component::SafePointer<RoomView> safe (this);
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withTargetScreenArea ({ e.getScreenX(), e.getScreenY(), 1, 1 }), [safe, want] (int r)
+        {
+            if (safe == nullptr || r < 1 || r > 4 || want == nullptr) return;
+            auto* m = safe->mixer ? safe->mixer() : nullptr;
+            if (m == nullptr) return;
+            for (auto& s : safe->project.encoderSources (*m))             // (the same source, if it is still there)
+                if (s.send == want && ! s.bed) { s.send->binMode.store (r - 1); safe->project.markDirty(); break; }
+        });
     }
     Project& project;
     std::function<MixerState*()> mixer;
-    std::function<void (BusFormat)> onMonitor;
+    std::function<void (int)> onMonitor;                          // (4.4.0: the saved value - 0 the room's own, a layout, or headphones)
+    DolbySettingsPanel dolby;
+    juce::TextButton roomTab, dolbyTab;
+    bool onDolbyPage = false;
     std::vector<Shown> sources;
-    std::vector<BusFormat> choices;
+    std::vector<int> choices; BusFormat choicesRoom = BusFormat::Stereo;
     juce::Label heardCap, summary;
     juce::ComboBox heard;
     juce::Rectangle<int> roomArea, listArea;
+    int listTop = 0, listRowH = 0;
     float yaw = kYaw, pitch = kPitch, yaw0 = 0.0f, pitch0 = 0.0f;
     bool turning = false, filling = false;
 };

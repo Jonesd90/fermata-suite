@@ -2,6 +2,7 @@
 #include "Common.h"
 #include "LowCut.h"
 #include "Surround.h"
+#include "Immersive.h"
 #include "HostTransport.h"
 #include <algorithm>
 
@@ -340,6 +341,12 @@ struct SendState
         both"): this source goes into the BED of the Dolby Atmos mix (panned into a 7.1.2 bed) instead of being an object of its own. Only means
         something on an output or a send that goes straight into the encoder bus of an immersive mix. Read when the engine's plan is built. */
     Flag  bed { false };
+    /** 4.4.0 (the immersive mix, build 2): Dolby's BINAURAL RENDER MODE of this source when it is an OBJECT of the Dolby Atmos mix - how far
+        away it is heard on headphones: binaural::Off (no head model: plain left and right), Near, Mid (Dolby's default) or Far. Like 'bed' it
+        only means something on an output or a send that goes straight into the encoder bus. (A bed source and a surround bus follow the
+        bed's own modes, one per speaker: MixerState::dolby.) The engine reads it every block while the mix is heard on headphones; it will
+        go into the file with the object. Dolby's renderer cannot automate it, so there is no lane for it. */
+    std::atomic<int> binMode { binaural::kDefaultMode };
     surround::PanPos panPos() const noexcept
     {
         surround::PanPos p;
@@ -491,6 +498,10 @@ struct MixerState
         Message thread; the engine reads 'immersive' when it plans. */
     bool immersive = false;
     juce::var restingMix;
+    /** 4.4.0: Dolby's own settings of the IMMERSIVE mix (whichever mix is loaded): the 5.1 and stereo downmixes, the trims, the binaural
+        render mode of each channel of the bed (Immersive.h). All at Dolby's defaults until changed; saved with the mixer once they differ.
+        Message thread; the engine reads them when it plans (Project::setDolby rebuilds nothing itself: the caller rebuilds the plan). */
+    td::immersive::DolbySettings dolby;
 
     // Pools are never shrunk while the project is open, so the audio thread can hold raw pointers.
     std::vector<std::unique_ptr<StripState>> stripPool;

@@ -196,11 +196,13 @@ BusDef busDefFromVar (const var& v)
 /** 3.39.0: a send's panner into a surround bus (SendState::panX ...), written only once it differs from the defaults. */
 void surroundPanToVar (var& o, const char* k, const SendState& s)
 {
-    if (s.panIsDefault() && ! s.bed.get()) return;
+    const int binMode = binaural::cleanMode (s.binMode.load());
+    if (s.panIsDefault() && ! s.bed.get() && binMode == binaural::kDefaultMode) return;
     var p = obj();
     put (p, "x", s.panX.get()); put (p, "y", s.panY.get()); put (p, "z", s.panZ.get()); put (p, "width", s.panWidth.get());
     put (p, "spread", s.panSpread.get()); put (p, "centre", s.panCentre.get()); put (p, "follow", s.panFollow.get());
     if (s.bed.get()) put (p, "bed", true);                         // 4.3.0 (the immersive mix): in the bed, not an object (only when it is: an object is what a source without the key is)
+    if (binMode != binaural::kDefaultMode) put (p, "binaural", juce::String (binaural::modeKey (binMode)));     // 4.4.0: its binaural render mode (only when it is not Dolby's default, Mid)
     put (o, k, p);
 }
 void surroundPanFromVar (SendState& s, const var& v)
@@ -216,6 +218,63 @@ void surroundPanFromVar (SendState& s, const var& v)
     s.panWidth.set (num ("width", 0.0f, 1.0f, d.width)); s.panSpread.set (num ("spread", 0.0f, 1.0f, d.spread)); s.panCentre.set (num ("centre", 0.0f, 1.0f, d.centre));
     s.panFollow.set (v.isObject() && v.hasProperty ("follow") ? (bool) v["follow"] : d.followPan);
     s.bed.set (v.isObject() && (bool) v.getProperty ("bed", false));
+    s.binMode.store (v.isObject() && v.hasProperty ("binaural") ? binaural::parseMode (v["binaural"].toString().toStdString()) : (int) binaural::kDefaultMode);
+}
+
+/** 4.4.0 (the immersive mix, build 2): Dolby's own settings of an immersive mix (immersive::DolbySettings), everything by key. Only what
+    differs from Dolby's defaults is written; anything missing, or not understood, is the default. */
+var dolbyToVar (const immersive::DolbySettings& d)
+{
+    const immersive::DolbySettings def;
+    var o = obj();
+    if (d.downmix51 != def.downmix51) put (o, "downmix51", juce::String (immersive::downmix51Key (d.downmix51)));
+    if (d.downmix20 != def.downmix20) put (o, "downmix20", juce::String (immersive::downmix20Key (d.downmix20)));
+    var trims = obj(); bool anyTrim = false;
+    for (int i = 0; i < immersive::kTrimLayouts; ++i)
+    {
+        const auto& t = d.trims[i];
+        if (t == def.trims[i]) continue;
+        var tv = obj();
+        put (tv, "manual", t.manual); put (tv, "surroundDb", t.surroundDb); put (tv, "heightDb", t.heightDb);
+        put (tv, "overhead", t.overhead); put (tv, "listener", t.listener);
+        put (trims, immersive::trimLayoutKey (i), tv); anyTrim = true;
+    }
+    if (anyTrim) put (o, "trims", trims);
+    bool anyMode = false;
+    for (int i = 0; i < immersive::DolbySettings::kBedChannels; ++i) anyMode = anyMode || d.bedModes[i] != def.bedModes[i];
+    if (anyMode)
+    {
+        juce::Array<var> modes;
+        for (int i = 0; i < immersive::DolbySettings::kBedChannels; ++i) modes.add (juce::String (binaural::modeKey (d.bedModes[i])));
+        put (o, "bedBinaural", modes);
+    }
+    return o;
+}
+immersive::DolbySettings dolbyFromVar (const var& v)
+{
+    immersive::DolbySettings d;
+    if (! v.isObject()) return d;
+    d.downmix51 = immersive::parseDownmix51 (v.getProperty ("downmix51", {}).toString());
+    d.downmix20 = immersive::parseDownmix20 (v.getProperty ("downmix20", {}).toString());
+    auto num = [] (const var& o, const char* k, float lo, float hi)
+    {
+        const double x = o.hasProperty (k) ? (double) o[k] : 0.0;
+        return std::isfinite (x) ? (float) juce::jlimit ((double) lo, (double) hi, x) : 0.0f;
+    };
+    if (const var trims = v["trims"]; trims.isObject())
+        for (int i = 0; i < immersive::kTrimLayouts; ++i)
+            if (const var tv = trims[immersive::trimLayoutKey (i)]; tv.isObject())
+            {
+                auto& t = d.trims[i];
+                t.manual = (bool) tv.getProperty ("manual", false);
+                t.surroundDb = num (tv, "surroundDb", immersive::kTrimSurroundMin, 0.0f); t.heightDb = num (tv, "heightDb", immersive::kTrimHeightMin, 0.0f);
+                t.overhead = num (tv, "overhead", -1.0f, 1.0f); t.listener = num (tv, "listener", -1.0f, 1.0f);
+            }
+    if (auto* modes = v["bedBinaural"].getArray())
+        for (int i = 0; i < juce::jmin (modes->size(), (int) immersive::DolbySettings::kBedChannels); ++i)
+            d.bedModes[i] = binaural::parseMode ((*modes)[i].toString().toStdString());
+    d.bedModes[immersive::DolbySettings::kBedLfe] = binaural::Off;                 // (an LFE has no binaural mode)
+    return d;
 }
 
 var slotsToVar (const InsertSlot* slots, int count = kNumSlots)
@@ -423,7 +482,8 @@ var busToVar (const BusState& s, const juce::Uuid& busId, bool inserts, bool wit
     // 4.3.0 (the immersive mix): the format this bus has in this mix alone, and the layout its encoder bus is heard in (only when set: a bus
     // without them is as every bus was). With the output: they belong to the mix as a whole, and a balance copied to another mixer leaves them.
     if (withOutput && s.fmt.load() != 0)     put (o, "mixFormat", surround::key ((BusFormat) s.fmt.load()));
-    if (withOutput && s.monitor.load() != 0) put (o, "monitor", surround::key ((BusFormat) s.monitor.load()));
+    if (withOutput && s.monitor.load() != 0)                         // (4.4.0: or headphones - fermata's own binaural render)
+        put (o, "monitor", immersive::monitorIsBinaural (s.monitor.load()) ? juce::String ("binaural") : surround::key ((BusFormat) s.monitor.load()));
     put (o, "outOn", s.outOn.get()); put (o, "outDest", s.outDest.toString());
     surroundPanToVar (o, "outSurroundPan", s.outSend);
     if (const auto vm = s.vcaMask.load(); vm != 0) put (o, "vcaMask", (juce::int64) vm);
@@ -448,7 +508,7 @@ void busFromVar (BusState& s, const var& v, const InsertFactory& factory, double
         {
             const auto mf = v.getProperty ("mixFormat", {}).toString(), mo = v.getProperty ("monitor", {}).toString();
             s.fmt.store (mf.isNotEmpty() && surround::isSurround (surround::parse (mf)) && ! surround::isMonitorFormat (surround::parse (mf)) ? (int) surround::parse (mf) : 0);
-            s.monitor.store (mo.isNotEmpty() ? (int) surround::parse (mo) : 0);
+            s.monitor.store (mo == "binaural" ? immersive::kMonitorBinaural : mo.isNotEmpty() ? (int) surround::parse (mo) : 0);
         }
         s.outOn.set (v.hasProperty ("outOn") ? (bool) v["outOn"] : false);
         s.outDest = juce::Uuid (v["outDest"].toString());
@@ -1812,6 +1872,7 @@ juce::String Project::generateImmersiveMix (const juce::Uuid& editId, BusFormat 
     // plug-ins (they keep running), with its main output as the encoder bus. The automation: the stereo set rests, a copy of it plays.
     m->restingMix = wholeMix (*m);
     m->immersive = true;
+    m->dolby = immersive::DolbySettings();                                         // (4.4.0: a new immersive mix starts at Dolby's defaults)
     e->restingLanes = e->lanes; e->restingAutoBefore = e->autoBefore;
     {
         // the copy's lanes get ids of their own; what was remembered about a lane (autoBefore, by lane id) goes with its copy
@@ -1865,6 +1926,7 @@ juce::String Project::removeImmersiveMix (const juce::Uuid& editId)
     if (! hasImmersiveMix (editId)) return {};
     if (m->immersive) if (const auto why = setImmersive (editId, false); why.isNotEmpty()) return why;
     m->restingMix = var(); e->restingLanes.clear(); e->restingAutoBefore.clear();
+    m->dolby = immersive::DolbySettings();                                         // (4.4.0: its Dolby settings go with it)
     juce::Logger::writeToLog ("Edit '" + e->name + "': its immersive mix was removed");
     markDirty();
     structureChanged();
@@ -2356,6 +2418,9 @@ var Project::mixerToVar (const MixerState& mref) const
         put (o, "immersiveOn", true);
     }
     else if (m->restingMix.isObject()) put (o, "immersiveMix", m->restingMix);
+    // 4.4.0: Dolby's own settings of the immersive mix (the downmixes, the trims, the bed's binaural modes) - only when there is one, and
+    // only once they differ from Dolby's defaults
+    if ((m->immersive || m->restingMix.isObject()) && ! m->dolby.isDefault()) put (o, "dolby", dolbyToVar (m->dolby));
     return o;
 }
 
@@ -3270,6 +3335,7 @@ bool Project::fromVar (const var& root)
                                        && (g_mixChoice == MixChoice::Immersive || (g_mixChoice == MixChoice::AsLoaded && (bool) v.getProperty ("immersiveOn", false)));
             m->immersive = loadImmersive;
             if (immersiveMix.isObject()) m->restingMix = loadImmersive ? mixPartsOf (v) : immersiveMix;
+            m->dolby = immersiveMix.isObject() ? dolbyFromVar (v["dolby"]) : immersive::DolbySettings();          // 4.4.0
             const var& mixVar = loadImmersive ? immersiveMix : v;
             if (auto* ss = mixVar["strips"].getArray())
                 for (auto& sv : *ss)

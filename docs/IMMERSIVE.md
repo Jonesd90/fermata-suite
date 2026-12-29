@@ -102,9 +102,39 @@ folded to the layout; a surround bus is folded to it. The layout's channels are 
 What the user decides and where: the ROOM when the mix is made (and later from the encoder bus's name plate); OBJECT or BED in each
 source's panner; HEARD AS on the encoder bus's strip or in the room view; CONVERT TO SURROUND BUS on an Int Bus's name plate.
 
+## Built in 4.4.0 (build 2: headphones and Dolby's settings)
+
+- `src/core/Binaural.h` (new, pure, no JUCE): `binaural::Mode` (Off / Near / Mid / Far, saved by key), `binaural::Renderer` -
+  fermata's own headphone render of a room's speakers through a small head model, three distances with a room each. No latency.
+- `src/core/Immersive.h`: `kMonitorBinaural` (+ `monitorCodes`, `monitorCode`, `monitorName`), `DolbySettings` (`Trim`, `Downmix51`,
+  `Downmix20`, the bed's modes), `activeTrim`, `trimDb` / `trimGain` / `speakerTrimGain`, `downmixMatrix`, `panPath` / `busPath` under
+  the settings, `roomBalanceY`, `binauralSpeakers`, `bedRoomModes`.
+- `src/core/Mixer.h`: `SendState::binMode`, `MixerState::dolby`. `src/core/Project.cpp`: `dolbyToVar` / `dolbyFromVar`; `binaural` in a
+  send's panner; `monitor: "binaural"`.
+- `src/core/AudioEngine.*`: `Headphones`, `Node::phones`; `SendPlan::trimSurroundDb / trimHeightDb / roomBalance / binObject`.
+- `src/ui/ImmersiveUi.h`: the panner's "On headphones" row; `DolbySettingsPanel`; `RoomView`'s pages and list click.
+  `src/ui/MixerWindow.cpp`: the monitor box as saved values; the room view's two callbacks.
+- Tests: `tests/core_test.cpp`, two sections "4.4.0 the immersive mix, build 2". Off-screen: `immersive-dolby`, `immersive-phones`.
+
+**What the monitor does with Dolby's settings, and what it leaves for the file:**
+
+| Setting | Heard in fermata | In the file (build 3) |
+|---|---|---|
+| An object's binaural mode | yes, heard as Headphones | yes |
+| The bed's binaural modes | yes, heard as Headphones (also for surround buses) | yes |
+| 5.1 downmix (Lo/Ro, PLIIx, Direct, room balance) | yes, heard as 5.1, 5.1.4, stereo | yes |
+| Stereo downmix (Lo/Ro, Lt/Rt) | yes, heard as stereo | yes |
+| ... with phase 90 | as the plain Lt/Rt | yes |
+| Surround / Height trim, Manual | yes, heard as 5.1, 5.1.4, 7.1, stereo | yes |
+| Trims, Automatic | none applied (Dolby's values are not published) | yes ("automatic") |
+| Front / back balances | not applied (law not published) | yes |
+| Trims of 2.0 Direct and 5.1.2 | fermata has no such monitor layout | yes |
+
 ## Still to do after 4.3.0
 
-- Build 2 and build 3 above.
+- Build 3 above.
+- After the user has LISTENED to the headphone render: tune `binaural::detail::distance` (how loud the room is at each distance) and the
+  two ear filters. Nothing of it has been heard by anyone yet.
 - The swap could keep a plug-in that both mixes have in the same slot with the same settings running, instead of starting it again.
 - The frozen versions belong to the STEREO mix (4.3.0): a version frozen while the immersive mix is loaded keeps the stereo mix and its
   automation, and "+ Mixer" / the mixer-changes panel work on the stereo mix only. Versions of the immersive mix would be a feature of

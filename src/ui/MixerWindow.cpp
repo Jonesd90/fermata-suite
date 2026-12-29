@@ -1692,15 +1692,14 @@ public:
         panBtn.setTooltip ("Where this channel lands in the surround bus its output goes to: left to right, front to back, height, size (click to open the 3D panner)");
         panBtn.onClick = [this] { openPanner(); };
         // 4.3.0: the encoder bus of an immersive mix - the speaker layout it is heard in, and its room view, where its Main out tick would be
-        monitorBox.setTooltip ("The speaker layout this immersive mix is heard in: the room's own, a smaller one (to hear what a player with fewer speakers gives), or stereo. "
-                               "Nothing in the mix changes - only how it is played here.");
+        monitorBox.setTooltip ("The speaker layout this immersive mix is heard in: the room's own, a smaller one (to hear what a player with fewer speakers gives), stereo, "
+                               "or headphones (the room through fermata's own head model, on the room's left and right outputs). Nothing in the mix changes - only how it is played here.");
         monitorBox.onChange = [this]
         {
             if (updating) return;
             const int i = monitorBox.getSelectedId() - 1;
             if (! juce::isPositiveAndBelow (i, (int) monitors.size())) return;
-            const auto room = app.project.busFormat (mixer, id);
-            mixer.busFor (id)->monitor.store (monitors[(size_t) i] == surround::speakersOf (room) ? 0 : (int) monitors[(size_t) i]);
+            mixer.busFor (id)->monitor.store (monitors[(size_t) i]);                    // (4.4.0: the saved value itself - 0 the room's own, a layout, or headphones)
             app.engine.rebuildPlan(); app.project.markDirty();
         };
         addChildComponent (monitorBox);
@@ -1782,14 +1781,15 @@ public:
             if (enc)
             {
                 const auto room = app.project.busFormat (mixer, id);
-                const auto list = immersive::monitorChoices (room);
-                if (list != monitors)
+                const auto list = immersive::monitorCodes (room);
+                if (list != monitors || room != monitorsRoom)
                 {
-                    monitors = list;
+                    monitors = list; monitorsRoom = room;
                     monitorBox.clear (juce::dontSendNotification);
-                    for (size_t i = 0; i < monitors.size(); ++i) monitorBox.addItem (surround::name (monitors[i]), (int) i + 1);
+                    for (size_t i = 0; i < monitors.size(); ++i)
+                        monitorBox.addItem (immersive::monitorIsBinaural (monitors[i]) ? juce::String ("Headphones") : immersive::monitorName (room, monitors[i]), (int) i + 1);
                 }
-                const auto now = immersive::monitorFormat (room, mixer.busFor (id)->monitor.load());
+                const auto now = immersive::monitorCode (room, mixer.busFor (id)->monitor.load());
                 for (size_t i = 0; i < monitors.size(); ++i) if (monitors[i] == now && monitorBox.getSelectedId() != (int) i + 1) monitorBox.setSelectedId ((int) i + 1, juce::dontSendNotification);
             }
             if (enc != monitorBox.isVisible()) { monitorBox.setVisible (enc); roomBtn.setVisible (enc); mainBox.setVisible (! enc); resized(); }
@@ -1872,7 +1872,7 @@ private:
     bool linkAtOpen = false;                                       // 3.58.0: Shift + Alt were held as the box's list opened (see linkHeld)
     juce::TextButton button; OpenAwareBox box; juce::ToggleButton mainBox; std::vector<juce::Uuid> ids;
     SurroundPanButton panBtn;
-    juce::ComboBox monitorBox; juce::TextButton roomBtn; std::vector<BusFormat> monitors;      // 4.3.0: the encoder bus of an immersive mix
+    juce::ComboBox monitorBox; juce::TextButton roomBtn; std::vector<int> monitors; BusFormat monitorsRoom = BusFormat::Stereo;      // 4.3.0: the encoder bus of an immersive mix (4.4.0: the choices as saved values)
 };
 
 class ChannelStrip : public StripBase, public GangMember
@@ -4417,15 +4417,15 @@ void MixerComponent::showRoomView()
         auto w = std::make_unique<ToolWindow> ("Room view", [] (ToolWindow* t) { t->setVisible (false); });
         auto* a = &app; const auto mid = mixerId;
         auto* view = new RoomView (app.project, [a, mid] { return a->findMixer (mid); },
-                                   [a, mid] (BusFormat f)
+                                   [a, mid] (int heardAs)
                                    {
                                        auto* mx = a->findMixer (mid);
                                        auto* enc = mx != nullptr ? a->project.encoderBus (*mx) : nullptr;
                                        if (enc == nullptr) return;
-                                       const auto room = surround::speakersOf (a->project.busFormat (*mx, enc->busId));
-                                       enc->monitor.store (f == room ? 0 : (int) f);
+                                       enc->monitor.store (heardAs);
                                        a->engine.rebuildPlan(); a->project.markDirty();
-                                   });
+                                   },
+                                   [a] { a->engine.rebuildPlan(); a->project.markDirty(); });       // (4.4.0: one of Dolby's settings was changed)
         w->setContentOwned (view, true);
         w->setResizeLimits (620, 420, 4000, 3000);
         w->centreAroundComponent (this, w->getWidth(), w->getHeight());

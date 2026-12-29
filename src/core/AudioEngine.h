@@ -493,6 +493,32 @@ private:
         float lastM[2 * kMaxBusChannels] {};            // Pan, audio thread: the gains of the previous block
         bool hasLast = false;
         bool viaPost = false;                           // 3.40.0: takes the channel's signal after its post-fader slot (Node::takesPost, decided when the plan is built)
+        /** 4.4.0 (the immersive mix, build 2: Dolby's settings, Immersive.h PanPath) - Pan into an encoder bus: an OBJECT's trims for the
+            layout that is heard (dB, 0 = none; applied by where the object is, every block) and "Direct render with room balance". */
+        float trimSurroundDb = 0.0f, trimHeightDb = 0.0f;
+        bool roomBalance = false;
+        /** 4.4.0, into an encoder bus that is heard on headphones (Node::phones): an object, heard in its own binaural mode
+            (SendState::binMode, read every block; lastBinMode: the block before, audio thread, so a change is crossfaded) - anything else
+            follows the bed's modes, speaker by speaker. */
+        bool binObject = false;
+        int lastBinMode = -1;
+    };
+    /** 4.4.0: what an encoder bus that is HEARD ON HEADPHONES needs (immersive::kMonitorBinaural; Binaural.h). The bus itself goes on mixing
+        for the room's speakers - its meters, its plug-ins and a bounce of it are the room's - and beside that everything sent to it is
+        gathered once more by binaural mode:
+          acc   channels [0, 3 W): the room's W speaker channels of everything heard Near, then Mid, then Far; [3 W, 3 W + 2): the plain
+                left and right of everything heard with the mode Off (the Lo/Ro fold of its speaker channels);
+          out   the headphone pair the renderer makes of them, with the bus's own input gain, fader and mute - NOT its plug-ins (they work on
+                the speaker channels; nor will they be in the Dolby file, which is made from what feeds the bus);
+          delay holds it back as long as the bus's speaker outputs are held back, so every Ext Bus of the mixer still comes out together.
+        It plays on the room's left and right outputs; the other speakers are silent meanwhile. */
+    struct Headphones
+    {
+        binaural::Renderer renderer;
+        juce::AudioBuffer<float> acc, out;
+        int chMode[kMaxBusChannels] {};         // the mode each of the room's channels is heard in for everything that is not an object
+        PathDelay delay;
+        double rate = 0.0;
     };
     /** One channel of a mixer: an Audio Track, an Int Bus or an Ext Bus. The nodes are kept in an order in which every
         channel comes after all the channels that send to it. */
@@ -513,6 +539,7 @@ private:
             on the room's speakers). */
         bool encoder = false;
         BusFormat monitorFormat = BusFormat::Stereo;
+        std::unique_ptr<Headphones> phones;     // 4.4.0: the encoder bus, heard on headphones (null: on speakers)
         int tapIdx = -1;                        // offline render: which capture output its post-fader signal goes to (-1 = none)
         int tapPreIdx = -1;                     // offline render: which capture output its pre-fader signal goes to (-1 = none)
         PathDelay tapDelayPre;

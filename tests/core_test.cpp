@@ -21562,8 +21562,12 @@ int main()
             CHECK (immersive::panPath (BusFormat::S714, BusFormat::S714, false).post.empty() && immersive::panPath (BusFormat::S714, BusFormat::S714, false).panFormat == BusFormat::S714);
             const auto bedPath = immersive::panPath (BusFormat::S714, BusFormat::S714, true);
             CHECK (bedPath.panFormat == BusFormat::S712 && bedPath.post.size() == (size_t) 10 * 12);
+            // (4.4.0: heard as 5.1 an object goes Dolby's way - Lo/Ro: made for 7.1, side and rear added together; "Direct render": straight into 5.1, as 4.3.0 did)
             const auto small = immersive::panPath (BusFormat::S714, BusFormat::S51, false);
-            CHECK (small.panFormat == BusFormat::S51 && small.post.size() == (size_t) 6 * 12 && small.post[4 * 12 + (size_t) iLss] == 1.0f);
+            CHECK (small.panFormat == BusFormat::S71 && small.post.size() == (size_t) 8 * 12 && small.post[4 * 12 + (size_t) iLss] == 1.0f && small.post[6 * 12 + (size_t) iLss] == 1.0f);
+            immersive::DolbySettings direct; direct.downmix51 = immersive::Down51Direct;
+            const auto small2 = immersive::panPath (BusFormat::S714, BusFormat::S51, false, direct);
+            CHECK (small2.panFormat == BusFormat::S51 && small2.post.size() == (size_t) 6 * 12 && small2.post[4 * 12 + (size_t) iLss] == 1.0f);
             const auto same = immersive::busPath (BusFormat::S714, BusFormat::S714, BusFormat::S714);
             for (int i = 0; i < 12; ++i) for (int j = 0; j < 12; ++j) CHECK (same[(size_t) (i * 12 + j)] == (i == j ? 1.0f : 0.0f));
         }
@@ -21633,7 +21637,7 @@ int main()
         bOut->monitor.store ((int) BusFormat::S71); e.rebuildPlan(); run (6, o);
         CHECK (only (o, { { Lrs, 0.5f } }));                                               // (7.1 has rears: the rear left)
         bOut->monitor.store ((int) BusFormat::Stereo); e.rebuildPlan(); run (6, o);
-        CHECK (only (o, { { 0, 0.5f } }));
+        CHECK (only (o, { { 0, 0.5f * 0.7071068f } }));                                    // (4.4.0: Dolby's Lo/Ro - a surround is 3 dB down in stereo)
         bOut->monitor.store (0); e.rebuildPlan();
         // the same place at the top FRONT left: an object is the top front left speaker; in the BED (7.1.2: one top pair, in the middle) it is the
         // bed's left top, which this room plays between its top front and top rear, 3 dB down each
@@ -21885,6 +21889,443 @@ int main()
         CHECK (q.removeImmersiveMix (eid).isEmpty());
         CHECK (! q.hasImmersiveMix (eid) && ! q.isImmersive (eid) && strip->gainDb.get() == -3.0f && q.findEdit (eid)->restingLanes.empty());
         CHECK (! mixerVarOf (q.toVar()).hasProperty ("immersiveMix") && ! editVarOf (q.toVar()).hasProperty ("immersiveLanes"));
+    } ();
+
+    SECTION ("4.4.0 the immersive mix, build 2: fermata's own headphone render (a head model: later and duller in the far ear; Near, Mid, Far; Off), an object's binaural mode and the bed's; Dolby's downmixes and trims in the monitor; all of it saved");
+    TEST_PART {
+        using namespace td::surround;
+        // ---- the settings themselves
+        CHECK (binaural::parseMode ("off") == binaural::Off && binaural::parseMode ("near") == binaural::Near && binaural::parseMode ("far") == binaural::Far && binaural::parseMode ("anything") == binaural::Mid);
+        for (int mode = 0; mode < binaural::kModes; ++mode) CHECK (binaural::parseMode (binaural::modeKey (mode)) == mode && binaural::cleanMode (mode) == mode);
+        CHECK (binaural::cleanMode (-3) == binaural::Mid && binaural::cleanMode (99) == binaural::Mid);
+        {
+            immersive::DolbySettings d;
+            CHECK (d.isDefault() && d.downmix51 == immersive::Down51LoRo && d.downmix20 == immersive::Down20LoRo && ! d.trims[immersive::Trim51].manual);
+            for (int i = 0; i < 10; ++i) CHECK (d.bedModes[i] == (i == 3 ? (int) binaural::Off : (int) binaural::Mid));          // (the LFE has none)
+            CHECK (layout (immersive::kBedFormat).spk[immersive::DolbySettings::kBedLfe] == Spk::LFE);
+            // at Dolby's defaults a channel layout is folded exactly as 4.3.0 folded it (Surround.h), whatever the room and the layout heard -
+            // but for a WIDE heard in stereo: it is between the front and the side surround, so Dolby's way (to 7.1, then 5.1, then stereo)
+            // brings half of it in by way of the surround, 3 dB down (0.707 + 0.5), where the old fold put all of it on its side at 1
+            for (auto src : { BusFormat::S51, BusFormat::S71, BusFormat::S712, BusFormat::S514, BusFormat::S714, BusFormat::S914, BusFormat::S916 })
+                for (auto mon : { BusFormat::Stereo, BusFormat::S51, BusFormat::S514, BusFormat::S71, BusFormat::S712, BusFormat::S714 })
+                {
+                    const auto got = immersive::downmixMatrix (src, mon, d);
+                    const int mc = channels (mon);
+                    std::vector<float> old ((size_t) channels (src) * (size_t) mc, 0.0f);
+                    foldMatrix (src, mon, old.data());
+                    bool same = got.size() == old.size();
+                    for (size_t i = 0; same && i < old.size(); ++i)
+                    {
+                        const auto spk = layout (src).spk[i / (size_t) mc];
+                        const bool wide = mon == BusFormat::Stereo && (spk == Spk::Lw || spk == Spk::Rw);
+                        const bool ownSide = (spk == Spk::Lw) == ((int) (i % (size_t) mc) == 0);
+                        same = wide ? std::abs (got[i] - (ownSide ? 1.2071068f : 0.0f)) < 1.0e-5f : std::abs (got[i] - old[i]) < 1.0e-5f;
+                    }
+                    CHECK (same);
+                }
+            // Pro Logic IIx: the rears 1.2 dB down into their own side, 6.2 dB down into the other; Lt/Rt: the surrounds turned over on the left
+            d.downmix51 = immersive::Down51ProLogicIIx;
+            auto m = immersive::downmixMatrix (BusFormat::S71, BusFormat::S51, d);
+            const int Lss = layout (BusFormat::S71).indexOf (Spk::Lss), Lrs = layout (BusFormat::S71).indexOf (Spk::Lrs), Rrs = layout (BusFormat::S71).indexOf (Spk::Rrs);
+            CHECK (m[(size_t) (Lss * 6 + 4)] == 1.0f && std::abs (m[(size_t) (Lrs * 6 + 4)] - 0.8710f) < 1.0e-4f && std::abs (m[(size_t) (Lrs * 6 + 5)] - 0.4898f) < 1.0e-4f && std::abs (m[(size_t) (Rrs * 6 + 4)] - 0.4898f) < 1.0e-4f);
+            d.downmix51 = immersive::Down51LoRo; d.downmix20 = immersive::Down20LtRt;
+            m = immersive::downmixMatrix (BusFormat::S51, BusFormat::Stereo, d);
+            CHECK (m[0] == 1.0f && m[1] == 0.0f && std::abs (m[2 * 2] - 0.7071f) < 1.0e-4f && m[3 * 2] == 0.0f && m[3 * 2 + 1] == 0.0f);
+            CHECK (std::abs (m[4 * 2] + 0.8710f) < 1.0e-4f && std::abs (m[4 * 2 + 1] - 0.4898f) < 1.0e-4f && std::abs (m[5 * 2] + 0.4898f) < 1.0e-4f && std::abs (m[5 * 2 + 1] - 0.8710f) < 1.0e-4f);
+            d.downmix20 = immersive::Down20LtRtPhase90;
+            CHECK (immersive::downmixMatrix (BusFormat::S51, BusFormat::Stereo, d) == m);                                        // (heard here as the plain Lt/Rt)
+            // the trims: nothing at the front wall, all of the surround trim from the middle of the room back, the height trim overhead; a speaker's by where it is
+            CHECK (immersive::trimDb (1.0f, 0.0f, -6.0f, -3.0f) == 0.0f && immersive::trimDb (0.0f, 0.0f, -6.0f, -3.0f) == -6.0f && immersive::trimDb (-1.0f, 0.0f, -6.0f, -3.0f) == -6.0f);
+            CHECK (immersive::trimDb (0.5f, 0.0f, -6.0f, -3.0f) == -3.0f && immersive::trimDb (1.0f, 1.0f, -6.0f, -3.0f) == -3.0f && immersive::trimDb (-1.0f, 0.5f, -6.0f, -3.0f) == -4.5f);
+            CHECK (immersive::trimGain (1.0f, 0.0f, -6.0f, -3.0f) == 1.0f && std::abs (immersive::trimGain (-1.0f, 0.0f, -6.0f, 0.0f) - 0.5012f) < 1.0e-4f);
+            immersive::Trim t; t.manual = true; t.surroundDb = -6.0f; t.heightDb = -12.0f;
+            CHECK (immersive::speakerTrimGain (Spk::L, t) == 1.0f && immersive::speakerTrimGain (Spk::LFE, t) == 1.0f && std::abs (immersive::speakerTrimGain (Spk::Lrs, t) - 0.5012f) < 1.0e-4f
+                   && std::abs (immersive::speakerTrimGain (Spk::Ltf, t) - 0.2512f) < 1.0e-4f);
+            // which layouts are heard with trims: stereo and 5.1 (one set), 5.1.4, 7.1 - set by hand only; nothing bigger has any
+            immersive::DolbySettings q;
+            CHECK (immersive::activeTrim (BusFormat::S51, q) == nullptr);
+            q.trims[immersive::Trim51].manual = true; q.trims[immersive::Trim514].manual = true; q.trims[immersive::Trim71].manual = true; q.trims[immersive::Trim512].manual = true;
+            CHECK (immersive::activeTrim (BusFormat::S51, q) == &q.trims[immersive::Trim51] && immersive::activeTrim (BusFormat::Stereo, q) == &q.trims[immersive::Trim51]
+                   && immersive::activeTrim (BusFormat::S514, q) == &q.trims[immersive::Trim514] && immersive::activeTrim (BusFormat::S71, q) == &q.trims[immersive::Trim71]);
+            CHECK (immersive::activeTrim (BusFormat::S714, q) == nullptr && immersive::activeTrim (BusFormat::S712, q) == nullptr && immersive::activeTrim (BusFormat::S916, q) == nullptr);
+            // an object's way to the room: what it is panned in, and what its trims are
+            immersive::DolbySettings o;
+            CHECK (immersive::panPath (BusFormat::S714, BusFormat::Stereo, false, o).panFormat == BusFormat::S71 && immersive::panPath (BusFormat::S714, BusFormat::S514, false, o).panFormat == BusFormat::S714);
+            CHECK (immersive::panPath (BusFormat::S714, BusFormat::S71, false, o).panFormat == BusFormat::S71 && immersive::panPath (BusFormat::S916, BusFormat::S916, false, o).post.empty());
+            o.downmix51 = immersive::Down51DirectRoom;
+            CHECK (immersive::panPath (BusFormat::S714, BusFormat::S51, false, o).roomBalance && immersive::panPath (BusFormat::S714, BusFormat::S51, false, o).panFormat == BusFormat::S51);
+            CHECK (! immersive::panPath (BusFormat::S714, BusFormat::S71, false, o).roomBalance && ! immersive::panPath (BusFormat::S714, BusFormat::S51, true, o).roomBalance);
+            CHECK (immersive::roomBalanceY (1.0f) == 1.0f && immersive::roomBalanceY (0.5f) == 0.0f && immersive::roomBalanceY (0.0f) == -1.0f && immersive::roomBalanceY (-0.7f) == -1.0f);
+            o.trims[immersive::Trim51] = t;
+            CHECK (immersive::panPath (BusFormat::S714, BusFormat::S51, false, o).trimSurroundDb == -6.0f && immersive::panPath (BusFormat::S714, BusFormat::Stereo, false, o).trimHeightDb == -12.0f);
+            CHECK (immersive::panPath (BusFormat::S714, BusFormat::S714, false, o).trimSurroundDb == 0.0f && immersive::panPath (BusFormat::S714, BusFormat::S51, true, o).trimSurroundDb == 0.0f);   // (a bed source's are in its matrix)
+            // the monitor switch's choices as saved: the room's own first, headphones last
+            const auto codes = immersive::monitorCodes (BusFormat::S714);
+            CHECK (codes.size() >= 3 && codes.front() == 0 && codes.back() == immersive::kMonitorBinaural && codes[codes.size() - 2] == (int) BusFormat::Stereo);
+            CHECK (immersive::monitorCode (BusFormat::S714, immersive::kMonitorBinaural) == immersive::kMonitorBinaural && immersive::monitorCode (BusFormat::S714, (int) BusFormat::S714) == 0
+                   && immersive::monitorCode (BusFormat::S714, (int) BusFormat::S916) == 0 && immersive::monitorCode (BusFormat::S714, (int) BusFormat::S51) == (int) BusFormat::S51);
+            CHECK (immersive::monitorFormat (BusFormat::S714, immersive::kMonitorBinaural) == BusFormat::S714 && immersive::monitorName (BusFormat::S714, immersive::kMonitorBinaural).contains ("Headphones"));
+            // everything that is not an object is heard, speaker by speaker, in the mode of the bed channel that plays there
+            immersive::DolbySettings bm;
+            for (int i = 0; i < 10; ++i) bm.bedModes[i] = i == 3 ? (int) binaural::Off : i < 3 ? (int) binaural::Near : i < 6 ? (int) binaural::Mid : (int) binaural::Far;
+            int modes[kMaxBusChannels] = {};
+            immersive::bedRoomModes (BusFormat::S714, bm, modes);
+            const auto& r714 = layout (BusFormat::S714);
+            CHECK (modes[0] == binaural::Near && modes[r714.indexOf (Spk::C)] == binaural::Near && modes[r714.indexOf (Spk::LFE)] == binaural::Off && modes[r714.indexOf (Spk::Lss)] == binaural::Mid
+                   && modes[r714.indexOf (Spk::Lrs)] == binaural::Far && modes[r714.indexOf (Spk::Ltf)] == binaural::Far && modes[r714.indexOf (Spk::Rtr)] == binaural::Far);
+            immersive::bedRoomModes (BusFormat::S51, bm, modes);
+            CHECK (modes[4] == binaural::Mid && modes[5] == binaural::Mid);                                                       // (5.1's surrounds: as the bed's side surrounds)
+            immersive::bedRoomModes (BusFormat::S916, bm, modes);
+            const auto& r916 = layout (BusFormat::S916);
+            CHECK (modes[r916.indexOf (Spk::Lw)] == binaural::Near && modes[r916.indexOf (Spk::Ltf)] == binaural::Far && modes[r916.indexOf (Spk::Ltm)] == binaural::Far);   // (what the bed never reaches: as the nearest bed speaker of its own height)
+        }
+
+        // ---- the headphone render itself (Binaural.h), at every sample rate fermata runs at
+        for (double fs : { 44100.0, 48000.0, 96000.0, 192000.0 })
+        {
+            const auto spk = immersive::binauralSpeakers (BusFormat::S714);
+            CHECK (spk.size() == 12 && spk[3].lfe && spk[0].azimuth > 0.0f && spk[1].azimuth < 0.0f);
+            binaural::Renderer r; r.prepare (fs, spk);
+            const int N = (int) (fs * 0.5), S = r.numSpeakers();
+            std::vector<std::vector<float>> bufs ((size_t) (3 * S), std::vector<float> ((size_t) N, 0.0f));
+            std::vector<const float*> ptr ((size_t) (3 * S));
+            auto point = [&] { for (int i = 0; i < 3 * S; ++i) ptr[(size_t) i] = bufs[(size_t) i].data(); };
+            auto clearAll = [&] { for (auto& b : bufs) std::fill (b.begin(), b.end(), 0.0f); };
+            std::vector<float> noise ((size_t) N), L ((size_t) N), R ((size_t) N);
+            juce::Random rng (11);
+            for (auto& v : noise) v = rng.nextFloat() * 0.5f - 0.25f;
+            auto power = [&] (const std::vector<float>& v) { double e = 0.0; for (int i = N / 4; i < N; ++i) e += (double) v[(size_t) i] * v[(size_t) i]; return e; };
+            const auto& lay = layout (BusFormat::S714);
+            const int iL = 0, iC = lay.indexOf (Spk::C), iLfe = lay.indexOf (Spk::LFE), iLss = lay.indexOf (Spk::Lss), iRss = lay.indexOf (Spk::Rss);
+            for (int mode = 0; mode < binaural::kDistances; ++mode)
+            {
+                // a speaker on the left: louder in the left ear; the centre: the same in both (but for the room's own difference between its two sides)
+                clearAll(); bufs[(size_t) (mode * S + iLss)] = noise; point(); r.reset();
+                r.process (ptr.data(), nullptr, nullptr, L.data(), R.data(), N);
+                CHECK (power (L) > 8.0 * power (R) && power (R) > 0.0);
+                clearAll(); bufs[(size_t) (mode * S + iRss)] = noise; point(); r.reset();
+                r.process (ptr.data(), nullptr, nullptr, L.data(), R.data(), N);
+                CHECK (power (R) > 8.0 * power (L));
+                clearAll(); bufs[(size_t) (mode * S + iC)] = noise; point(); r.reset();
+                r.process (ptr.data(), nullptr, nullptr, L.data(), R.data(), N);
+                CHECK (power (L) > 0.0 && std::abs (10.0 * std::log10 (power (L) / power (R))) < 0.5);
+                CHECK (10.0 * std::log10 ((power (L) + power (R)) / power (noise)) > -6.0 && 10.0 * std::log10 ((power (L) + power (R)) / power (noise)) < 3.0);    // about as loud as it went in
+                // the LFE: both ears alike, exactly, 3 dB down, with no head and no room
+                clearAll(); bufs[(size_t) (mode * S + iLfe)] = noise; point(); r.reset();
+                r.process (ptr.data(), nullptr, nullptr, L.data(), R.data(), N);
+                bool plain = true;
+                for (int i = 0; i < N; i += 97) plain = plain && std::abs (L[(size_t) i] - noise[(size_t) i] * 0.7071068f * 0.7071068f) < 1.0e-6f && L[(size_t) i] == R[(size_t) i];
+                CHECK (plain);
+            }
+            // farther away: more of the room after the sound has stopped (Near < Mid < Far)
+            double tail[3] = {};
+            for (int mode = 0; mode < binaural::kDistances; ++mode)
+            {
+                clearAll(); for (int i = 0; i < N / 4; ++i) bufs[(size_t) (mode * S + iL)][(size_t) i] = noise[(size_t) i];
+                point(); r.reset();
+                r.process (ptr.data(), nullptr, nullptr, L.data(), R.data(), N);
+                for (int i = N / 4 + (int) (0.002 * fs); i < N / 2; ++i) tail[mode] += (double) L[(size_t) i] * L[(size_t) i] + (double) R[(size_t) i] * R[(size_t) i];
+            }
+            CHECK (tail[0] > 0.0 && tail[1] > 2.0 * tail[0] && tail[2] > 2.0 * tail[1]);
+            // no latency: a click is in the nearer ear at once, in the other within a head's width (under 0.75 ms) - and never before
+            clearAll(); bufs[(size_t) (1 * S + iLss)][100] = 1.0f; point(); r.reset();
+            r.process (ptr.data(), nullptr, nullptr, L.data(), R.data(), N);
+            int firstL = -1, firstR = -1;
+            for (int i = 0; i < N; ++i) { if (firstL < 0 && std::abs (L[(size_t) i]) > 1.0e-4f) firstL = i; if (firstR < 0 && std::abs (R[(size_t) i]) > 1.0e-4f) firstR = i; }
+            CHECK (firstL == 100 && firstR > 100 && (double) (firstR - 100) / fs > 0.0005 && (double) (firstR - 100) / fs < 0.00075);
+            // Off: what is given as plain left and right comes out untouched, on top of the rest
+            clearAll(); point(); r.reset();
+            std::vector<float> offL = noise, offR ((size_t) N, 0.125f);
+            r.process (ptr.data(), offL.data(), offR.data(), L.data(), R.data(), N);
+            CHECK (L == offL && R == offR);
+            // the same sound whatever the block sizes; silence in, silence out, and the room dies away to nothing
+            clearAll(); bufs[(size_t) (0 * S + iL)] = noise; bufs[(size_t) (2 * S + iRss)] = noise; point(); r.reset();
+            r.process (ptr.data(), nullptr, nullptr, L.data(), R.data(), N);
+            std::vector<float> L2 ((size_t) N), R2 ((size_t) N); r.reset();
+            {
+                int pos = 0, k = 0; const int sizes[] = { 1, 7, 64, 129, 512, 1000 };
+                std::vector<const float*> p2 ((size_t) (3 * S));
+                while (pos < N)
+                {
+                    const int n = juce::jmin (sizes[k++ % 6], N - pos);
+                    for (int i = 0; i < 3 * S; ++i) p2[(size_t) i] = bufs[(size_t) i].data() + pos;
+                    r.process (p2.data(), nullptr, nullptr, L2.data() + pos, R2.data() + pos, n); pos += n;
+                }
+            }
+            CHECK (L == L2 && R == R2);
+            clearAll(); point();
+            for (int k = 0; k < 6; ++k) r.process (ptr.data(), nullptr, nullptr, L.data(), R.data(), N);
+            bool silent = true, finite = true;
+            for (int i = 0; i < N; ++i) { silent = silent && std::abs (L[(size_t) i]) < 1.0e-9f && std::abs (R[(size_t) i]) < 1.0e-9f; finite = finite && std::isfinite (L[(size_t) i]) && std::isfinite (R[(size_t) i]); }
+            CHECK (silent && finite);
+        }
+
+        // ---- through the engine: the encoder bus heard on headphones, and Dolby's downmixes and trims heard in the smaller layouts
+        Project q;
+        q.projectFile = tmp.getChildFile ("Headphones.fermata");
+        q.setInputCount (4); q.setOutputCount (16);
+        q.tracks.clear(); q.retireAllMixers();
+        const auto spot = q.addTrack ("Spot", TrackFormat::Mono, 0).id;
+        const auto verb = q.addBus ("Verb", false).id;
+        const auto out  = q.addBus ("Out", true).id;
+        auto& m = q.addMixer ("Immersive");
+        m.immersive = true;
+        CHECK (q.setMixBusFormat (m, out, BusFormat::S714));
+        AudioEngine e (q);
+        e.prepare (48000.0, 64);
+        auto* sSpot = m.stripFor (spot); auto* bVerb = m.busFor (verb); auto* bOut = m.busFor (out);
+        bOut->outFirst.store (0);
+        sSpot->gainDb.set (0.0f); sSpot->mute.set (false); sSpot->outOn.set (true); sSpot->pan.set (0.0f);
+        e.rebuildPlan();
+        const auto& room = layout (BusFormat::S714);
+        const int C = room.indexOf (Spk::C), Lss = room.indexOf (Spk::Lss), Rss = room.indexOf (Spk::Rss), Lrs = room.indexOf (Spk::Lrs);
+        // steady sound in (0.5), the last sample of each output looked at - for everything that is gains only
+        std::vector<std::vector<float>> o;
+        auto run = [&] (int blocks)
+        {
+            o.assign (16, std::vector<float> (64, 0.0f));
+            std::vector<std::vector<float>> ins (4, std::vector<float> (64, 0.5f));
+            const float* in[4]; float* outp[16];
+            for (int c = 0; c < 4; ++c) in[c] = ins[(size_t) c].data();
+            for (int b = 0; b < blocks; ++b)
+            {
+                for (int c = 0; c < 16; ++c) { std::fill (o[(size_t) c].begin(), o[(size_t) c].end(), 0.0f); outp[c] = o[(size_t) c].data(); }
+                e.process (in, 4, outp, 16, 64);
+            }
+        };
+        auto only = [&] (std::initializer_list<std::pair<int, float>> want)
+        {
+            bool ok = true;
+            for (int c = 0; c < 16; ++c)
+            {
+                float w = 0.0f; for (auto& kv : want) if (kv.first == c) w = kv.second;
+                ok = ok && std::abs (o[(size_t) c][63] - w) < 1.5e-3f;
+            }
+            return ok;
+        };
+        // noise in: the power of each output over the later blocks, and the last block kept (its input too) - for the headphone render
+        std::vector<double> pw (16, 0.0); std::vector<float> lastIn (64, 0.0f);
+        juce::Random rng (5);
+        auto noiseRun = [&] (int blocks)
+        {
+            o.assign (16, std::vector<float> (64, 0.0f));
+            std::fill (pw.begin(), pw.end(), 0.0);
+            std::vector<std::vector<float>> ins (4, std::vector<float> (64, 0.0f));
+            const float* in[4]; float* outp[16];
+            for (int c = 0; c < 4; ++c) in[c] = ins[(size_t) c].data();
+            for (int b = 0; b < blocks; ++b)
+            {
+                for (auto& v : ins[0]) v = rng.nextFloat() - 0.5f;
+                for (int c = 1; c < 4; ++c) ins[(size_t) c] = ins[0];
+                for (int c = 0; c < 16; ++c) { std::fill (o[(size_t) c].begin(), o[(size_t) c].end(), 0.0f); outp[c] = o[(size_t) c].data(); }
+                e.process (in, 4, outp, 16, 64);
+                if (b >= blocks / 2) for (int c = 0; c < 16; ++c) for (float v : o[(size_t) c]) pw[(size_t) c] += (double) v * v;
+            }
+            lastIn = ins[0];
+        };
+        auto othersSilent = [&] { bool ok = true; for (int c = 2; c < 16; ++c) ok = ok && pw[(size_t) c] == 0.0; return ok; };
+        auto lastIs = [&] (int c, float gain) { bool ok = true; for (int i = 0; i < 64; ++i) ok = ok && std::abs (o[(size_t) c][(size_t) i] - lastIn[(size_t) i] * gain) < 1.0e-5f; return ok; };
+
+        run (6);
+        CHECK (only ({ { C, 0.5f } }));
+        // on headphones: only the room's left and right outputs play; the spot in the centre is the same in both ears
+        bOut->monitor.store (immersive::kMonitorBinaural); e.rebuildPlan();
+        noiseRun (200);
+        CHECK (pw[0] > 0.0 && pw[1] > 0.0 && othersSilent() && std::abs (10.0 * std::log10 (pw[0] / pw[1])) < 1.0);
+        CHECK (bOut->chRms[C].get() > 0.01f && bOut->chRms[0].get() < 1.0e-4f);            // the bus itself goes on mixing for the room: its meters are the room's
+        // at the left wall: much louder in the left ear
+        sSpot->outSend.panFollow.set (false); sSpot->outSend.panX.set (-1.0f); sSpot->outSend.panY.set (0.0f);
+        noiseRun (200);
+        CHECK (pw[0] > 6.0 * pw[1] && pw[1] > 0.0 && othersSilent());
+        const double midLeft = pw[0];
+        // its binaural mode Off: no head at all - the plain stereo fold of where it is (a side surround: 3 dB down on the left)
+        sSpot->outSend.binMode.store (binaural::Off);
+        noiseRun (4);
+        CHECK (! lastIs (1, 0.0f));                                                        // (the room it was heard in a moment ago is still ringing ...)
+        noiseRun (1500);                                                                   // (... two seconds on it is not)
+        CHECK (lastIs (0, 0.7071068f) && lastIs (1, 0.0f) && othersSilent());
+        // ... with the bus's own fader, and its mute
+        bOut->gainDb.set (-6.0206f); noiseRun (40);
+        CHECK (lastIs (0, 0.7071068f * 0.5f));
+        bOut->mute.set (true); noiseRun (40);
+        CHECK (pw[0] == 0.0 || lastIs (0, 0.0f));
+        bOut->mute.set (false); bOut->gainDb.set (0.0f);
+        // Far: there is more of the room in it than at Mid (a different sound, the same place)
+        sSpot->outSend.binMode.store (binaural::Far);
+        noiseRun (200);
+        CHECK (pw[0] > 6.0 * pw[1] && std::abs (pw[0] - midLeft) > 0.01 * midLeft && ! lastIs (0, 0.7071068f));
+        sSpot->outSend.binMode.store (binaural::Mid);
+        // a source in the BED follows the bed's own modes, speaker by speaker: the bed all Off - the centre is plain left and right, 3 dB down
+        sSpot->outSend.panFollow.set (true); sSpot->outSend.panY.set (1.0f); sSpot->outSend.bed.set (true);
+        for (int i = 0; i < 10; ++i) m.dolby.bedModes[i] = binaural::Off;
+        e.rebuildPlan(); noiseRun (200);
+        CHECK (lastIs (0, 0.7071068f) && lastIs (1, 0.7071068f) && othersSilent());
+        sSpot->outSend.binMode.store (binaural::Far); noiseRun (40);                       // (its own mode means nothing while it is in the bed)
+        CHECK (lastIs (0, 0.7071068f) && lastIs (1, 0.7071068f));
+        sSpot->outSend.binMode.store (binaural::Mid);
+        m.dolby.bedModes[2] = binaural::Near;                                              // the bed's centre Near: through the head now
+        e.rebuildPlan(); noiseRun (200);
+        CHECK (pw[0] > 0.0 && ! lastIs (0, 0.7071068f) && std::abs (10.0 * std::log10 (pw[0] / pw[1])) < 1.0 && othersSilent());
+        // a surround bus into the encoder bus is heard the same way (the bed's modes): the spot through a 7.1.4 Int Bus, at the right wall
+        m.dolby = immersive::DolbySettings();
+        sSpot->outSend.bed.set (false); sSpot->outOn.set (false);
+        CHECK (q.setMixBusFormat (m, verb, BusFormat::S714));
+        CHECK (q.setSendLevel (m, spot, verb, 0.0f) == SendResult::RoutingChanged);
+        auto* sd = sSpot->sends.find (verb);
+        sd->panFollow.set (false); sd->panX.set (1.0f); sd->panY.set (0.0f); sd->panZ.set (0.0f);
+        bVerb->outOn.set (true); bVerb->gainDb.set (0.0f); bVerb->mute.set (false);
+        e.rebuildPlan(); noiseRun (200);
+        CHECK (pw[1] > 6.0 * pw[0] && pw[0] > 0.0 && othersSilent());
+        m.dolby.bedModes[layout (immersive::kBedFormat).indexOf (Spk::Rss)] = binaural::Off;
+        e.rebuildPlan(); noiseRun (200);
+        CHECK (lastIs (1, 0.7071068f) && lastIs (0, 0.0f));
+        m.dolby = immersive::DolbySettings();
+        // back on the room's speakers: as it was
+        bOut->monitor.store (0); e.rebuildPlan(); run (6);
+        CHECK (only ({ { Rss, 0.5f } }));
+        // the bus, heard as 5.1 under a trim set by hand: its side surround 6 dB down (5.1's right surround plays on the room's side surround)
+        bOut->monitor.store ((int) BusFormat::S51);
+        m.dolby.trims[immersive::Trim51].manual = true; m.dolby.trims[immersive::Trim51].surroundDb = -6.0f;
+        e.rebuildPlan(); run (6);
+        CHECK (only ({ { Rss, 0.5f * 0.5011872f } }));
+        m.dolby = immersive::DolbySettings(); bOut->monitor.store (0);
+        CHECK (q.setSendLevel (m, spot, verb, kSendOffDb) != SendResult::Refused);
+        bVerb->outOn.set (false); sSpot->outOn.set (true);
+
+        // Dolby's downmixes, an object at the back on the left at ear level: 7.1's rear left
+        sSpot->outSend.panFollow.set (false); sSpot->outSend.panX.set (-1.0f); sSpot->outSend.panY.set (-1.0f); sSpot->outSend.panZ.set (0.0f);
+        e.rebuildPlan(); run (6);
+        CHECK (only ({ { Lrs, 0.5f } }));
+        bOut->monitor.store ((int) BusFormat::S51); e.rebuildPlan(); run (6);
+        CHECK (only ({ { Lss, 0.5f } }));                                                  // Lo/Ro: side + rear, on 5.1's left surround (the room's side surround)
+        m.dolby.downmix51 = immersive::Down51ProLogicIIx; e.rebuildPlan(); run (6);
+        CHECK (only ({ { Lss, 0.5f * 0.8709636f }, { Rss, 0.5f * 0.4897788f } }));         // Pro Logic IIx: 1.2 dB down, and across at -6.2 dB
+        m.dolby.downmix51 = immersive::Down51LoRo;
+        bOut->monitor.store ((int) BusFormat::Stereo); e.rebuildPlan(); run (6);
+        CHECK (only ({ { 0, 0.5f * 0.7071068f } }));                                       // stereo, Lo/Ro: the surround 3 dB down on its own side
+        m.dolby.downmix20 = immersive::Down20LtRt; e.rebuildPlan(); run (6);
+        CHECK (only ({ { 0, -0.5f * 0.8709636f }, { 1, 0.5f * 0.4897788f } }));            // Lt/Rt: turned over on the left, and across
+        m.dolby.downmix20 = immersive::Down20LoRo;
+        // half way down the left wall, heard as 5.1: Lo/Ro - 7.1's side surround, so 5.1's surround alone; Direct render - between 5.1's front and
+        // surround; with room balance - the surround alone again
+        sSpot->outSend.panY.set (0.0f);
+        bOut->monitor.store ((int) BusFormat::S51); e.rebuildPlan(); run (6);
+        CHECK (only ({ { Lss, 0.5f } }));
+        m.dolby.downmix51 = immersive::Down51Direct; e.rebuildPlan(); run (6);
+        CHECK (only ({ { 0, 0.5f * 0.7071068f }, { Lss, 0.5f * 0.7071068f } }));
+        m.dolby.downmix51 = immersive::Down51DirectRoom; e.rebuildPlan(); run (6);
+        CHECK (only ({ { Lss, 0.5f } }));
+        m.dolby.downmix51 = immersive::Down51LoRo;
+        // the trims of "5.1 and 2.0", set by hand: an object by where it is - behind: all of the surround trim; at the front: none; overhead at the
+        // front: the height trim. Automatic: none of it (Dolby's own values are not known here).
+        m.dolby.trims[immersive::Trim51].surroundDb = -6.0f; m.dolby.trims[immersive::Trim51].heightDb = -12.0f;
+        sSpot->outSend.panY.set (-1.0f);
+        e.rebuildPlan(); run (6);
+        CHECK (only ({ { Lss, 0.5f } }));                                                  // (automatic)
+        m.dolby.trims[immersive::Trim51].manual = true; e.rebuildPlan(); run (6);
+        CHECK (only ({ { Lss, 0.5f * 0.5011872f } }));
+        sSpot->outSend.panY.set (1.0f); run (6);                                           // (a move needs no new plan: the trim follows the object)
+        CHECK (only ({ { 0, 0.5f } }));
+        sSpot->outSend.panZ.set (1.0f); run (6);
+        CHECK (only ({ { 0, 0.5f * 0.2511886f } }));
+        sSpot->outSend.panZ.set (0.0f); sSpot->outSend.panY.set (-1.0f);
+        // ... a bed source the same, through its channels; and in stereo the same trims
+        sSpot->outSend.bed.set (true); e.rebuildPlan(); run (6);
+        CHECK (only ({ { Lss, 0.5f * 0.5011872f } }));
+        sSpot->outSend.bed.set (false);
+        bOut->monitor.store ((int) BusFormat::Stereo); e.rebuildPlan(); run (6);
+        CHECK (only ({ { 0, 0.5f * 0.7071068f * 0.5011872f } }));
+        // 7.1 has trims of its own; the room's own layout (and anything with as many speakers) has none
+        bOut->monitor.store ((int) BusFormat::S71); e.rebuildPlan(); run (6);
+        CHECK (only ({ { Lrs, 0.5f } }));
+        m.dolby.trims[immersive::Trim71].manual = true; m.dolby.trims[immersive::Trim71].surroundDb = -3.0f; e.rebuildPlan(); run (6);
+        CHECK (only ({ { Lrs, 0.5f * 0.7079458f } }));
+        bOut->monitor.store (0); e.rebuildPlan(); run (6);
+        CHECK (only ({ { Lrs, 0.5f } }));
+    } ();
+
+    SECTION ("4.4.0 the immersive mix, build 2: Dolby's settings, an object's binaural mode and the headphones choice are saved with the immersive mix and nowhere else");
+    TEST_PART {
+        Project q;
+        q.projectFile = tmp.getChildFile ("DolbySettings").getChildFile ("DolbySettings.fermata");
+        q.setInputCount (2); q.setOutputCount (16);
+        q.tracks.clear(); q.retireAllMixers();
+        const auto spot = q.addTrack ("Spot", TrackFormat::Mono, 0).id;
+        const auto out  = q.addBus ("Out", true).id;
+        q.addMixer ("Processing");
+        auto& ed = q.addEdit ("Piece", juce::Uuid::null());
+        const auto eid = ed.id;
+        auto* m = q.mixerOfEdit (eid);
+        CHECK (m != nullptr);
+        if (m == nullptr) return;
+        auto* strip = m->stripFor (spot);
+        strip->outOn.set (true);
+        m->busFor (out)->isMain.set (true); m->busFor (out)->outFirst.store (0);
+        auto mixerVarOf = [&] (const juce::var& root) { juce::var r; if (auto* a = root["mixers"].getArray()) for (auto& mv : *a) if (mv["editId"].toString() == eid.toString()) r = mv; return r; };
+        m->dolby.downmix51 = immersive::Down51Direct;                                      // (set before there is an immersive mix: it means nothing, and a new mix starts at Dolby's defaults)
+        CHECK (! mixerVarOf (q.toVar()).hasProperty ("dolby"));
+        CHECK (q.generateImmersiveMix (eid, BusFormat::S714).isEmpty());
+        CHECK (m->dolby.isDefault() && strip->outSend.binMode.load() == binaural::Mid);
+        {
+            const auto mv = mixerVarOf (q.toVar());                                        // nothing changed: nothing written
+            CHECK (! mv.hasProperty ("dolby") && ! juce::JSON::toString (mv, true).contains ("binaural"));
+        }
+        // changed: the downmixes, one layout's trims, the bed's modes, the object's own mode, heard on headphones
+        m->dolby.downmix51 = immersive::Down51ProLogicIIx; m->dolby.downmix20 = immersive::Down20LtRtPhase90;
+        auto& t = m->dolby.trims[immersive::Trim514];
+        t.manual = true; t.surroundDb = -4.5f; t.heightDb = -7.25f; t.overhead = 0.5f; t.listener = -0.25f;
+        m->dolby.bedModes[0] = binaural::Near; m->dolby.bedModes[9] = binaural::Far;
+        strip->outSend.binMode.store (binaural::Far);
+        m->busFor (out)->monitor.store (immersive::kMonitorBinaural);
+        const auto wanted = m->dolby;
+        const juce::var saved = q.toVar();
+        {
+            const auto mv = mixerVarOf (saved);
+            CHECK (mv["dolby"].isObject() && mv["dolby"]["downmix51"].toString() == "pl2x" && mv["dolby"]["downmix20"].toString() == "ltrt90");
+            CHECK (mv["dolby"]["trims"]["5.1.4"].isObject() && ! mv["dolby"]["trims"].hasProperty ("5.1") && std::abs ((double) mv["dolby"]["trims"]["5.1.4"]["heightDb"] + 7.25) < 1.0e-6);
+            CHECK (mv["dolby"]["bedBinaural"].size() == 10 && mv["dolby"]["bedBinaural"][0].toString() == "near" && mv["dolby"]["bedBinaural"][3].toString() == "off" && mv["dolby"]["bedBinaural"][9].toString() == "far");
+            CHECK (mv["immersiveMix"]["strips"][0]["outSurroundPan"]["binaural"].toString() == "far" && ! mv["strips"][0].hasProperty ("outSurroundPan"));     // the stereo mix knows nothing of it
+            bool heardOnPhones = false;
+            if (auto* bs = mv["immersiveMix"]["busStates"].getArray()) for (auto& b : *bs) heardOnPhones = heardOnPhones || b["monitor"].toString() == "binaural";
+            CHECK (heardOnPhones);
+        }
+        {
+            Project r; CHECK (r.fromVar (saved));
+            auto* rm = r.mixerOfEdit (eid);
+            CHECK (rm != nullptr && rm->immersive);
+            if (rm != nullptr)
+            {
+                CHECK (rm->dolby == wanted && rm->stripFor (spot)->outSend.binMode.load() == binaural::Far && rm->busFor (out)->monitor.load() == immersive::kMonitorBinaural);
+                CHECK (juce::JSON::toString (mixerVarOf (r.toVar()), true) == juce::JSON::toString (mixerVarOf (saved), true));
+                // the stereo mix loaded: the settings wait with the immersive mix, and come back with it
+                CHECK (r.setImmersive (eid, false).isEmpty() && rm->dolby == wanted && rm->stripFor (spot)->outSend.binMode.load() == binaural::Mid);
+                CHECK (mixerVarOf (r.toVar())["dolby"].isObject());
+                CHECK (r.setImmersive (eid, true).isEmpty() && rm->dolby == wanted && rm->stripFor (spot)->outSend.binMode.load() == binaural::Far);
+                // a copy to render through, either mix: the settings are in it
+                auto copy = r.cloneForRender (48000.0, 512, { rm->id }, Project::MixChoice::Immersive);
+                CHECK (copy != nullptr);
+                if (copy != nullptr) { auto* cm = copy->mixerOfEdit (eid); CHECK (cm != nullptr && cm->dolby == wanted); }
+                // removed: gone with the immersive mix
+                CHECK (r.removeImmersiveMix (eid).isEmpty() && rm->dolby.isDefault() && ! mixerVarOf (r.toVar()).hasProperty ("dolby"));
+            }
+        }
+        // a file with nonsense in it: whatever is not understood is Dolby's default, whatever is out of range is brought in
+        {
+            juce::var bad = juce::JSON::parse (juce::JSON::toString (saved, true));
+            auto mv = mixerVarOf (bad);
+            juce::var d = juce::JSON::parse (R"({"downmix51":"nonsense","downmix20":7,"trims":{"5.1":{"manual":true,"surroundDb":-99,"heightDb":"x","overhead":5},"7.1":3},"bedBinaural":["far","what",1,"near"]})");
+            mv.getDynamicObject()->setProperty ("dolby", d);
+            Project r; CHECK (r.fromVar (bad));
+            auto* rm = r.mixerOfEdit (eid);
+            CHECK (rm != nullptr);
+            if (rm != nullptr)
+            {
+                const auto& g = rm->dolby;
+                CHECK (g.downmix51 == immersive::Down51LoRo && g.downmix20 == immersive::Down20LoRo);
+                CHECK (g.trims[immersive::Trim51].manual && g.trims[immersive::Trim51].surroundDb == -9.0f && g.trims[immersive::Trim51].heightDb == 0.0f && g.trims[immersive::Trim51].overhead == 1.0f);
+                CHECK (! g.trims[immersive::Trim71].manual && g.bedModes[0] == binaural::Far && g.bedModes[1] == binaural::Mid && g.bedModes[2] == binaural::Mid && g.bedModes[3] == binaural::Off && g.bedModes[4] == binaural::Mid);
+            }
+        }
     } ();
 
     std::printf (failures == 0 ? "\nALL TESTS PASSED\n" : "\n%d FAILURE(S)\n", failures);

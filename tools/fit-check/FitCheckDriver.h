@@ -819,7 +819,7 @@ public:
                     auto* enc = app.project.encoderBus (*m);
                     juce::Logger::writeToLog ("check: immersive - the mixer holds its immersive mix: " + juce::String (m->immersive ? "yes" : "NO") + "; encoder bus: "
                                               + (enc != nullptr ? app.project.nodeName (enc->busId) + ", " + surround::name (app.project.busFormat (*m, enc->busId)) + ", heard as "
-                                                                    + surround::name (immersive::monitorFormat (app.project.busFormat (*m, enc->busId), enc->monitor.load()))
+                                                                    + immersive::monitorName (app.project.busFormat (*m, enc->busId), immersive::monitorCode (app.project.busFormat (*m, enc->busId), enc->monitor.load()))
                                                                 : juce::String ("NONE")) + "; sources feeding it: " + juce::String ((int) app.project.encoderSources (*m).size()));
                     if (app.showMixer) app.showMixer (m->id);
                 }
@@ -846,6 +846,46 @@ public:
                 o.dialogBackgroundColour = theme::row;
                 o.escapeKeyTriggersCloseButton = true; o.useNativeTitleBar = true; o.resizable = false;
                 td::fit::launchAsync (o);
+            });
+            // 4.4.0 (build 2): the page of Dolby's settings in the room view (one layout's trims set by hand, the bed's modes changed), and the mix
+            // heard on headphones - the encoder strip's box says so, and the log what the engine was asked for
+            add ("immersive-dolby", [this, edit]
+            {
+                auto* m = app.project.mixerOfEdit (edit);
+                if (m == nullptr || app.project.encoderBus (*m) == nullptr) { juce::Logger::writeToLog ("check: immersive - Dolby settings: no encoder bus"); return; }
+                m->dolby.downmix51 = immersive::Down51ProLogicIIx;
+                auto& t = m->dolby.trims[immersive::Trim51]; t.manual = true; t.surroundDb = -3.0f; t.heightDb = -6.0f; t.listener = 0.25f;
+                m->dolby.bedModes[0] = binaural::Near; m->dolby.bedModes[1] = binaural::Near; m->dolby.bedModes[2] = binaural::Near; m->dolby.bedModes[8] = binaural::Far; m->dolby.bedModes[9] = binaural::Far;
+                if (! app.project.tracks.empty()) m->stripFor (app.project.tracks.front().id)->outSend.binMode.store (binaural::Near);
+                app.engine.rebuildPlan();
+                if (app.showMixer) app.showMixer (m->id);
+                juce::Timer::callAfterDelay (500, []
+                {
+                    if (auto* c = findMixerWindow()) c->showRoomView();
+                    std::function<RoomView* (juce::Component*)> find = [&find] (juce::Component* c) -> RoomView*
+                    {
+                        if (c == nullptr) return nullptr;
+                        if (auto* r = dynamic_cast<RoomView*> (c)) return r;
+                        for (auto* k : c->getChildren()) if (auto* r = find (k)) return r;
+                        return nullptr;
+                    };
+                    RoomView* room = nullptr;
+                    for (int i = 0; i < juce::Desktop::getInstance().getNumComponents() && room == nullptr; ++i) room = find (juce::Desktop::getInstance().getComponent (i));
+                    if (room != nullptr) room->showPage (true);
+                    juce::Logger::writeToLog ("check: immersive - the page of Dolby's settings: " + juce::String (room != nullptr && room->showingSettings() ? "shown" : "NOT FOUND"));
+                });
+            }, {}, false, 3500);
+            add ("immersive-phones", [this, edit]
+            {
+                auto* m = app.project.mixerOfEdit (edit);
+                auto* enc = m != nullptr ? app.project.encoderBus (*m) : nullptr;
+                if (enc == nullptr) { juce::Logger::writeToLog ("check: immersive - headphones: no encoder bus"); return; }
+                enc->monitor.store (immersive::kMonitorBinaural);
+                app.engine.rebuildPlan();
+                const auto room = app.project.busFormat (*m, enc->busId);
+                juce::Logger::writeToLog ("check: immersive - heard as " + immersive::monitorName (room, immersive::monitorCode (room, enc->monitor.load()))
+                                          + "; in the saved project as \"binaural\": " + (juce::JSON::toString (app.project.toVar(), true).removeCharacters (" ").contains ("\"monitor\":\"binaural\"") ? "yes" : "NO"));
+                if (app.showMixer) app.showMixer (m->id);
             });
             add ("immersive-back", [this, edit]
             {
