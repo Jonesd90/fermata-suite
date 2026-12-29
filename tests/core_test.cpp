@@ -39,6 +39,7 @@
 #include "../src/core/EditVersions.h"
 #include "../src/core/VolumeAreas.h"
 #include "../src/core/ReviewPage.h"
+#include "../src/core/Immersive.h"
 #include "../src/core/ReviewHistory.h"
 #include "../src/core/FileSync.h"
 #include "../src/core/AudioGather.h"
@@ -21523,6 +21524,367 @@ int main()
         f.deleteFile();
         CHECK (wavrepair::checkFinished (f, 96000, 2, 1).held == Finished::unreadable);
         dir.deleteRecursively();
+    } ();
+
+
+    SECTION ("4.3.0 the immersive mix (part 1): the layouts a room can play and where each is heard in it; the encoder bus - an object, a bed source and a surround bus heard in the room's layout and in smaller ones; a stereo mix of the same project keeps its stereo buses");
+    TEST_PART {
+        using namespace td::surround;
+        // which layouts a room plays: itself, stereo, and every layout each of whose speakers has a place in it
+        CHECK (immersive::roomPlays (BusFormat::S714, BusFormat::S714) && immersive::roomPlays (BusFormat::S714, BusFormat::Stereo));
+        CHECK (immersive::roomPlays (BusFormat::S714, BusFormat::S51) && immersive::roomPlays (BusFormat::S714, BusFormat::S71) && immersive::roomPlays (BusFormat::S714, BusFormat::S514));
+        CHECK (immersive::roomPlays (BusFormat::S714, BusFormat::S712));                  // (its top middles: a phantom between the top fronts and rears)
+        CHECK (! immersive::roomPlays (BusFormat::S714, BusFormat::S914) && ! immersive::roomPlays (BusFormat::S714, BusFormat::S916));   // no wides
+        CHECK (! immersive::roomPlays (BusFormat::S51, BusFormat::S71) && ! immersive::roomPlays (BusFormat::S712, BusFormat::S514));     // no rears; no top fronts
+        CHECK (! immersive::roomPlays (BusFormat::S714, BusFormat::S714Hp) && ! immersive::roomPlays (BusFormat::Stereo, BusFormat::Stereo));
+        {
+            const auto c = immersive::monitorChoices (BusFormat::S714);
+            const std::vector<BusFormat> want { BusFormat::S714, BusFormat::S514, BusFormat::S712, BusFormat::S71, BusFormat::S51, BusFormat::Stereo };
+            CHECK (c == want);
+            const auto big = immersive::monitorChoices (BusFormat::S916);
+            CHECK (big.size() == 8 && big.front() == BusFormat::S916 && big.back() == BusFormat::Stereo);
+            CHECK (immersive::monitorChoices (BusFormat::Stereo).empty());
+            CHECK (immersive::monitorFormat (BusFormat::S714, 0) == BusFormat::S714 && immersive::monitorFormat (BusFormat::S714, (int) BusFormat::S51) == BusFormat::S51);
+            CHECK (immersive::monitorFormat (BusFormat::S714, (int) BusFormat::S916) == BusFormat::S714);      // (cannot be played: the room's own)
+            CHECK (immersive::monitorFormat (BusFormat::S714, 12345) == BusFormat::S714);
+        }
+        {
+            // where a layout is heard in the room: 5.1's surrounds on the side surrounds; 7.1.2's top middles between the top fronts and rears
+            float pm[kMaxBusChannels * kMaxBusChannels];
+            immersive::placeMatrix (BusFormat::S51, BusFormat::S714, pm);
+            const auto& r = layout (BusFormat::S714);
+            const int iLss = r.indexOf (Spk::Lss), iRss = r.indexOf (Spk::Rss), iLrs = r.indexOf (Spk::Lrs), iLtf = r.indexOf (Spk::Ltf), iLtr = r.indexOf (Spk::Ltr), iLfe = r.indexOf (Spk::LFE);
+            CHECK (pm[4 * 12 + iLss] == 1.0f && pm[5 * 12 + iRss] == 1.0f && pm[4 * 12 + iLrs] == 0.0f && pm[0] == 1.0f && pm[3 * 12 + iLfe] == 1.0f);
+            for (int i = 0; i < 6; ++i) { float sum = 0.0f; for (int j = 0; j < 12; ++j) sum += pm[i * 12 + j]; CHECK (std::abs (sum - 1.0f) < 1.0e-6f); }
+            immersive::placeMatrix (BusFormat::S712, BusFormat::S714, pm);
+            CHECK (std::abs (pm[8 * 12 + iLtf] - 0.7071068f) < 1.0e-5f && std::abs (pm[8 * 12 + iLtr] - 0.7071068f) < 1.0e-5f && pm[8 * 12 + iLss] == 0.0f);
+            // an object heard in the room's own layout: the panner's channels are the room's (nothing between); a bed source always goes through the bed
+            CHECK (immersive::panPath (BusFormat::S714, BusFormat::S714, false).post.empty() && immersive::panPath (BusFormat::S714, BusFormat::S714, false).panFormat == BusFormat::S714);
+            const auto bedPath = immersive::panPath (BusFormat::S714, BusFormat::S714, true);
+            CHECK (bedPath.panFormat == BusFormat::S712 && bedPath.post.size() == (size_t) 10 * 12);
+            const auto small = immersive::panPath (BusFormat::S714, BusFormat::S51, false);
+            CHECK (small.panFormat == BusFormat::S51 && small.post.size() == (size_t) 6 * 12 && small.post[4 * 12 + (size_t) iLss] == 1.0f);
+            const auto same = immersive::busPath (BusFormat::S714, BusFormat::S714, BusFormat::S714);
+            for (int i = 0; i < 12; ++i) for (int j = 0; j < 12; ++j) CHECK (same[(size_t) (i * 12 + j)] == (i == j ? 1.0f : 0.0f));
+        }
+
+        // the engine: a mono spot, a stereo pair and a 7.1.4 Int Bus feed the encoder bus - the mixer's main Ext Bus, stereo in the project, 7.1.4 in
+        // this (immersive) mix. A second mixer of the project is a stereo mix: the same bus is stereo there.
+        Project q;
+        q.projectFile = tmp.getChildFile ("Immersive.fermata");
+        q.setInputCount (4); q.setOutputCount (16);
+        q.tracks.clear(); q.retireAllMixers();
+        const auto spot = q.addTrack ("Spot", TrackFormat::Mono, 0).id;
+        const auto pair = q.addTrack ("Pair", TrackFormat::Stereo, 1).id;
+        const auto verb = q.addBus ("Verb", false).id;
+        const auto out  = q.addBus ("Out", true).id;
+        auto& m = q.addMixer ("Immersive");
+        auto& m2 = q.addMixer ("Stereo");
+        m.immersive = true;
+        CHECK (q.setMixBusFormat (m, out, BusFormat::S714) && ! q.setMixBusFormat (m2, out, BusFormat::S714));      // (only an immersive mix has formats of its own)
+        CHECK (! q.setMixBusFormat (m, out, BusFormat::S714Hp));
+        CHECK (q.busFormat (m, out) == BusFormat::S714 && q.busFormat (m2, out) == BusFormat::Stereo && q.busFormat (out) == BusFormat::Stereo);
+        CHECK (q.encoderBus (m) == m.busFor (out) && q.encoderBus (m2) == nullptr);
+        AudioEngine e (q);
+        e.prepare (48000.0, 64);
+        auto* sSpot = m.stripFor (spot); auto* sPair = m.stripFor (pair); auto* bVerb = m.busFor (verb); auto* bOut = m.busFor (out);
+        CHECK (bOut->isMain.get());
+        bOut->outFirst.store (0); m2.busFor (out)->outFirst.store (-1);
+        for (auto* sp : { sSpot, sPair }) { sp->gainDb.set (0.0f); sp->mute.set (false); sp->outOn.set (false); }
+        for (auto* sp : { m2.stripFor (spot), m2.stripFor (pair) }) sp->outOn.set (false);
+        sSpot->outOn.set (true); sSpot->pan.set (0.0f);
+        e.rebuildPlan();
+        auto run = [&] (int blocks, std::vector<std::vector<float>>& outs)
+        {
+            outs.assign (16, std::vector<float> (64, 0.0f));
+            std::vector<std::vector<float>> ins (4, std::vector<float> (64, 0.5f));
+            const float* in[4]; float* outp[16];
+            for (int c = 0; c < 4; ++c) in[c] = ins[(size_t) c].data();
+            for (int b = 0; b < blocks; ++b)
+            {
+                for (int c = 0; c < 16; ++c) { std::fill (outs[(size_t) c].begin(), outs[(size_t) c].end(), 0.0f); outp[c] = outs[(size_t) c].data(); }
+                e.process (in, 4, outp, 16, 64);
+            }
+        };
+        auto level = [] (const std::vector<float>& v) { return v[63]; };
+        auto only = [&] (const std::vector<std::vector<float>>& o, std::initializer_list<std::pair<int, float>> want)
+        {
+            bool ok = true;
+            for (int c = 0; c < 16; ++c)
+            {
+                float w = 0.0f; for (auto& kv : want) if (kv.first == c) w = kv.second;
+                ok = ok && std::abs (level (o[(size_t) c]) - w) < 1.5e-3f;
+            }
+            return ok;
+        };
+        const auto& room = layout (BusFormat::S714);
+        const int C = room.indexOf (Spk::C), Lss = room.indexOf (Spk::Lss), Ltf = room.indexOf (Spk::Ltf), Ltr = room.indexOf (Spk::Ltr), Lrs = room.indexOf (Spk::Lrs);
+        std::vector<std::vector<float>> o;
+        run (6, o);
+        CHECK (only (o, { { C, 0.5f } }));                                                 // 'Main' of an immersive mix is its encoder bus: the spot, pan 0, in the centre
+        CHECK (q.encoderSources (m).size() == 1 && q.encoderSources (m)[0].id == spot && ! q.encoderSources (m)[0].bed && q.encoderSources (m)[0].viaOutput);
+        // an object at the top rear left: in the room's own layout it is the top rear left speaker
+        sSpot->outSend.panFollow.set (false); sSpot->outSend.panX.set (-1.0f); sSpot->outSend.panY.set (-1.0f); sSpot->outSend.panZ.set (1.0f);
+        run (6, o);
+        CHECK (only (o, { { Ltr, 0.5f } }));
+        // heard as 5.1: no tops, and 5.1's left surround plays on the room's side surround. Heard in stereo: the left speaker alone.
+        bOut->monitor.store ((int) BusFormat::S51); e.rebuildPlan(); run (6, o);
+        CHECK (only (o, { { Lss, 0.5f } }));
+        bOut->monitor.store ((int) BusFormat::S71); e.rebuildPlan(); run (6, o);
+        CHECK (only (o, { { Lrs, 0.5f } }));                                               // (7.1 has rears: the rear left)
+        bOut->monitor.store ((int) BusFormat::Stereo); e.rebuildPlan(); run (6, o);
+        CHECK (only (o, { { 0, 0.5f } }));
+        bOut->monitor.store (0); e.rebuildPlan();
+        // the same place at the top FRONT left: an object is the top front left speaker; in the BED (7.1.2: one top pair, in the middle) it is the
+        // bed's left top, which this room plays between its top front and top rear, 3 dB down each
+        sSpot->outSend.panY.set (1.0f);
+        run (6, o);
+        CHECK (only (o, { { Ltf, 0.5f } }));
+        sSpot->outSend.bed.set (true); e.rebuildPlan(); run (6, o);
+        CHECK (only (o, { { Ltf, 0.5f * 0.7071068f }, { Ltr, 0.5f * 0.7071068f } }));
+        CHECK (q.encoderSources (m)[0].bed);
+        sSpot->outSend.bed.set (false); sSpot->outOn.set (false);
+        // a surround Int Bus into the encoder bus: one for one in the room's layout, folded and placed in a smaller one. The spot goes to the bus
+        // (through its send's panner: the top front left again) - and only the BUS is a source of the encoder now, not the spot
+        CHECK (q.setMixBusFormat (m, verb, BusFormat::S714) && q.busFormat (m2, verb) == BusFormat::Stereo);
+        CHECK (q.setSendLevel (m, spot, verb, 0.0f) == SendResult::RoutingChanged);
+        auto* sd = sSpot->sends.find (verb);
+        sd->panFollow.set (false); sd->panX.set (-1.0f); sd->panY.set (1.0f); sd->panZ.set (1.0f);
+        bVerb->outOn.set (true); bVerb->gainDb.set (0.0f); bVerb->mute.set (false);
+        e.rebuildPlan(); run (6, o);
+        CHECK (only (o, { { Ltf, 0.5f } }));
+        {
+            const auto src = q.encoderSources (m);
+            CHECK (src.size() == 1 && src[0].id == verb && src[0].kind == NodeKind::IntBus && src[0].channels == 12 && src[0].format == BusFormat::S714);
+        }
+        bOut->monitor.store ((int) BusFormat::S51); e.rebuildPlan(); run (6, o);
+        CHECK (only (o, { { 0, 0.5f * 0.7071068f } }));                                     // (a top front folds into the speaker below it, 3 dB down: Surround.h)
+        bOut->monitor.store (0);
+        // the plug-in layouts: a slot on the converted bus and on the output into the encoder bus are told 7.1.4 in this mix; in the stereo mix, stereo
+        q.applySlotLayouts();
+        CHECK (bVerb->slots[0].layout() == (int) BusFormat::S714 && sSpot->outSend.slots[0].layout() == (int) BusFormat::S714 && bOut->slots[0].layout() == (int) BusFormat::S714);
+        CHECK (m2.busFor (verb)->slots[0].layout() == 2 && m2.stripFor (spot)->outSend.slots[0].layout() == 2 && m2.busFor (out)->slots[0].layout() == 2);
+        // the stereo mix plays as it always did: the pair on the stereo main output's two channels
+        bOut->outFirst.store (-1); m2.busFor (out)->outFirst.store (0);
+        m2.stripFor (pair)->outOn.set (true); m2.stripFor (pair)->gainDb.set (0.0f); m2.stripFor (pair)->mute.set (false);
+        e.rebuildPlan(); run (6, o);
+        CHECK (only (o, { { 0, 0.5f }, { 1, 0.5f } }));
+    } ();
+
+    SECTION ("4.3.0 the immersive mix (part 2): made from the stereo mix; the two swap whole, automation and all; the files keep the stereo mix where a mix always was; a render copy holds the one asked for; undo never touches the mix that rests");
+    TEST_PART {
+        Project q;
+        q.projectFile = tmp.getChildFile ("ImmersiveMix").getChildFile ("ImmersiveMix.fermata");
+        q.setInputCount (2); q.setOutputCount (16);
+        q.tracks.clear(); q.retireAllMixers();
+        const auto spot = q.addTrack ("Spot", TrackFormat::Mono, 0).id;
+        const auto verb = q.addBus ("Verb", false).id;
+        const auto out  = q.addBus ("Out", true).id;
+        q.addMixer ("Processing");
+        auto& ed = q.addEdit ("Piece", juce::Uuid::null());
+        const auto eid = ed.id;
+        auto* m = q.mixerOfEdit (eid);
+        CHECK (m != nullptr);
+        if (m == nullptr) return;
+        auto* strip = m->stripFor (spot);
+        strip->gainDb.set (-3.0f); strip->outOn.set (true); strip->pan.set (0.25f);
+        m->busFor (out)->isMain.set (true); m->busFor (out)->outFirst.store (2);
+        { auto& lane = ed.addLane (spot, autoparam::fader, juce::Uuid::null()); AutoPoint a; a.time = 0; a.value = -3.0f; AutoPoint b; b.time = 48000; b.value = -9.0f; lane.pts = { a, b }; }
+        CHECK (! q.hasImmersiveMix (eid) && ! q.isImmersive (eid));
+        CHECK (q.setImmersive (eid, true).isNotEmpty() && q.generateImmersiveMix (eid, BusFormat::Stereo).isNotEmpty() && q.generateImmersiveMix (eid, BusFormat::S714Hp).isNotEmpty());
+        CHECK (q.generateImmersiveMix (juce::Uuid(), BusFormat::S714).isNotEmpty());
+
+        // made: the same levels and automation, the main output a 7.1.4 bus; the stereo mix rests
+        CHECK (q.generateImmersiveMix (eid, BusFormat::S714).isEmpty());
+        CHECK (q.hasImmersiveMix (eid) && q.isImmersive (eid) && q.generateImmersiveMix (eid, BusFormat::S714).isNotEmpty());
+        CHECK (q.busFormat (*m, out) == BusFormat::S714 && q.busFormat (out) == BusFormat::Stereo && q.encoderBus (*m) == m->busFor (out));
+        CHECK (strip->gainDb.get() == -3.0f && strip->pan.get() == 0.25f && m->busFor (out)->outFirst.load() == 2);
+        CHECK (ed.lanesImmersive && ed.lanes.size() == 1 && ed.restingLanes.size() == 1 && ed.lanes[0].pts.size() == 2);
+        CHECK (ed.lanes[0].id != ed.restingLanes[0].id && ed.lanes[0].pts[0].id != ed.restingLanes[0].pts[0].id);       // a copy with ids of its own
+
+        // the immersive mix is worked on: a level, a position, a bed switch, a lane of its own, a bus converted
+        strip->gainDb.set (-12.0f);
+        strip->outSend.panFollow.set (false); strip->outSend.panX.set (-0.5f); strip->outSend.panZ.set (0.75f); strip->outSend.bed.set (true);
+        m->busFor (out)->monitor.store ((int) BusFormat::S51);
+        CHECK (q.setMixBusFormat (*m, verb, BusFormat::S514));
+        ed.lanes[0].pts[1].value = -20.0f;
+        { auto& lane = ed.addLane (spot, autoparam::posX, juce::Uuid::null()); AutoPoint a; a.time = 0; a.value = -1.0f; AutoPoint b; b.time = 48000; b.value = 1.0f; lane.pts = { a, b }; }
+        CHECK (ed.lanes.size() == 2);
+        // a position lane drives the output's panner (and takes left-right over from the channel's own pan)
+        {
+            strip->outSend.panFollow.set (true);
+            auto plan = automationPlanFor (q, ed);
+            CHECK (plan != nullptr && plan->items.size() == 2 && ! strip->outSend.panFollow.get());
+            if (plan) { plan->apply (24000); CHECK (std::abs (strip->outSend.panX.get()) < 0.01f); plan->apply (48000); CHECK (std::abs (strip->outSend.panX.get() - 1.0f) < 0.01f); }
+            strip->outSend.panX.set (-0.5f); strip->gainDb.set (-12.0f);              // (the plan moved the fader too: back where the mix has it)
+            AutoLane l; l.param = autoparam::posZ; CHECK (l.isPosition() && l.clampValue (-1.0f) == 0.0f && l.clampValue (2.0f) == 1.0f && l.defaultValue() == 0.0f);
+            l.param = autoparam::posY; CHECK (l.clampValue (-2.0f) == -1.0f && l.defaultValue() == 1.0f);
+        }
+
+        // saved while the immersive mix is loaded: the STEREO mix is where a mixer's mix always was, the immersive one beside it
+        const juce::var saved = q.toVar();
+        auto mixerVarOf = [&] (const juce::var& root) { juce::var r; if (auto* a = root["mixers"].getArray()) for (auto& mv : *a) if (mv["editId"].toString() == eid.toString()) r = mv; return r; };
+        auto editVarOf = [&] (const juce::var& root) { juce::var r; if (auto* a = root["edits"].getArray()) for (auto& ev : *a) if (ev["id"].toString() == eid.toString()) r = ev; return r; };
+        {
+            const auto mv = mixerVarOf (saved);
+            CHECK (mv.isObject() && (bool) mv["immersiveOn"] && mv["immersiveMix"].isObject());
+            CHECK (std::abs ((double) mv["strips"][0]["gainDb"] + 3.0) < 1.0e-6 && std::abs ((double) mv["immersiveMix"]["strips"][0]["gainDb"] + 12.0) < 1.0e-6);
+            bool stereoHasFormat = false, immersiveHasFormat = false;
+            if (auto* bs = mv["busStates"].getArray()) for (auto& b : *bs) stereoHasFormat = stereoHasFormat || b.hasProperty ("mixFormat");
+            if (auto* bs = mv["immersiveMix"]["busStates"].getArray()) for (auto& b : *bs) immersiveHasFormat = immersiveHasFormat || b["mixFormat"].toString() == "7.1.4";
+            CHECK (! stereoHasFormat && immersiveHasFormat);
+            const auto ev = editVarOf (saved);
+            CHECK (ev["autoLanes"].size() == 1 && ev["immersiveLanes"].size() == 2);
+            CHECK (std::abs ((double) ev["autoLanes"][0]["points"][1]["value"] + 9.0) < 1.0e-6);                    // the stereo mix's own values
+        }
+        // read back: the immersive mix is loaded again, exactly; the stereo one rests
+        {
+            Project r; CHECK (r.fromVar (saved));
+            auto* rm = r.mixerOfEdit (eid); auto* re = r.findEdit (eid);
+            CHECK (rm != nullptr && re != nullptr && rm->immersive && r.hasImmersiveMix (eid));
+            if (rm != nullptr && re != nullptr)
+            {
+                auto* rs = rm->stripFor (spot);
+                CHECK (rs->gainDb.get() == -12.0f && rs->outSend.bed.get() && ! rs->outSend.panFollow.get() && std::abs (rs->outSend.panZ.get() - 0.75f) < 1.0e-6f);
+                CHECK (r.busFormat (*rm, out) == BusFormat::S714 && r.busFormat (*rm, verb) == BusFormat::S514 && rm->busFor (out)->monitor.load() == (int) BusFormat::S51);
+                CHECK (re->lanesImmersive && re->lanes.size() == 2 && re->restingLanes.size() == 1 && re->restingLanes[0].pts[1].value == -9.0f);
+                CHECK (juce::JSON::toString (mixerVarOf (r.toVar()), true) == juce::JSON::toString (mixerVarOf (saved), true));     // and written again: the same mixer
+                CHECK (juce::JSON::toString (editVarOf (r.toVar())["immersiveLanes"], true) == juce::JSON::toString (editVarOf (saved)["immersiveLanes"], true)
+                       && juce::JSON::toString (editVarOf (r.toVar())["autoLanes"], true) == juce::JSON::toString (editVarOf (saved)["autoLanes"], true));   // and the same automation
+                // ... and the stereo mix comes back whole from it
+                CHECK (r.setImmersive (eid, false).isEmpty());
+                CHECK (! rm->immersive && rs->gainDb.get() == -3.0f && ! rs->outSend.bed.get() && r.busFormat (*rm, out) == BusFormat::Stereo && r.busFormat (*rm, verb) == BusFormat::Stereo);
+                CHECK (! re->lanesImmersive && re->lanes.size() == 1 && re->lanes[0].pts[1].value == -9.0f && re->restingLanes.size() == 2);
+            }
+        }
+        // an older fermata (or fermata:Live before this) knows none of the new keys: it reads the stereo mix, as it always did
+        {
+            juce::var old = saved.clone();
+            if (auto* a = old["mixers"].getArray()) for (auto& mv : *a) if (auto* o = mv.getDynamicObject()) { o->removeProperty ("immersiveMix"); o->removeProperty ("immersiveOn"); }
+            if (auto* a = old["edits"].getArray()) for (auto& ev : *a) if (auto* o = ev.getDynamicObject()) { o->removeProperty ("immersiveLanes"); o->removeProperty ("immersiveAutoBefore"); }
+            Project r; CHECK (r.fromVar (old));
+            auto* rm = r.mixerOfEdit (eid); auto* re = r.findEdit (eid);
+            CHECK (rm != nullptr && re != nullptr && ! rm->immersive && ! r.hasImmersiveMix (eid));
+            if (rm != nullptr && re != nullptr)
+                CHECK (rm->stripFor (spot)->gainDb.get() == -3.0f && r.busFormat (*rm, out) == BusFormat::Stereo && re->lanes.size() == 1 && re->lanes[0].pts[1].value == -9.0f && re->restingLanes.empty());
+        }
+        // a render copy: the mix that is loaded, or the one asked for whatever is loaded
+        {
+            auto asLoaded = q.cloneForRender (48000.0, 64);
+            auto stereo = q.cloneForRender (48000.0, 64, {}, Project::MixChoice::Stereo);
+            auto immersive = q.cloneForRender (48000.0, 64, {}, Project::MixChoice::Immersive);
+            CHECK (asLoaded->isImmersive (eid) && ! stereo->isImmersive (eid) && immersive->isImmersive (eid));
+            CHECK (stereo->mixerOfEdit (eid)->stripFor (spot)->gainDb.get() == -3.0f && immersive->mixerOfEdit (eid)->stripFor (spot)->gainDb.get() == -12.0f);
+            CHECK (stereo->findEdit (eid)->lanes.size() == 1 && immersive->findEdit (eid)->lanes.size() == 2);
+            CHECK (stereo->busFormat (*stereo->mixerOfEdit (eid), out) == BusFormat::Stereo && immersive->busFormat (*immersive->mixerOfEdit (eid), out) == BusFormat::S714);
+        }
+
+        // a version frozen now (the immersive mix loaded) keeps the STEREO mix and the stereo automation: the frozen versions are the stereo mix's
+        {
+            const auto snap = q.stereoMixSnapshot (*m);
+            CHECK ((bool) snap["inserts"] && std::abs ((double) snap["strips"][0]["gainDb"] + 3.0) < 1.0e-6 && snap["buses"].isArray() && snap["buses"].size() == 2);
+            EditDef frozen = ed;
+            Project::keepStereoAutomation (frozen);
+            CHECK (! frozen.lanesImmersive && frozen.lanes.size() == 1 && frozen.lanes[0].pts[1].value == -9.0f && frozen.restingLanes.empty());
+            // put onto a stereo mixer as a balance, it is the stereo mix (and makes no bus surround)
+            auto stereoCopy = q.cloneForRender (48000.0, 64, {}, Project::MixChoice::Stereo);
+            auto* cm = stereoCopy->mixerOfEdit (eid);
+            cm->stripFor (spot)->gainDb.set (0.0f);
+            Project::MixParts all; all.clearEmptySlots = true;
+            stereoCopy->applyMix (*cm, snap, 48000.0, 64, all);
+            CHECK (cm->stripFor (spot)->gainDb.get() == -3.0f && stereoCopy->busFormat (*cm, out) == BusFormat::Stereo && cm->busFor (out)->fmt.load() == 0);
+        }
+
+        // back to the stereo mix: everything of it is as it was left - and the immersive mix rests as it was worked on
+        CHECK (q.setImmersive (eid, false).isEmpty() && q.setImmersive (eid, false).isEmpty());
+        CHECK (! q.isImmersive (eid) && q.hasImmersiveMix (eid));
+        CHECK (strip->gainDb.get() == -3.0f && strip->pan.get() == 0.25f && ! strip->outSend.bed.get() && strip->outSend.panFollow.get() && strip->outSend.panZ.get() == 0.0f);
+        CHECK (q.busFormat (*m, out) == BusFormat::Stereo && q.busFormat (*m, verb) == BusFormat::Stereo && q.encoderBus (*m) == nullptr && m->busFor (out)->monitor.load() == 0);
+        CHECK (! ed.lanesImmersive && ed.lanes.size() == 1 && ed.lanes[0].pts[1].value == -9.0f && ed.restingLanes.size() == 2);
+        {
+            // saved with the stereo mix loaded: the same two mixes in the same places, and no "immersiveOn"
+            const auto mv = mixerVarOf (q.toVar());
+            CHECK (! mv.hasProperty ("immersiveOn") && std::abs ((double) mv["strips"][0]["gainDb"] + 3.0) < 1.0e-6 && std::abs ((double) mv["immersiveMix"]["strips"][0]["gainDb"] + 12.0) < 1.0e-6);
+            CHECK (editVarOf (q.toVar())["immersiveLanes"].size() == 2);
+            auto immersive = q.cloneForRender (48000.0, 64, {}, Project::MixChoice::Immersive);
+            CHECK (immersive->isImmersive (eid) && immersive->mixerOfEdit (eid)->stripFor (spot)->gainDb.get() == -12.0f && immersive->findEdit (eid)->lanes.size() == 2);
+        }
+        // undo in the stereo mix: a change to the stereo automation is undone; the immersive mix's automation, resting, is not touched
+        q.mastering.sync (q.edits);                                                        // (the mastering list knows the edit, as it does in the program: an undo brings it up to date otherwise, which is a step of its own)
+        q.changed(); q.undoTick (false, true);
+        ed.lanes[0].pts[1].value = -6.0f;
+        q.changed(); q.undoTick (false, true);
+        ed.restingLanes[0].pts[1].value = -33.0f;                                          // (as if the immersive set had been changed since the snapshot)
+        CHECK (q.undo (juce::Uuid::null()));
+        {
+            auto* e2 = q.findEdit (eid);
+            CHECK (e2 != nullptr && e2->lanes.size() == 1 && e2->lanes[0].pts[1].value == -9.0f && e2->restingLanes.size() == 2 && e2->restingLanes[0].pts[1].value == -33.0f && ! e2->lanesImmersive);
+        }
+        // and the immersive mix again: as it was left (with the value just given to its resting lane)
+        CHECK (q.setImmersive (eid, true).isEmpty());
+        {
+            auto* e2 = q.findEdit (eid);
+            CHECK (q.isImmersive (eid) && strip->gainDb.get() == -12.0f && strip->outSend.bed.get() && q.busFormat (*m, out) == BusFormat::S714 && q.busFormat (*m, verb) == BusFormat::S514);
+            CHECK (e2 != nullptr && e2->lanesImmersive && e2->lanes.size() == 2 && e2->lanes[0].pts[1].value == -33.0f && e2->restingLanes.size() == 1);
+            // an undo step made while the stereo mix was loaded, taken back now: the automation of neither mix moves
+            CHECK (q.redo (juce::Uuid::null()));
+            e2 = q.findEdit (eid);
+            CHECK (e2 != nullptr && e2->lanesImmersive && e2->lanes.size() == 2 && e2->lanes[0].pts[1].value == -33.0f && e2->restingLanes.size() == 1 && e2->restingLanes[0].pts[1].value == -9.0f);
+        }
+        // a bounce of the encoder bus through the immersive mix: all its twelve channels, named with the format it has THERE (the project has
+        // the bus as stereo, which would keep its left and right only); asked for the stereo mix, the same bus is a stereo file
+        {
+            const auto wavFile = tmp.getChildFile ("immersive-src.wav");
+            {
+                juce::WavAudioFormat wav;
+                std::unique_ptr<juce::OutputStream> os (wavFile.createOutputStream().release());
+                auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (48000.0).withNumChannels (1).withBitsPerSample (24));
+                CHECK (w != nullptr);
+                juce::AudioBuffer<float> b (1, 4800); juce::FloatVectorOperations::fill (b.getWritePointer (0), 0.5f, 4800);
+                w->writeFromAudioSampleBuffer (b, 0, 4800);
+            }
+            strip->gainDb.set (0.0f); strip->mute.set (false); strip->outOn.set (true);
+            strip->outSend.bed.set (false); strip->outSend.panFollow.set (false); strip->outSend.panX.set (-1.0f); strip->outSend.panY.set (1.0f); strip->outSend.panZ.set (1.0f); strip->outSend.panSpread.set (0.0f);
+            m->busFor (out)->monitor.store (0); m->busFor (out)->gainDb.set (0.0f); m->busFor (out)->mute.set (false);
+            PlaySegment seg; seg.trackIndex = 0; seg.file = wavFile; seg.rate = 48000.0; seg.begin = 0; seg.end = 4800;
+            BounceSettings bs;
+            bs.segments = { seg }; bs.sampleRate = 48000.0; bs.mixerId = m->id; bs.sources = { out }; bs.folder = tmp.getChildFile ("immersive-bounce");
+            bs.items.push_back ({ "Piece", 0, 4800 });
+            juce::AudioFormatManager fm; fm.registerBasicFormats();
+            {
+                Bouncer b (q, bs);
+                CHECK (b.getPrepareError().isEmpty());
+                auto r = b.render();
+                CHECK (r.error.isEmpty() && r.files.size() == 1);
+                if (r.files.size() == 1)
+                {
+                    CHECK (juce::File (r.files[0]).getFileName().contains ("(7.1.4)"));
+                    std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (juce::File (r.files[0])));
+                    CHECK (rd != nullptr && (int) rd->numChannels == 12 && rd->lengthInSamples == 4800);
+                    if (rd != nullptr && rd->numChannels == 12)
+                    {
+                        const int Ltf = surround::layout (BusFormat::S714).indexOf (surround::Spk::Ltf);
+                        juce::AudioBuffer<float> all (12, 4800); rd->read (&all, 0, 4800, 0, true, true);
+                        CHECK (std::abs (all.getSample (Ltf, 4000) - 0.5f) < 2.0e-3f && std::abs (all.getSample (0, 4000)) < 1.0e-3f && std::abs (all.getSample (2, 4000)) < 1.0e-3f);   // the spot at the top front left
+                    }
+                }
+            }
+            {
+                BounceSettings b2 = bs; b2.mix = Project::MixChoice::Stereo; b2.folder = tmp.getChildFile ("immersive-bounce-stereo");
+                Bouncer b (q, b2);
+                auto r = b.render();
+                CHECK (r.error.isEmpty() && r.files.size() == 1);
+                if (r.files.size() == 1)
+                {
+                    std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (juce::File (r.files[0])));
+                    CHECK (rd != nullptr && (int) rd->numChannels == 2 && ! juce::File (r.files[0]).getFileName().contains ("("));
+                }
+            }
+        }
+        // removed: the stereo mix is loaded and nothing of the immersive one is left - in the project or in its files
+        CHECK (q.removeImmersiveMix (eid).isEmpty());
+        CHECK (! q.hasImmersiveMix (eid) && ! q.isImmersive (eid) && strip->gainDb.get() == -3.0f && q.findEdit (eid)->restingLanes.empty());
+        CHECK (! mixerVarOf (q.toVar()).hasProperty ("immersiveMix") && ! editVarOf (q.toVar()).hasProperty ("immersiveLanes"));
     } ();
 
     std::printf (failures == 0 ? "\nALL TESTS PASSED\n" : "\n%d FAILURE(S)\n", failures);

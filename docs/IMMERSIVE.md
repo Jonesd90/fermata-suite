@@ -1,0 +1,111 @@
+# The immersive mix: fermata's own Dolby Atmos mixing (from 4.3.0)
+
+fermata only. fermata:Live shares the project code, so it keeps an immersive mix through a save, and never plays one.
+
+This file is the plan, what is built, and what is still to do - written so that a fresh session can pick the work up. It follows
+`docs/SURROUND.md` (3.39.0: surround buses, mixing through the Dolby Atmos Composer) and `docs/ATMOS-EXPORT.md` (3.40.0: fermata's own
+ADM BWF files, beds and fixed objects, without Dolby's own metadata chunk).
+
+## What was asked for (29 December 2026)
+
+> "At the moment I get to the point where I have edited everything through a stereo bus (or mixer) and it will be this point, when the
+> edit is finalised and the stereo mix is basically approved, that I then approach the Atmos mix ... a button ... 'Generate Immersive
+> Mixer'. Perhaps the best place for that is in the Edit Window's mixer, so that I can do it on a track by track basis as I'm ready to do
+> it. This button basically creates a 'New' mixer for that Edit window. It's fed by the same tracks as the stereo version but the main out
+> becomes not a stereo bus, but surround bus (in my case it would usually be a 7.1.4 bus ... up to 9.1.6) ... I'd love it to run natively
+> ... I'd like the mono, stereo or multichannel tracks I already have to get 3D panners, all automatable like their stereo/mono
+> counterparts. I'd like this panner to look really top rate and I'd also like there to be a sort of master visualiser on the master bus
+> ... that shows where each of the tracks is sat ... We should also be able to switch between speaker sets, including headphones,
+> binaural, stereo etc ... can we export directly as an .ADM file for sending directly to Apple music etc?"
+
+The answers to the three design questions (the same day):
+
+1. **Object or bed, per strip**: "each strip or channel should be an object or a bed, not both."
+2. **What is in the Dolby file**: "only strips that go to the BUS with the encoder plugin on it (the ext bus usually) are part of the
+   dolby file. So ... if an audio track's strip is feeding an int bus via its main fader, the strip doesn't go directly to the encoder,
+   just the int bus does ... If an audio track's strip DOES go to the main ext bus ... it DOES show up in the encoder visualiser ... if we
+   have 12 mono sources going to a 7.1.4 bus which then goes to the ext bus/encoder, it only looks like a 7.1.4 input ... Initially,
+   stereo busses will STAY as stereo busses when the surround mixer is built/generated, but the user will be able to click a button on
+   each bus and say 'Convert to surround bus' at which point fermata will try to copy the settings of the plugin and replace the plugin
+   for the surround version and apply the same settings to the new surround plugin."
+3. **The file**: "please try to do what you can. Ultimately, I want this to match AS CLOSELY the real thing, but I understand I will
+   always need to import into the Fiedler Mastering Console to check and, probably, level match ... in the 'Atmos' mastering TAB ...
+   a 2.0 (stereo) preview [of each track] and timing and positioning changes affect both the virtual master timings AND the Atmos
+   exports [the Atmos file MUST be the EXACT same sample length as the stereo version]. CD is totally separate ... Volume levels of the
+   atmos and stereo virtual masters don't need to be the same either so peak limiting and loudness don't need to be linked."
+
+## The three builds
+
+1. **4.3.0 (this one): the mix.** Generate Immersive Mixer; the Stereo / Immersive switch; the encoder bus (the mixer's main output as a
+   surround bus) with its monitor switch (speaker layouts and stereo); object / bed per source; the 3D panner, with its position as
+   automation lanes; the room view; "Convert to surround bus".
+2. **Headphones and Dolby's settings.** fermata's own binaural for the monitor switch; the binaural mode (Off / Near / Mid / Far) of
+   every bed and object; the trims and downmix settings.
+3. **The file and the Atmos tab.** Real objects in the ADM file (each source's own audio and its moving position), Dolby's own metadata
+   chunk (dbmd) written as Dolby's tools write it, loudness on a 5.1 re-render, and the Atmos tab's own per-track level, true-peak
+   limiting and stereo preview, with the starts and ends shared with the Virtual Master.
+
+## The design (4.3.0)
+
+**One mixer, two mixes.** An edit keeps ONE `MixerState`. It holds the mix that is loaded - the stereo one or the immersive one
+(`MixerState::immersive`) - and the other waits beside it as data (`MixerState::restingMix`: its strips, its buses with their outputs
+and formats, its VCAs, every plug-in with its settings). `Project::setImmersive` swaps the two; `Project::generateImmersiveMix` makes the
+immersive one from the stereo one. A second `MixerState` with the same `editId` was considered and not done: some sixty places ask for
+"the mixer of this edit" (playing, the windows, the files, the versions, the renders), and every one would have had to choose.
+The swap restarts the mixer's plug-ins (each is started again from its saved settings), so it takes as long as opening the mixer does.
+
+**The stereo mix can never be changed from the immersive side.** Everything that differs is swapped: the mix, and the edit's automation
+(`EditDef::lanes` are the loaded mix's; `EditDef::restingLanes` the other's; `EditDef::lanesImmersive` says which `lanes` are).
+`Project::matchLanesToMixes` puts an edit whose lanes are the wrong set right - an Undo or a frozen version can bring back an edit
+as it was under the other mix - and is called wherever the mixers are synced.
+
+**In the files** the stereo mix is always the one written where a mixer always was (the mixer's `strips`, `busStates`, `vcaStates`;
+the edit's `autoLanes`), whichever is loaded; the immersive one is beside it (`immersiveMix`, `immersiveLanes`), and `immersiveOn`
+says it is the one loaded. So an older fermata (and any render that wants the stereo mix) reads the stereo mix as it always did - and
+an older fermata that SAVES the project drops the immersive mix (rule 3 of COMPATIBILITY.md: it cannot keep what it does not know).
+
+**A bus's format is the mixer's own** in an immersive mix: `BusState::fmt` (0 = the project's, as every bus was), read through
+`Project::busFormat (const MixerState&, id)`. The stereo mixes of the same project keep their stereo buses.
+
+**The encoder bus** is the immersive mix's main Ext Bus, in a surround format - the ROOM's (7.1.4 for the user): one driver output per
+speaker from `outFirst`, as any surround Ext Bus. What feeds it directly is what the Dolby file will hold:
+- a mono or stereo track, or a stereo Int Bus: through its output's panner (`SendState::panX ...`), as an **object** (two for a stereo
+  source) or into the **bed** (`SendState::bed`);
+- a surround Int Bus: as it is (a bed plus fixed objects, as 3.40.0 writes it).
+A source that goes through an Int Bus is part of that bus and nothing else.
+
+**The monitor switch** (`BusState::monitor`, 0 = the room's own format): the layout the encoder bus is HEARD in. An object is panned
+for that layout directly (as a renderer does, not folded down from the room's feeds); a bed source is panned into a 7.1.2 bed and that
+folded to the layout; a surround bus is folded to it. The layout's channels are then put on the room's speakers
+(`immersive::placeMatrix`: a 5.1 mix's Ls / Rs play on the room's side surrounds). Changing it rebuilds the engine's plan.
+
+**The panner's position can be automated**: lanes `posx`, `posy`, `posz`, `possize` of a track or an Int Bus drive its output's
+`panX / panY / panZ / panSpread` (Playback.cpp: `automationPlanFor`).
+
+## Built in 4.3.0
+
+- `src/core/Immersive.h` (new, pure): `roomFormats`, `roomPlays`, `monitorChoices`, `monitorFormat`, `placeMatrix`, `panPath`, `busPath`.
+- `src/core/Mixer.h`: `SendState::bed`, `BusState::fmt` / `monitor`, `MixerState::immersive` / `restingMix`.
+  `src/core/Edit.h`: `restingLanes`, `lanesImmersive`, `restingAutoBefore`. `src/core/Automation.h`: `posx` / `posy` / `posz` / `possize`.
+- `src/core/Project.*`: `busFormat (mixer, id)`, `setMixBusFormat`, `encoderBus`, `encoderSources`, `wholeMix`, `applyWholeMix`,
+  `hasImmersiveMix`, `isImmersive`, `generateImmersiveMix`, `setImmersive`, `removeImmersiveMix`, `matchLanesToMixes`,
+  `stereoMixSnapshot`, `MixChoice` + `cloneForRender`; the saved form; the undo rule; the slot layouts per mixer.
+- `src/core/AudioEngine.*`: a surround main output in an immersive mix (`Node::encoder`, `monitorFormat`), `SendPlan::post`, the stereo
+  fold for the talkback tap and the follow feed. `src/core/Playback.cpp`: the position lanes. `Bounce.*`, `MasterRender.cpp`,
+  `MasterExport.cpp`, `VideoExport.cpp`: which mix a render goes through.
+- `src/ui/ImmersiveUi.h` (new): `ImmersivePanner`, `RoomView`. `src/ui/MixerWindow.*`: the keys, the encoder bus's "heard as" box and
+  Room key, the bus strip's menu, formats per mixer throughout. `src/ui/AppContext.*`: `generateImmersiveMix`, `setImmersive`,
+  `removeImmersiveMix`, `setMixBusFormat`. `src/ui/EditWindow.cpp`: the 3D position lanes; a version is frozen with the stereo mix.
+  `src/ui/SurroundUi.h`: the old panner is out. `src/ui/MeterBridge.h`, `MixChangesPanel.h`.
+- Tests: `tests/core_test.cpp`, "4.3.0 the immersive mix (part 1)" and "(part 2)". Off-screen: the four `immersive-...` scenes.
+
+What the user decides and where: the ROOM when the mix is made (and later from the encoder bus's name plate); OBJECT or BED in each
+source's panner; HEARD AS on the encoder bus's strip or in the room view; CONVERT TO SURROUND BUS on an Int Bus's name plate.
+
+## Still to do after 4.3.0
+
+- Build 2 and build 3 above.
+- The swap could keep a plug-in that both mixes have in the same slot with the same settings running, instead of starting it again.
+- The frozen versions belong to the STEREO mix (4.3.0): a version frozen while the immersive mix is loaded keeps the stereo mix and its
+  automation, and "+ Mixer" / the mixer-changes panel work on the stereo mix only. Versions of the immersive mix would be a feature of
+  their own.

@@ -318,6 +318,7 @@ MasterExportJob::MasterExportJob (const Project& live, const MasterJobSpec& s, s
             const auto& ve = *v->edit;
             VersionRender vr; vr.item = (int) i; vr.name = spec.items[i].editName;
             BounceSettings bs;
+            bs.mix = Project::MixChoice::Stereo;                    // (4.3.0: a stereo deliverable - see MasterRenderBatch)
             bs.folder = spec.workFolder.getChildFile ("versions"); bs.mixerId = rp.mixerId; bs.sources.push_back (rp.sourceId);
             bs.addOutputName = false; bs.floatFiles = true; bs.normalise = false; bs.tailSeconds = rp.tailSeconds; bs.sampleRate = ve.sampleRate;
             BounceItem bi;

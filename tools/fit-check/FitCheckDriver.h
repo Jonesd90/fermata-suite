@@ -14,6 +14,7 @@
 #include "../../src/ui/FixTools.h"
 #include "../../src/ui/RxLink.h"
 #include "../../src/ui/TrackHead.h"
+#include "../../src/ui/ImmersiveUi.h"
 #include "../../src/ui/MixerWindow.h"                                     // 4.2.24 (mixer-meters: its check)
 #include "../../src/ui/FixToolsCommon.h"                                  // 4.2.24 (denoise-leftout: the room-tone learning itself)
 #include "../../src/ui/SpectralWindow.h"
@@ -785,6 +786,75 @@ public:
                 w.name = "Harbour Lights";
                 for (auto& g : w.groups) if (g.number == 2) { g.barIn = 3; g.barOut = 60; }
                 app.showTakeList (juce::File (__FILE__).getParentDirectory().getParentDirectory().getParentDirectory().getChildFile ("tests/data/take_list_sample.pdf"));
+            });
+            // 4.3.0 (the immersive mix: docs/IMMERSIVE.md) - LAST, because it leaves the first edit with an immersive mix. The mix is made
+            // (7.1.4) and its mixer opened: the Stereo | Immersive keys, the encoder bus with its "heard as" box; then the room view with the
+            // tracks placed about the room, some in the bed; the 3D panner of the first track's output; and the stereo mix loaded again -
+            // each step says in the log what the project holds ("check: immersive ...").
+            add ("immersive-mixer", [this, edit]
+            {
+                if (auto* m0 = app.project.mixerOfEdit (edit))        // (the edit's mixer needs a main output to make the encoder bus of: an Ext Bus, the first or a new one)
+                {
+                    juce::Uuid ext = juce::Uuid::null();
+                    for (auto& b : app.project.buses) if (b.external && ext.isNull()) ext = b.id;
+                    if (ext.isNull()) { ext = app.project.addBus ("Main", true).id; app.project.syncMixers(); app.project.structureChanged(); }
+                    if (auto* st = m0->busFor (ext)) { st->isMain.set (true); if (st->outFirst.load() < 0) st->outFirst.store (0); }
+                }
+                bool ok = false;
+                const auto said = app.generateImmersiveMix (edit, BusFormat::S714, &ok);
+                juce::Logger::writeToLog ("check: immersive - made: " + juce::String (ok ? "yes" : "NO") + " - " + said);
+                if (auto* m = app.project.mixerOfEdit (edit))
+                {
+                    int i = 0;
+                    for (auto& t : app.project.tracks)
+                    {
+                        auto* st = m->stripFor (t.id);
+                        st->outOn.set (true); st->outDest = juce::Uuid::null();
+                        st->outSend.panFollow.set (false);
+                        st->outSend.panX.set (-0.8f + 0.4f * (float) (i % 5)); st->outSend.panY.set (1.0f - 0.55f * (float) (i % 4)); st->outSend.panZ.set (0.3f * (float) (i % 4));
+                        st->outSend.panSpread.set (i % 4 == 1 ? 0.35f : 0.0f); st->outSend.bed.set (i % 3 == 2);
+                        ++i;
+                    }
+                    app.engine.rebuildPlan();
+                    auto* enc = app.project.encoderBus (*m);
+                    juce::Logger::writeToLog ("check: immersive - the mixer holds its immersive mix: " + juce::String (m->immersive ? "yes" : "NO") + "; encoder bus: "
+                                              + (enc != nullptr ? app.project.nodeName (enc->busId) + ", " + surround::name (app.project.busFormat (*m, enc->busId)) + ", heard as "
+                                                                    + surround::name (immersive::monitorFormat (app.project.busFormat (*m, enc->busId), enc->monitor.load()))
+                                                                : juce::String ("NONE")) + "; sources feeding it: " + juce::String ((int) app.project.encoderSources (*m).size()));
+                    if (app.showMixer) app.showMixer (m->id);
+                }
+            });
+            add ("immersive-room", [this, edit]
+            {
+                if (auto* m = app.project.mixerOfEdit (edit)) if (app.showMixer) app.showMixer (m->id);
+                juce::Timer::callAfterDelay (500, [] { if (auto* c = findMixerWindow()) c->showRoomView(); });
+            }, {}, false, 3500);
+            add ("immersive-panner", [this, edit]
+            {
+                auto* m = app.project.mixerOfEdit (edit);
+                auto* enc = m != nullptr ? app.project.encoderBus (*m) : nullptr;
+                if (enc == nullptr || app.project.tracks.empty()) { juce::Logger::writeToLog ("check: immersive - panner: no encoder bus"); return; }
+                const auto& t = app.project.tracks.front();
+                auto* st = m->stripFor (t.id);
+                st->outSend.panX.set (-0.45f); st->outSend.panY.set (0.3f); st->outSend.panZ.set (0.6f); st->outSend.panSpread.set (0.2f); st->outSend.bed.set (false);
+                ImmersivePannerOptions po; po.intoEncoder = true; po.sourceName = t.name;
+                auto p = std::make_unique<ImmersivePanner> (st->outSend, app.project.busFormat (*m, enc->busId), t.channelCount(),
+                                                            [st] { return std::array<float, 3> { st->pan.get(), st->panL.get(), st->panR.get() }; }, [] {}, std::function<bool()>(), std::move (po));
+                juce::DialogWindow::LaunchOptions o;                 // (in the program it is a call-out box on the strip's round key: a window here, so there is a picture of it)
+                o.dialogTitle = "The 3D panner";
+                o.content.setOwned (p.release());
+                o.dialogBackgroundColour = theme::row;
+                o.escapeKeyTriggersCloseButton = true; o.useNativeTitleBar = true; o.resizable = false;
+                td::fit::launchAsync (o);
+            });
+            add ("immersive-back", [this, edit]
+            {
+                bool ok = false;
+                const auto said = app.setImmersive (edit, false, &ok);
+                auto* m = app.project.mixerOfEdit (edit);
+                juce::Logger::writeToLog ("check: immersive - stereo mix loaded again: " + juce::String (ok && m != nullptr && ! m->immersive && app.project.encoderBus (*m) == nullptr ? "yes" : "NO")
+                                          + "; the immersive one rests: " + juce::String (app.project.hasImmersiveMix (edit) ? "yes" : "NO") + " - " + said);
+                if (m != nullptr && app.showMixer) app.showMixer (m->id);
             });
         }
         begin();

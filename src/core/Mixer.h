@@ -336,6 +336,10 @@ struct SendState
         following the channel's own pan). */
     Param panX { 0.0f }, panY { 1.0f }, panZ { 0.0f }, panWidth { 1.0f }, panSpread { 0.0f }, panCentre { 1.0f };
     Flag  panFollow { true };
+    /** 4.3.0 (the immersive mix: docs/IMMERSIVE.md; asked for on 29 December 2026: "each strip or channel should be an object or a bed, not
+        both"): this source goes into the BED of the Dolby Atmos mix (panned into a 7.1.2 bed) instead of being an object of its own. Only means
+        something on an output or a send that goes straight into the encoder bus of an immersive mix. Read when the engine's plan is built. */
+    Flag  bed { false };
     surround::PanPos panPos() const noexcept
     {
         surround::PanPos p;
@@ -415,6 +419,13 @@ struct BusState
     Flag  mute, solo;                 // solo: Int Bus only (soloing a bus keeps everything that feeds it open)
     std::atomic<int> outFirst { -1 }; // Ext Bus only: first driver output of its stereo pair (-1 = goes nowhere); a surround Ext Bus: of its speaker channels, one output each, in order (3.39.0)
     std::atomic<int> hpFirst { -1 };  // Ext Bus in a monitor format (9.1.6 + headphones ...) only: first driver output of its headphone pair (-1 = goes nowhere)
+    /** 4.3.0 (the immersive mix): this bus's format in THIS mixer, as a BusFormat value; 0 = the project's (BusDef::format), as every bus was.
+        An immersive mix has surround buses of its own - its main output (the encoder bus), and any Int Bus converted for it - while the same
+        buses stay stereo in every other mixer. Read through Project::busFormat (mixer, id). Message thread; the engine reads it when it plans. */
+    std::atomic<int> fmt { 0 };
+    /** 4.3.0: the encoder bus only - the speaker layout it is HEARD in, as a BusFormat value; 0 = its own format (the room's). See
+        immersive::monitorFormat. Changing it rebuilds the engine's plan. */
+    std::atomic<int> monitor { 0 };
     Flag  isMain { false };           // Ext Bus only: one of this mixer's MAIN outputs. Strips whose output is 'Main' go to every Ext Bus ticked so (several may be),
                                       // which also play whatever is sent to them. None ticked: 'Main' goes nowhere.
     Flag  outOn { false };             // Int Bus only: its output (after the fader) is connected to outDest
@@ -472,6 +483,14 @@ struct MixerState
         opened, an edit played). A slot given a running plug-in while its mixer sleeps simply runs: asleep only says some may be waiting.
         Message thread only. */
     bool asleep = false;
+    /** 4.3.0 (docs/IMMERSIVE.md; asked for on 29 December 2026: "a button ... 'Generate Immersive Mixer' ... creates a 'New' mixer for that Edit
+        window. It's fed by the same tracks as the stereo version but the main out becomes not a stereo bus, but surround bus"): an Edit's mixer
+        holds ONE of its two mixes - the stereo one, or the immersive one (immersive = true) - and the other rests beside it as data
+        (restingMix: Project::wholeMix - its strips, its buses with their outputs and formats, its VCAs, every plug-in with its settings; void
+        when the Edit has no immersive mix yet). Project::setImmersive swaps them; Project::generateImmersiveMix makes the immersive one.
+        Message thread; the engine reads 'immersive' when it plans. */
+    bool immersive = false;
+    juce::var restingMix;
 
     // Pools are never shrunk while the project is open, so the audio thread can hold raw pointers.
     std::vector<std::unique_ptr<StripState>> stripPool;

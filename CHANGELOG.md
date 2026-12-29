@@ -6,6 +6,118 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.3.0
+Built 29 December 2026 (the conversation for both programs; built with Claude Fable). **The immersive mix: fermata's own Dolby Atmos mixing,
+the first of three builds.** This one is the mix itself: an edit gets a second mix beside its stereo one, with a surround main output, 3D
+panners that can be automated, a monitor switch and a view of the room. The next two bring headphones (binaural) and Dolby's own settings,
+then the file with real objects and the Atmos tab. The plan, and what each build holds, is in `docs/IMMERSIVE.md`.
+
+Asked for on 29 December 2026: "At the moment I get to the point where I have edited everything through a stereo bus (or mixer) and it will be
+this point, when the edit is finalised and the stereo mix is basically approved, that I then approach the Atmos mix ... a button ... 'Generate
+Immersive Mixer'. Perhaps the best place for that is in the Edit Window's mixer ... This button basically creates a 'New' mixer for that Edit
+window. It's fed by the same tracks as the stereo version but the main out becomes not a stereo bus, but surround bus ... I'd like the mono,
+stereo or multichannel tracks I already have to get 3D panners, all automatable like their stereo/mono counterparts. I'd like this panner to
+look really top rate and I'd also like there to be a sort of master visualiser on the master bus ... that shows where each of the tracks is
+sat ... We should also be able to switch between speaker sets". And, of what goes into the Dolby file: "only strips that go to the BUS with
+the encoder plugin on it (the ext bus usually) are part of the dolby file ... Initially, stereo busses will STAY as stereo busses when the
+surround mixer is built/generated, but the user will be able to click a button on each bus and say 'Convert to surround bus'"; "each strip or
+channel should be an object or a bed, not both."
+
+**How it was.** A bus was stereo or surround for the whole project, in every mixer alike; a surround Ext Bus could never be a mixer's main
+output; an edit had one mix. Mixing for Dolby Atmos meant surround buses for everyone and the Dolby Atmos Composer as a plug-in (3.39.0),
+and the panner into a surround bus was a small top view with four sliders that no automation could move.
+
+### What is new
+- **Generate Immersive Mixer** - a key in the top bar of every edit's mixer. It asks for the room (5.1 to 9.1.6: the speakers the mix is
+  made on) and makes the edit's **immersive mix** from its stereo mix: the same strips, levels, sends, plug-ins and automation. The mixer's
+  main output becomes a surround bus of that format - the **encoder bus**. A stereo strip lands on left and right, a mono one where its pan
+  has it, so the new mix starts out sounding like the stereo one, on the front speakers.
+- **Stereo | Immersive** - once an edit has both, the key becomes a switch. The mixer holds one of the two mixes at a time; the other rests
+  beside it, whole. **Nothing done to the immersive mix can change the stereo one**: the levels, the routing, every plug-in's settings and
+  the automation are each mix's own. Switching starts the mixer's plug-ins again (it takes as long as opening the mixer does). Right-click
+  the switch to remove the immersive mix.
+- **Stereo deliverables are always the stereo mix.** The Virtual Master, the DDP, a listening copy and the sound for a video edit go
+  through each edit's stereo mix whichever is loaded. A bounce (the Bounce window) is of what is loaded: what you hear.
+- **What feeds the encoder bus is what the Dolby file will hold.** A strip whose output goes to it (Main, or the bus by name) is there on
+  its own; a strip that goes through an Int Bus is part of that bus, and only the bus is there - a stereo bus as a stereo source, a 7.1.4
+  bus as a 7.1.4.
+- **Object or bed**, for each of those sources (a switch in its panner): an object is placed for whatever speakers are playing; a bed
+  source is mixed into a 7.1.2 bed, as the file will have it - so it is heard as it will be.
+- **The 3D panner** - on the round key of any output or send that goes into a surround bus (it replaces the old panner everywhere). Two
+  views of the room, from above and from behind, each with the speakers lit by how much of the sound they get; drag the sound in either,
+  or turn the wheel for height. Size, centre, width (a stereo source), and left-right following the channel's own pan or not.
+- **Its position is automation**: in the edit window a row's menu has **3D position** - left-right, back-front, height, size - for tracks
+  and Int Buses, drawn like any other lane. The dot in the panner and the ball in the room view move with it as it plays.
+- **Heard as** - on the encoder bus's strip, where its Main out tick was: the room's own layout, any smaller one the room can play, or
+  stereo. An object is placed for the layout chosen, as a player with those speakers would place it; a bed and a surround bus are folded
+  down to it. The mix itself does not change.
+- **The room view** (the Room key): the room in three dimensions - drag to turn it. Every source that feeds the encoder bus is there under
+  its name and colour: objects as balls, bed sources as diamonds, a surround bus as rings on its speakers; each glows with its level, and
+  the speakers light with what they are playing. Beside it the list of sources, and how many objects that makes of Dolby's 118.
+- **Convert to surround bus** - right-click an Int Bus's name in an immersive mix. The bus becomes a surround bus in that mix alone (it
+  stays stereo in the stereo mix and in every other mixer). Its plug-ins keep their settings and are started in the new layout; the status
+  line names any that cannot run in it (those carry on in stereo, on the left and right of the bus).
+
+### What it does not do yet
+- Headphones (binaural), the binaural mode of each source, the trims and downmixes: the next build.
+- The Atmos tab still writes its file from surround buses of the project, as 3.40.0 did. Objects with their moving positions, Dolby's own
+  settings in the file, loudness and the tab's own levels and limiter: the build after.
+- A frozen version of an edit is of its **stereo** mix (its levels, plug-ins and automation), whichever mix was loaded when it was
+  frozen, and a version's mixer cannot be shown while the immersive mix is loaded: versions are for comparing stereo mixes.
+
+### How it is built
+- **One mixer, two mixes.** `MixerState::immersive` says which the mixer holds; `MixerState::restingMix` is the other, as data
+  (`Project::wholeMix`: strips, buses with their outputs and formats, VCAs, plug-ins with their settings). `Project::generateImmersiveMix`,
+  `setImmersive`, `removeImmersiveMix`. The edit's automation is swapped with it (`EditDef::lanes` / `restingLanes`).
+- **A bus's format is the mixer's own** in an immersive mix (`BusState::fmt`, `Project::busFormat (mixer, id)`); the engine, the slot
+  layouts and the mixer window all ask through that.
+- **The engine**: an immersive mix's main output may be a surround bus; sources into it are panned for the layout that is heard
+  (`BusState::monitor`, `src/core/Immersive.h`) and placed on the room's speakers; a bed source goes through a 7.1.2 bed. The talkback and
+  a cue mixer that follows get the encoder bus's stereo fold.
+- **In the files** the stereo mix is always where a mix always was, the immersive one beside it (`immersiveMix`, `immersiveLanes`), so an
+  older fermata and fermata:Live read the stereo mix as before. **An older fermata that saves the project drops the immersive mix** - it
+  cannot keep what it does not know (COMPATIBILITY.md).
+- New: `src/core/Immersive.h`, `src/ui/ImmersiveUi.h`, `docs/IMMERSIVE.md`. The old panner (`SurroundPanner`) is gone.
+
+### The tests
+- **Part 1** (`tests/core_test.cpp`, "4.3.0 the immersive mix (part 1)"): which layouts each room can play and where each is heard in it;
+  through the engine - an object, a bed source and a surround bus into the encoder bus, in the room's layout, in 5.1, in 7.1 and in
+  stereo, every output checked; a second mixer of the same project keeps its stereo buses; the plug-in layouts each mixer asks for.
+- **Part 2** ("part 2"): the immersive mix made from the stereo one; worked on (a level, a position, the bed switch, a lane of its own, a
+  bus converted); saved and read back in both states; read as an older fermata would read it; a render copy asked for either mix; the
+  swap there and back, exact; undo and redo across a swap never touching the automation of the mix that rests; the mix removed.
+- **A bounce** (in part 2): of the encoder bus with the immersive mix loaded - a 12-channel file named "(7.1.4)", the spot on the right
+  speaker channel and nowhere else; asked for the stereo mix instead - a 2-channel file with no format in its name.
+- **Off-screen** (`tools/fit-check`): four new scenes, last in the run - the mix made from the check project's edit, its mixer with the
+  encoder strip, the room view, the 3D panner, the stereo mix loaded again. Each says in the log what the project holds.
+
+### Checked here
+- The core tests: **all pass** (the plain build), and under the address and undefined-behaviour checkers: all pass, **0 reports** (the
+  stress, time-format, remote-hub and ReHarmoniSer tests too).
+- **The check for Windows found one thing, and it is put right**: a variable in the room view was called `near`, a word Windows' own
+  headers turn into nothing - the build on GitHub would have stopped there. Renamed; the check passes.
+- The compatibility check: passes. The readers' fuzz test (13 targets, 60 s each): nothing found. The key map: passes. The syntax of all
+  50 files of the two programs' windows: clean. The whole of fermata compiled for the off-screen check: 0 errors.
+- fermata:Live's check: one timing test of the recorder's drives ("a dropped drive is not taken on again ...") **failed on the first run
+  and passed on the second**, with nothing changed between; nothing of that code is touched by this build (in `src/live` only the version
+  number changed), and it had passed in every run of 4.2.40. Said here because it happened.
+- Off-screen, 1920 x 1080: **208 windows, 3 problems - the same three as 4.2.40** (the "Find other versions" status line), and the report
+  of the 204 older windows word for word 4.2.40's. The four new scenes: "made: yes", "the mixer holds its immersive mix: yes; encoder bus:
+  Main, 7.1.4", "stereo mix loaded again: yes; the immersive one rests: yes"; their pictures looked at (the mixer's Stereo | Immersive |
+  Room keys and its 12-meter encoder strip, the room view with the whole room in it, the panner's two views).
+- The pictures against 4.2.40's (run again today with the 4.2.40 program, and 4.3.0 run twice): of the 148 that come out the same from
+  run to run, the only ones that differ in both 4.3.0 runs are the two of an edit's mixer - they have the new key. (The main window's
+  differs by its free-disk-space figure; three take-window pictures differed in one 4.3.0 run and not in the other.)
+
+**Not checked here, and why:**
+- Nothing could be run on Windows, so nothing was heard: the numbers the engine puts on each speaker are checked, not the sound.
+- A real surround plug-in was not loaded: converting a bus re-prepares its plug-ins through the same code 3.39.0 uses for a bus whose
+  format changes, which the tests exercise with test plug-ins only.
+- The swap's time with a full mixer of real plug-ins is not known: it starts each of them again.
+- The six pre-delivery checks were not run as a set on this build: they will be run in full on the last of the three builds (as agreed
+  for this run of builds). Of the six, the compatibility check, fermata:Live's check, the check for Windows and the syntax of the windows
+  were run here (above); the long session, the tool checks of fermata:Live and the sandbox script were not.
+
 ## 4.2.40
 Built 24 December 2026 (the conversation for both programs; built with Claude Fable). The ninth and last part of the check of the whole
 program: clean-up.

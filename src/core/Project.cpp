@@ -196,10 +196,11 @@ BusDef busDefFromVar (const var& v)
 /** 3.39.0: a send's panner into a surround bus (SendState::panX ...), written only once it differs from the defaults. */
 void surroundPanToVar (var& o, const char* k, const SendState& s)
 {
-    if (s.panIsDefault()) return;
+    if (s.panIsDefault() && ! s.bed.get()) return;
     var p = obj();
     put (p, "x", s.panX.get()); put (p, "y", s.panY.get()); put (p, "z", s.panZ.get()); put (p, "width", s.panWidth.get());
     put (p, "spread", s.panSpread.get()); put (p, "centre", s.panCentre.get()); put (p, "follow", s.panFollow.get());
+    if (s.bed.get()) put (p, "bed", true);                         // 4.3.0 (the immersive mix): in the bed, not an object (only when it is: an object is what a source without the key is)
     put (o, k, p);
 }
 void surroundPanFromVar (SendState& s, const var& v)
@@ -214,6 +215,7 @@ void surroundPanFromVar (SendState& s, const var& v)
     s.panX.set (num ("x", -1.0f, 1.0f, d.x)); s.panY.set (num ("y", -1.0f, 1.0f, d.y)); s.panZ.set (num ("z", 0.0f, 1.0f, d.z));
     s.panWidth.set (num ("width", 0.0f, 1.0f, d.width)); s.panSpread.set (num ("spread", 0.0f, 1.0f, d.spread)); s.panCentre.set (num ("centre", 0.0f, 1.0f, d.centre));
     s.panFollow.set (v.isObject() && v.hasProperty ("follow") ? (bool) v["follow"] : d.followPan);
+    s.bed.set (v.isObject() && (bool) v.getProperty ("bed", false));
 }
 
 var slotsToVar (const InsertSlot* slots, int count = kNumSlots)
@@ -258,6 +260,7 @@ static thread_local bool g_clearEmptySlots = false;        // 3.27.1: set by app
     off was not saved, and a lane drives only a send that exists). */
 static thread_local const std::set<std::pair<juce::String, juce::String>>* g_automatedSends = nullptr;
 static thread_local bool g_keepAsSaved = false;            // 4.2.26: set by applyMix for a mixer that is asleep: what is read is kept as saved, in place of whatever the slot held
+static thread_local Project::MixChoice g_mixChoice = Project::MixChoice::AsLoaded;   // 4.3.0: set by cloneForRender while it reads the copy - which of an Edit mixer's two mixes is loaded there
 static thread_local const std::vector<juce::Uuid>* g_renderOnlyMixers = nullptr;   // 3.45.1: set by cloneForRender while it reads the copy (null: every mixer's plug-ins start)
 
 void slotsFromVar (InsertSlot* slots, const var& v, const InsertFactory& factory, double sr = 48000.0, int maxBlock = 512, int count = kNumSlots)
@@ -417,6 +420,10 @@ var busToVar (const BusState& s, const juce::Uuid& busId, bool inserts, bool wit
     if (s.inGainDb.get() != 0.0f) put (o, "inGainDb", s.inGainDb.get());
     if (s.pan.get() != 0.0f) put (o, "pan", s.pan.get());
     if (withOutput) { put (o, "outFirst", s.outFirst.load()); if (s.isMain.get()) put (o, "main", true); if (s.hpFirst.load() >= 0) put (o, "hpFirst", s.hpFirst.load()); }
+    // 4.3.0 (the immersive mix): the format this bus has in this mix alone, and the layout its encoder bus is heard in (only when set: a bus
+    // without them is as every bus was). With the output: they belong to the mix as a whole, and a balance copied to another mixer leaves them.
+    if (withOutput && s.fmt.load() != 0)     put (o, "mixFormat", surround::key ((BusFormat) s.fmt.load()));
+    if (withOutput && s.monitor.load() != 0) put (o, "monitor", surround::key ((BusFormat) s.monitor.load()));
     put (o, "outOn", s.outOn.get()); put (o, "outDest", s.outDest.toString());
     surroundPanToVar (o, "outSurroundPan", s.outSend);
     if (const auto vm = s.vcaMask.load(); vm != 0) put (o, "vcaMask", (juce::int64) vm);
@@ -437,6 +444,12 @@ void busFromVar (BusState& s, const var& v, const InsertFactory& factory, double
         if (withOutput && v.hasProperty ("outFirst")) s.outFirst.store ((int) v["outFirst"]);
         if (withOutput) s.isMain.set ((bool) v.getProperty ("main", false));
         if (withOutput) s.hpFirst.store (juce::jlimit (-1, 4095, (int) v.getProperty ("hpFirst", -1)));
+        if (withOutput)                                               // 4.3.0: see busToVar (a key that is missing: the project's format, the room's own layout)
+        {
+            const auto mf = v.getProperty ("mixFormat", {}).toString(), mo = v.getProperty ("monitor", {}).toString();
+            s.fmt.store (mf.isNotEmpty() && surround::isSurround (surround::parse (mf)) && ! surround::isMonitorFormat (surround::parse (mf)) ? (int) surround::parse (mf) : 0);
+            s.monitor.store (mo.isNotEmpty() ? (int) surround::parse (mo) : 0);
+        }
         s.outOn.set (v.hasProperty ("outOn") ? (bool) v["outOn"] : false);
         s.outDest = juce::Uuid (v["outDest"].toString());
         s.vcaMask.store ((juce::uint32) (juce::int64) v.getProperty ("vcaMask", (juce::int64) 0));
@@ -1386,6 +1399,7 @@ void Project::syncMixers()
             if (m->busPool.size() != n && f.external && ! hasExt && ! surround::isSurround (f.format)) { bs->isMain.set (true); hasExt = true; }   // the mixer's first (stereo) Ext Bus: ticked as its main output
         }
     }
+    matchLanesToMixes();                                    // (4.3.0: an edit's automation is the set of the mix its mixer holds)
     applySlotLayouts();
 }
 
@@ -1395,6 +1409,71 @@ BusFormat Project::busFormat (const juce::Uuid& id) const
     return BusFormat::Stereo;
 }
 
+BusFormat Project::busFormat (const MixerState& m, const juce::Uuid& id) const
+{
+    if (m.immersive)                                        // (only an immersive mix has formats of its own: a stereo mix never looks)
+        for (auto& p : m.busPool)
+            if (p->busId == id) { if (const int f = p->fmt.load (std::memory_order_relaxed); f != 0) return (BusFormat) f; break; }
+    return busFormat (id);
+}
+
+bool Project::setMixBusFormat (MixerState& m, const juce::Uuid& id, BusFormat f)
+{
+    auto* b = findBus (id);
+    if (b == nullptr || ! m.immersive || surround::isMonitorFormat (f)) return false;
+    auto* bs = m.busFor (id);
+    const int want = f == b->format ? 0 : (int) f;          // (the project's own format: no format of its own)
+    if (bs->fmt.load() == want) return true;
+    bs->fmt.store (want);
+    if (b->external && ! surround::isSurround (f)) bs->monitor.store (0);
+    juce::Logger::writeToLog ("Mixer '" + m.name + "' (immersive mix): bus '" + b->name + "' is now " + surround::name (f));
+    applySlotLayouts();
+    markDirty();
+    structureChanged();
+    return true;
+}
+
+BusState* Project::encoderBus (const MixerState& m) const
+{
+    if (! m.immersive) return nullptr;
+    for (auto& b : buses)
+        if (b.external)
+            for (auto& p : m.busPool)
+                if (p->busId == b.id && p->isMain.get()) return surround::isSurround (busFormat (m, b.id)) ? p.get() : nullptr;      // (the FIRST main output, as the engine takes it)
+    return nullptr;
+}
+
+std::vector<Project::EncoderSource> Project::encoderSources (MixerState& m) const
+{
+    std::vector<EncoderSource> out;
+    auto* enc = encoderBus (m);
+    if (enc == nullptr) return out;
+    const auto encId = enc->busId;
+    auto add = [&] (const juce::Uuid& id, const juce::String& name, NodeKind kind, int channels, BusFormat format, bool outOn, const juce::Uuid& outDest, SendState& outSend, SendList& sends)
+    {
+        // its output: 'Main' (no bus chosen) goes to every main output, the encoder bus among them; or the encoder bus chosen by name
+        if (outOn && (outDest.isNull() || outDest == encId || kindOf (outDest) == NodeKind::None))
+            out.push_back ({ id, name, kind, channels, format, outSend.bed.get(), &outSend, true });
+        for (auto& sd : sends.pool)
+            if (sd->dest == encId && sd->inPlan())
+                out.push_back ({ id, name, kind, channels, format, sd->bed.get(), sd.get(), false });
+    };
+    for (auto& t : tracks)
+    {
+        if (m.isStripHidden (t.id)) continue;
+        auto* st = m.stripFor (t.id);
+        add (t.id, t.name, NodeKind::Track, t.channelCount(), BusFormat::Stereo, st->outOn.get(), st->outDest, st->outSend, st->sends);
+    }
+    for (auto& b : buses)
+    {
+        if (b.external) continue;
+        auto* bs = m.busFor (b.id);
+        const auto f = busFormat (m, b.id);
+        add (b.id, b.name, NodeKind::IntBus, surround::channels (f), f, bs->outOn.get(), bs->outDest, bs->outSend, bs->sends);
+    }
+    return out;
+}
+
 bool Project::setBusFormat (const juce::Uuid& id, BusFormat f)
 {
     auto* b = findBus (id);
@@ -1402,7 +1481,7 @@ bool Project::setBusFormat (const juce::Uuid& id, BusFormat f)
     if (b->format == f) return true;
     b->format = f;
     if (surround::isSurround (f))
-        for (auto& m : mixers) if (auto* bs = m->busFor (id)) bs->isMain.set (false);    // a surround Ext Bus is never a main output
+        for (auto& m : mixers) if (! m->immersive) if (auto* bs = m->busFor (id)) bs->isMain.set (false);    // a surround Ext Bus is never a main output (4.3.0: but in an immersive mix, where it is the encoder bus)
     juce::Logger::writeToLog ("Bus '" + b->name + "' is now " + surround::name (f));
     applySlotLayouts();
     markDirty();
@@ -1415,21 +1494,25 @@ void Project::applySlotLayouts()
     const double sr = restoreSampleRate > 0.0 ? restoreSampleRate : 48000.0;
     const int blk = restoreBlock > 0 ? restoreBlock : 512;
     // where a send or an output goes: a bus's format, else stereo (an audio track; 'Main', which is always a stereo Ext Bus)
-    auto codeOf = [this] (const juce::Uuid& dest) { return (int) busFormat (dest); };
+    const MixerState* mixerNow = nullptr;                   // (4.3.0: a bus's format is the mixer's own in an immersive mix)
+    auto codeOf = [this, &mixerNow] (const juce::Uuid& dest) { return (int) busFormat (*mixerNow, dest); };
     auto all = [&] (InsertSlot* sl, int count, int code) { for (int i = 0; i < count; ++i) sl[i].setLayout (code, sr, blk); };
+    // 'Main': stereo, as every main output is - but for an immersive mix, whose main output is its encoder bus
+    auto mainCode = [this] (const MixerState& m) { if (auto* enc = encoderBus (m)) return (int) busFormat (m, enc->busId); return 2; };
     for (auto& m : mixers)
     {
+        mixerNow = m.get();
         for (auto& st : m->stripPool)
         {
             all (st->slots, kChanSlots, 2);                         // (3.40.0: the post-fader slot too - a track's is on its stereo signal after the fader)
             for (auto& sd : st->sends.pool) all (sd->slots, kSendSlots, codeOf (sd->dest));
-            all (st->outSend.slots, kSendSlots, st->outDest.isNull() ? 2 : codeOf (st->outDest));
+            all (st->outSend.slots, kSendSlots, st->outDest.isNull() ? mainCode (*m) : codeOf (st->outDest));
         }
         for (auto& bs : m->busPool)
         {
             all (bs->slots, kChanSlots, codeOf (bs->busId));
             for (auto& sd : bs->sends.pool) all (sd->slots, kSendSlots, codeOf (sd->dest));
-            all (bs->outSend.slots, kSendSlots, bs->outDest.isNull() ? 2 : codeOf (bs->outDest));
+            all (bs->outSend.slots, kSendSlots, bs->outDest.isNull() ? mainCode (*m) : codeOf (bs->outDest));
         }
     }
 }
@@ -1602,6 +1685,190 @@ void Project::applyMix (MixerState& to, const var& snap, double sampleRate, int 
         }
     if (parts.faders) vcaStatesFromVar (to, snap["vcaStates"]);
     markDirty();
+}
+
+// ------------------------------------------------------------------ 4.3.0: the two mixes of an Edit's mixer (docs/IMMERSIVE.md)
+namespace
+{
+/** The sends of a mixer that an Edit's automation drives, as (owner, destination): they are saved even at Off (4.2.28: g_automatedSends). */
+std::set<std::pair<juce::String, juce::String>> automatedSendsOf (const Project& p, const MixerState& m)
+{
+    std::set<std::pair<juce::String, juce::String>> automated;
+    for (auto& e : p.edits)
+        for (auto& lane : e->lanes)
+        {
+            if (lane.pts.empty() || ! autoparam::isSend (lane.param)) continue;
+            const MixerState* to = lane.mixerId.isNull() ? p.mixerOfEdit (e->id) : p.mixerById (lane.mixerId);
+            if (to == nullptr && lane.mixerId.isNull() && ! p.mixers.empty()) to = p.mixers.front().get();
+            if (to == &m) automated.insert ({ lane.trackId.toString(), autoparam::sendDest (lane.param).toString() });
+        }
+    return automated;
+}
+/** The three parts of a mixer's saved form that are its MIX - what its stereo and its immersive mix each have their own of. */
+const char* const kMixKeys[] = { "strips", "busStates", "vcaStates" };
+var mixPartsOf (const var& mixerVar)
+{
+    var o = obj();
+    for (auto* k : kMixKeys) if (mixerVar.hasProperty (k)) put (o, k, mixerVar[k]);
+    return o;
+}
+}
+
+var Project::wholeMix (const MixerState& m) const
+{
+    const auto automated = automatedSendsOf (*this, m);
+    struct Automated { Automated (const std::set<std::pair<juce::String, juce::String>>* a) { g_automatedSends = a; } ~Automated() { g_automatedSends = nullptr; } } automatedNow (&automated);
+    var o = obj();
+    juce::Array<var> strips, bs;
+    for (auto& t : tracks)
+        for (auto& p : m.stripPool) if (p->trackId == t.id) { strips.add (stripToVar (*p, t.id, true)); break; }
+    for (auto& f : buses)
+        for (auto& p : m.busPool) if (p->busId == f.id) { bs.add (busToVar (*p, f.id, true, true)); break; }
+    put (o, "strips", strips); put (o, "busStates", bs); put (o, "vcaStates", vcaStatesToVar (m, vcas));
+    return o;
+}
+
+var Project::stereoMixSnapshot (const MixerState& m) const
+{
+    if (! m.immersive || ! m.restingMix.isObject()) return mixSnapshot (m, true);
+    // the resting (stereo) mix is a whole mix: its buses carry their outputs and are under "busStates". A balance has them under "buses"
+    // and is read without the outputs (applyMix), so the extra keys do nothing there.
+    var root = obj();
+    put (root, "strips", m.restingMix["strips"]); put (root, "buses", m.restingMix["busStates"]); put (root, "inserts", true);
+    put (root, "vcaStates", m.restingMix["vcaStates"]);
+    return root;
+}
+
+void Project::keepStereoAutomation (EditDef& frozen)
+{
+    if (frozen.lanesImmersive) { frozen.lanes = std::move (frozen.restingLanes); frozen.autoBefore = std::move (frozen.restingAutoBefore); frozen.lanesImmersive = false; }
+    frozen.restingLanes.clear(); frozen.restingAutoBefore.clear();
+}
+
+void Project::applyWholeMix (MixerState& to, const var& mix)
+{
+    syncMixers();
+    if (beforeInsertsReplaced) beforeInsertsReplaced (to);                 // (a plug-in's window never outlives its plug-in)
+    struct ClearFlag { ClearFlag() { g_clearEmptySlots = true; } ~ClearFlag() { g_clearEmptySlots = false; } } clearFlag;     // a slot the mix has empty is emptied
+    struct SavedFlag { SavedFlag (bool b) { g_keepAsSaved = b; } ~SavedFlag() { g_keepAsSaved = false; } } savedFlag (to.asleep);   // asleep: kept as saved, nothing started
+    const InsertFactory noPlugins;
+    const InsertFactory& factory = to.asleep ? noPlugins : insertFactory;
+    const std::vector<juce::Uuid> noLegacy;
+    if (auto* ss = mix["strips"].getArray())
+        for (auto& sv : *ss)
+        {
+            const juce::Uuid id (sv["track"].toString());
+            for (auto& p : to.stripPool) if (p->trackId == id) { stripFromVar (*p, sv, factory, restoreSampleRate, restoreBlock, true, noLegacy); break; }
+        }
+    if (auto* fs = mix["busStates"].getArray())
+        for (auto& fv : *fs)
+        {
+            const juce::Uuid id (fv["bus"].toString());
+            for (auto& p : to.busPool) if (p->busId == id) { busFromVar (*p, fv, factory, restoreSampleRate, restoreBlock, true, true); break; }
+        }
+    vcaStatesFromVar (to, mix["vcaStates"]);
+    markDirty();
+}
+
+bool Project::hasImmersiveMix (const juce::Uuid& editId) const
+{
+    const auto* m = mixerOfEdit (editId);
+    return m != nullptr && (m->immersive || m->restingMix.isObject());
+}
+
+bool Project::isImmersive (const juce::Uuid& editId) const
+{
+    const auto* m = mixerOfEdit (editId);
+    return m != nullptr && m->immersive;
+}
+
+bool Project::matchLanesToMixes()
+{
+    bool any = false;
+    for (auto& e : edits)
+        if (const auto* m = mixerOfEdit (e->id); m != nullptr && e->lanesImmersive != m->immersive)
+        {
+            std::swap (e->lanes, e->restingLanes); std::swap (e->autoBefore, e->restingAutoBefore);
+            e->lanesImmersive = m->immersive;
+            e->resolveAutomation();                                          // (the set that rested: its points are put where their audio is now)
+            any = true;
+        }
+    return any;
+}
+
+juce::String Project::generateImmersiveMix (const juce::Uuid& editId, BusFormat room)
+{
+    auto* e = findEdit (editId);
+    auto* m = mixerOfEdit (editId);
+    if (e == nullptr || m == nullptr) return "This edit has no mixer of its own.";
+    if (hasImmersiveMix (editId)) return "This edit has an immersive mix already.";
+    if (! surround::isSurround (room) || surround::isMonitorFormat (room)) return "The immersive mix needs a surround format for its main output.";
+    syncMixers();
+    juce::Uuid mainId = juce::Uuid::null();
+    for (auto& b : buses) if (b.external && mainId.isNull()) for (auto& p : m->busPool) if (p->busId == b.id && p->isMain.get()) mainId = b.id;
+    if (mainId.isNull()) return "This edit's mixer has no main output (an Ext Bus ticked MAIN): the immersive mix is made from it.";
+
+    // the stereo mix rests from here on, exactly as it is; what the mixer holds becomes the immersive mix - the same strips, levels, sends and
+    // plug-ins (they keep running), with its main output as the encoder bus. The automation: the stereo set rests, a copy of it plays.
+    m->restingMix = wholeMix (*m);
+    m->immersive = true;
+    e->restingLanes = e->lanes; e->restingAutoBefore = e->autoBefore;
+    {
+        // the copy's lanes get ids of their own; what was remembered about a lane (autoBefore, by lane id) goes with its copy
+        std::map<juce::String, juce::String> newId;
+        auto copy = e->lanes;
+        for (auto& l : copy) { const auto old = l.id.toString(); l.id = juce::Uuid(); newId[old] = l.id.toString(); for (auto& p : l.pts) p.id = juce::Uuid(); }
+        std::map<juce::String, float> before;
+        for (auto& kv : e->autoBefore) { auto it = newId.find (kv.first); before[it != newId.end() ? it->second : kv.first] = kv.second; }
+        e->lanes = std::move (copy); e->autoBefore = std::move (before);
+    }
+    e->lanesImmersive = true;
+    for (auto& b : buses)                                   // one main output: the encoder bus (any other main Ext Bus is no longer one in this mix)
+        if (b.external && b.id != mainId) m->busFor (b.id)->isMain.set (false);
+    auto* enc = m->busFor (mainId);
+    enc->fmt.store ((int) room == (int) busFormat (mainId) ? 0 : (int) room);
+    enc->monitor.store (0);
+    juce::Logger::writeToLog ("Edit '" + e->name + "': immersive mix made from the stereo mix; its main output '" + nodeName (mainId) + "' is the encoder bus, " + surround::name (room));
+    applySlotLayouts();
+    markDirty();
+    structureChanged();
+    undoEdits[e->id] = snapOf (*e);                         // (not a change to the edit: the history carries on from here - after structureChanged, which settles the automation)
+    return {};
+}
+
+juce::String Project::setImmersive (const juce::Uuid& editId, bool on)
+{
+    auto* e = findEdit (editId);
+    auto* m = mixerOfEdit (editId);
+    if (e == nullptr || m == nullptr) return "This edit has no mixer of its own.";
+    if (m->immersive == on) return {};
+    if (! m->restingMix.isObject()) return on ? "This edit has no immersive mix yet." : "This edit's stereo mix is missing.";
+    const var loaded = wholeMix (*m);                       // the mix that is loaded, as it is at this moment
+    const var other = m->restingMix;
+    m->immersive = on;                                      // (first: the formats the other mix's buses have are read through it)
+    applyWholeMix (*m, other);
+    m->restingMix = loaded;
+    matchLanesToMixes();
+    juce::Logger::writeToLog ("Edit '" + e->name + "': the " + (on ? "immersive" : "stereo") + " mix is loaded");
+    applySlotLayouts();
+    markDirty();
+    structureChanged();
+    undoEdits[e->id] = snapOf (*e);                         // (the swap is no step of the edit's history)
+    return {};
+}
+
+juce::String Project::removeImmersiveMix (const juce::Uuid& editId)
+{
+    auto* e = findEdit (editId);
+    auto* m = mixerOfEdit (editId);
+    if (e == nullptr || m == nullptr) return "This edit has no mixer of its own.";
+    if (! hasImmersiveMix (editId)) return {};
+    if (m->immersive) if (const auto why = setImmersive (editId, false); why.isNotEmpty()) return why;
+    m->restingMix = var(); e->restingLanes.clear(); e->restingAutoBefore.clear();
+    juce::Logger::writeToLog ("Edit '" + e->name + "': its immersive mix was removed");
+    markDirty();
+    structureChanged();
+    return {};
 }
 
 juce::StringArray Project::pluginsMissingFromSnapshot (const MixerState& m, const var& snap) const
@@ -2079,6 +2346,16 @@ var Project::mixerToVar (const MixerState& mref) const
     }
     put (o, "busStates", fxs);
     put (o, "vcaStates", vcaStatesToVar (*m, vcas));
+    // 4.3.0 (docs/IMMERSIVE.md): an Edit's mixer with an immersive mix. The STEREO mix is always written where a mixer's mix always was - so an
+    // older fermata, fermata:Live and every render of a stereo deliverable read it as they always did - and the immersive one beside it;
+    // "immersiveOn" says the immersive one is the one loaded.
+    if (m->immersive && m->restingMix.isObject())
+    {
+        put (o, "immersiveMix", mixPartsOf (o));
+        for (auto* k : kMixKeys) if (m->restingMix.hasProperty (k)) put (o, k, m->restingMix[k]);
+        put (o, "immersiveOn", true);
+    }
+    else if (m->restingMix.isObject()) put (o, "immersiveMix", m->restingMix);
     return o;
 }
 
@@ -2236,9 +2513,16 @@ var Project::editToVarIn (const EditDef& eref, const juce::File& base, bool with
     if (! e->showVideo) put (o, "showVideo", false);
     if (e->leadIn) put (o, "leadIn", true);                                            // 3.16.0: "Leave space before the first edit"
     if (e->leadInSeconds > 0.0) put (o, "leadInSeconds", e->leadInSeconds);
+    // 4.3.0 (docs/IMMERSIVE.md): the STEREO mix's automation is always written where an edit's automation always was ("autoLanes",
+    // "autoBefore"), whichever mix is loaded; the immersive mix's beside it ("immersiveLanes", "immersiveAutoBefore": only when there is any).
+    const auto& stereoLanes    = e->lanesImmersive ? e->restingLanes : e->lanes;
+    const auto& immersiveLanes = e->lanesImmersive ? e->lanes : e->restingLanes;
+    const auto& stereoBefore    = e->lanesImmersive ? e->restingAutoBefore : e->autoBefore;
+    const auto& immersiveBefore = e->lanesImmersive ? e->autoBefore : e->restingAutoBefore;
+    auto lanesVar = [] (const std::vector<AutoLane>& lanes)
     {
         juce::Array<var> ls;
-        for (auto& l : e->lanes)
+        for (auto& l : lanes)
         {
             var lo = obj();
             put (lo, "id", l.id.toString()); put (lo, "track", l.trackId.toString()); put (lo, "param", l.param);
@@ -2255,8 +2539,10 @@ var Project::editToVarIn (const EditDef& eref, const juce::File& base, bool with
             put (lo, "points", ps);
             ls.add (lo);
         }
-        put (o, "autoLanes", ls);
-    }
+        return ls;
+    };
+    put (o, "autoLanes", lanesVar (stereoLanes));
+    if (! immersiveLanes.empty()) put (o, "immersiveLanes", lanesVar (immersiveLanes));
     {
         juce::Array<var> lr;                                                           // the rows of the lane view (a view: only what differs from one row showing the fader)
         for (auto& kv : e->laneRows)
@@ -2269,12 +2555,14 @@ var Project::editToVarIn (const EditDef& eref, const juce::File& base, bool with
         }
         if (lr.size() > 0) put (o, "laneRows", lr);
     }
-    if (! e->autoBefore.empty())                                                       // 3.27.0: where the automated controls were before their lanes took them over
+    auto beforeVar = [] (const std::map<juce::String, float>& before)
     {
         juce::Array<var> ab;
-        for (auto& kv : e->autoBefore) { var ao = obj(); put (ao, "lane", kv.first); put (ao, "value", (double) kv.second); ab.add (ao); }
-        put (o, "autoBefore", ab);
-    }
+        for (auto& kv : before) { var ao = obj(); put (ao, "lane", kv.first); put (ao, "value", (double) kv.second); ab.add (ao); }
+        return ab;
+    };
+    if (! stereoBefore.empty()) put (o, "autoBefore", beforeVar (stereoBefore));       // 3.27.0: where the automated controls were before their lanes took them over
+    if (! immersiveBefore.empty()) put (o, "immersiveAutoBefore", beforeVar (immersiveBefore));
     put (o, "regions", rs);
     if (e->subheading.isNotEmpty()) put (o, "subheading", e->subheading);                     // 3.42.0: the versions (keys only added: a program from before reads the edit as it is)
     if (e->compareWith > 0) put (o, "compareWith", e->compareWith);
@@ -2723,7 +3011,10 @@ static std::unique_ptr<EditDef> editFromVarIn (const var& v, const juce::File& b
     e->scoreTop = juce::jlimit (0.0, 100000.0, (double) v["scoreTop"]); e->scoreZoom = juce::jlimit (0.0, 40.0, (double) v["scoreZoom"]);
     e->scoreFirstPage = juce::jlimit (0, 100000, (int) v["scoreFirstPage"]); e->scoreLastPage = juce::jlimit (0, 100000, (int) v["scoreLastPage"]);     // (3.66.0)
     if (e->scoreFirstPage > 0 && e->scoreLastPage > 0 && e->scoreLastPage < e->scoreFirstPage) std::swap (e->scoreFirstPage, e->scoreLastPage);
-    if (auto* ls = v["autoLanes"].getArray())
+    // 4.3.0: read as the stereo mix's set loaded and the immersive mix's resting; Project::matchLanesToMixes swaps them once the mixers are
+    // there, when the edit's mixer holds its immersive mix
+    for (int set = 0; set < 2; ++set)
+    if (auto* ls = v[set == 0 ? "autoLanes" : "immersiveLanes"].getArray())
         for (auto& lv : *ls)
         {
             AutoLane l; l.id = juce::Uuid (lv["id"].toString()); l.trackId = juce::Uuid (lv["track"].toString());
@@ -2738,7 +3029,7 @@ static std::unique_ptr<EditDef> editFromVarIn (const var& v, const juce::File& b
                     l.pts.push_back (p);
                 }
             l.sortPoints();
-            e->lanes.push_back (std::move (l));
+            (set == 0 ? e->lanes : e->restingLanes).push_back (std::move (l));
         }
     if (auto* lr = v["laneRows"].getArray())
         for (auto& lv : *lr)
@@ -2754,9 +3045,10 @@ static std::unique_ptr<EditDef> editFromVarIn (const var& v, const juce::File& b
                 if ((int) dst.size() < EditDef::kMaxLaneRows) dst.push_back (sh);
             }
         }
-    if (auto* ab = v["autoBefore"].getArray())
+    for (int set = 0; set < 2; ++set)
+    if (auto* ab = v[set == 0 ? "autoBefore" : "immersiveAutoBefore"].getArray())
         for (auto& av : *ab)
-            if (const auto key = av["lane"].toString(); key.isNotEmpty() && ! av["value"].isVoid()) e->autoBefore[key] = finiteFloat (av["value"], -1.0e6f, 1.0e6f);
+            if (const auto key = av["lane"].toString(); key.isNotEmpty() && ! av["value"].isVoid()) (set == 0 ? e->autoBefore : e->restingAutoBefore)[key] = finiteFloat (av["value"], -1.0e6f, 1.0e6f);
     if (auto* as = v["volumeAreas"].getArray())                                 // 3.50.0: the volume areas (a project from before has none)
         for (auto& av : *as)
         {
@@ -2970,14 +3262,23 @@ bool Project::fromVar (const var& root)
             const bool sleeps = lazyEditMixers && g_renderOnlyMixers == nullptr && ! m->editId.isNull() && insertFactory != nullptr;
             const InsertFactory noPlugins;
             const InsertFactory& factory = (startPlugins && ! sleeps) ? insertFactory : noPlugins;
-            if (auto* ss = v["strips"].getArray())
+            // 4.3.0 (docs/IMMERSIVE.md): an Edit's mixer may have two mixes - the stereo one where a mix always was, the immersive one in
+            // "immersiveMix". The one that was loaded when it was saved is loaded again ("immersiveOn"), unless a render copy asks for one of
+            // the two (cloneForRender: MixChoice); the other rests as data. Only the mix that is loaded has its plug-ins started.
+            const var immersiveMix = m->editId.isNull() ? var() : v["immersiveMix"];
+            const bool loadImmersive = immersiveMix.isObject()
+                                       && (g_mixChoice == MixChoice::Immersive || (g_mixChoice == MixChoice::AsLoaded && (bool) v.getProperty ("immersiveOn", false)));
+            m->immersive = loadImmersive;
+            if (immersiveMix.isObject()) m->restingMix = loadImmersive ? mixPartsOf (v) : immersiveMix;
+            const var& mixVar = loadImmersive ? immersiveMix : v;
+            if (auto* ss = mixVar["strips"].getArray())
                 for (auto& sv : *ss)
                     stripFromVar (*m->stripFor (juce::Uuid (sv["track"].toString())), sv, factory, restoreSampleRate, restoreBlock, true, legacyFx);
             for (const char* key : { "busStates", "fxReturns" })
-                if (auto* fs = v[key].getArray())
+                if (auto* fs = mixVar[key].getArray())
                     for (auto& fv : *fs)
                         busFromVar (*m->busFor (juce::Uuid (fv.hasProperty ("bus") ? fv["bus"].toString() : fv["fx"].toString())), fv, factory, restoreSampleRate, restoreBlock, true, true);
-            vcaStatesFromVar (*m, v["vcaStates"]);
+            vcaStatesFromVar (*m, mixVar["vcaStates"]);
             if (! v.hasProperty ("mainFlags"))                // a project from before 2.65: its one main bus (or the first Ext Bus) becomes the ticked one
             {
                 auto mainId = juce::Uuid::null();               // (a default juce::Uuid is a NEW random id, not "none")
@@ -3314,6 +3615,18 @@ juce::uint64 Project::saveHash (const EditDef& e)
     h.add (e.score); h.add (e.scoreTop); h.add (e.scoreZoom);                        // 3.51.0: the edit's score
     h.add (e.scoreFirstPage); h.add (e.scoreLastPage);                                // 3.66.0: its pages
     h.count (e.autoBefore.size()); for (auto& kv : e.autoBefore) { h.add (kv.first); h.add (kv.second); }
+    if (e.lanesImmersive || ! e.restingLanes.empty() || ! e.restingAutoBefore.empty())    // 4.3.0: the other mix's automation (an edit without any hashes as it did)
+    {
+        h.add (0x1dd3); h.add (e.lanesImmersive);
+        h.count (e.restingLanes.size());
+        for (auto& l : e.restingLanes)
+        {
+            h.add (l.id); h.add (l.trackId); h.add (l.param); h.add (l.mixerId); h.add (l.locked); h.add (l.snap);
+            h.count (l.pts.size());
+            for (auto& p : l.pts) { h.add (p.id); h.add (p.region); h.add (p.take); h.add (p.srcPos); h.add (p.time); h.add (p.value); h.add (p.floating); }
+        }
+        h.count (e.restingAutoBefore.size()); for (auto& kv : e.restingAutoBefore) { h.add (kv.first); h.add (kv.second); }
+    }
     h.add (e.subheading); h.add (e.compareWith);                                     // 3.42.0: the versions (saved, never undone - a frozen version's comments change, so all of it is hashed)
     h.count (e.versions.size());
     for (auto& ver : e.versions)
@@ -3492,6 +3805,10 @@ void keepOutsideUndo (EditDef& te, EditDef& live)
         if (const int k = te.indexOf (live.regions[(size_t) live.insertIndex].id); k >= 0) te.insertIndex = k;     //  changes how many pieces there are before it)
     te.laneRows = live.laneRows;                                // (the automation rows shown: a view setting, like the ones above)
     te.autoBefore = live.autoBefore;                            // (3.27.0: where the automated controls were: an undo that takes a lane's points away puts the control back from here)
+    // 4.3.0 (the immersive mix): the automation of the mix that is NOT loaded is never undone - and a snapshot made while the other mix was
+    // loaded leaves the automation of both as it is now (its lanes are the other mix's: putting them back would give this mix the other's)
+    if (te.lanesImmersive != live.lanesImmersive) te.lanes = live.lanes;
+    te.restingLanes = live.restingLanes; te.restingAutoBefore = live.restingAutoBefore; te.lanesImmersive = live.lanesImmersive;
     te.showGuide = live.showGuide;                              // (the Guide button: a view; the guide itself is part of undo)
     te.showVideo = live.showVideo;                              // 3.68.0: the video lane shown (a view) and, for each clip still there, whether its sound is heard
     for (auto& tv : te.videos)
@@ -3800,7 +4117,7 @@ juce::String Project::alignOwnerFor (bool isEdit, const juce::Uuid& id) const
     return best.isNotEmpty() ? best : own;
 }
 
-std::unique_ptr<Project> Project::cloneForRender (double sampleRate, int maxBlock, const std::vector<juce::Uuid>& onlyMixers) const
+std::unique_ptr<Project> Project::cloneForRender (double sampleRate, int maxBlock, const std::vector<juce::Uuid>& onlyMixers, MixChoice mix) const
 {
     auto c = std::make_unique<Project>();
     c->insertFactory = insertFactory;                      // the copy gets its own plug-in instances, built from the saved state of the live ones
@@ -3817,7 +4134,8 @@ std::unique_ptr<Project> Project::cloneForRender (double sampleRate, int maxBloc
     c->restoreSampleRate = sampleRate; c->restoreBlock = maxBlock;
     {
         g_renderOnlyMixers = &onlyMixers;                 // (3.45.1: the plug-ins of the other mixers are not started - a render never runs those mixers)
-        struct Reset { ~Reset() { g_renderOnlyMixers = nullptr; } } reset;
+        g_mixChoice = mix;                                // (4.3.0: which of an Edit mixer's two mixes the copy holds)
+        struct Reset { ~Reset() { g_renderOnlyMixers = nullptr; g_mixChoice = MixChoice::AsLoaded; } } reset;
         c->fromVar (toVar());
     }
     c->projectFile = projectFile;
@@ -5299,8 +5617,9 @@ bool Project::importWindowFile (const juce::File& file, String& message, juce::U
         if (findEdit (juce::Uuid (win["id"].toString())) != nullptr)
         {
             renew.push_back (win["id"].toString());
-            collectIds (win, renew, "regions"); collectIds (win, renew, "overdubs"); collectIds (win, renew, "autoLanes");
+            collectIds (win, renew, "regions"); collectIds (win, renew, "overdubs"); collectIds (win, renew, "autoLanes"); collectIds (win, renew, "immersiveLanes");
             if (auto* ls = win["autoLanes"].getArray()) for (auto& l : *ls) collectIds (l, renew, "points");
+            if (auto* ls = win["immersiveLanes"].getArray()) for (auto& l : *ls) collectIds (l, renew, "points");
             if (isRealObject (fv["mixer"])) renew.push_back (fv["mixer"]["id"].toString());
         }
     }

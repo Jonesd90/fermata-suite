@@ -900,6 +900,13 @@ struct EditDef
     EditVideo* findVideo (const juce::Uuid& id) noexcept { for (auto& v : videos) if (v.id == id) return &v; return nullptr; }
     bool                 automationOn = false;       // the lane view: the automation rows are shown (the buses and VCAs are listed under the tracks). The automation itself plays whether they are shown or not.
     std::vector<AutoLane> lanes;
+    /** 4.3.0 (the immersive mix: docs/IMMERSIVE.md): an edit with an immersive mix has two sets of automation, one for each mix, so that nothing
+        done to the immersive mix can change the stereo one. 'lanes' are the set of the mix that is loaded in the edit's mixer; restingLanes the
+        other's; lanesImmersive says which 'lanes' are (it follows MixerState::immersive: Project::matchLanesToMixes). Neither restingLanes nor
+        lanesImmersive is in the undo hash: swapping is not a change to the edit. */
+    std::vector<AutoLane> restingLanes;
+    bool lanesImmersive = false;
+    std::map<juce::String, float> restingAutoBefore;          // (autoBefore of the resting set: swapped with it)
 
     /** What one row of automation in the edit window shows. A view only: the lanes above keep playing, and are written, whatever the rows show; a row taken away loses nothing. */
     struct LaneShown { juce::String param { autoparam::fader }; juce::Uuid mixer = juce::Uuid::null(); };

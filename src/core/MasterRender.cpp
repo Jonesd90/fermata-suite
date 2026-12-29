@@ -175,6 +175,11 @@ juce::String masterRenderFingerprint (const Project& cp, const EditDef& e, const
                         if (l.param == autoparam::fader) removeKeys (sv, { "gainDb" });
                         else if (l.param == autoparam::pan) removeKeys (sv, { "pan" });
                         else if (l.param == autoparam::gain) removeKeys (sv, { "inGainDb" });
+                        else if (autoparam::isPosition (l.param))                       // 4.3.0: the 3D panner's position, where a lane moves it
+                        {
+                            if (auto* po = sv["outSurroundPan"].getDynamicObject())
+                                po->removeProperty (l.param == autoparam::posX ? "x" : l.param == autoparam::posY ? "y" : l.param == autoparam::posZ ? "z" : "spread");
+                        }
                         else if (autoparam::isSend (l.param))
                         {
                             if (auto* sl = sv["sendList"].getArray())
@@ -193,6 +198,11 @@ juce::String masterRenderFingerprint (const Project& cp, const EditDef& e, const
                         if (l.param == autoparam::fader) removeKeys (sv, { "gainDb" });
                         else if (l.param == autoparam::pan) removeKeys (sv, { "pan" });
                         else if (l.param == autoparam::gain) removeKeys (sv, { "inGainDb" });
+                        else if (autoparam::isPosition (l.param))                       // 4.3.0: the 3D panner's position, where a lane moves it
+                        {
+                            if (auto* po = sv["outSurroundPan"].getDynamicObject())
+                                po->removeProperty (l.param == autoparam::posX ? "x" : l.param == autoparam::posY ? "y" : l.param == autoparam::posZ ? "z" : "spread");
+                        }
                         else if (autoparam::isSend (l.param))
                         {
                             if (auto* sl = sv["sendList"].getArray())
@@ -421,6 +431,9 @@ MasterRenderBatch::MasterRenderBatch (const Project& live, const std::vector<juc
     {
         BounceSettings bs;
         bs.folder = folder; bs.mixerId = rp.mixerId;
+        // 4.3.0: a stereo deliverable (the Virtual Master, a listening copy, the DDP) is the STEREO mix of each edit, even while its immersive mix
+        // is the one loaded; the Atmos export (keepSurroundStems) goes through the immersive one
+        bs.mix = keepSurroundStems ? Project::MixChoice::Immersive : Project::MixChoice::Stereo;
         if (g.master) bs.sources.push_back (rp.sourceId);
         for (auto& sid : stems) bs.sources.push_back (sid);         // (one pass of the mixer makes them all: each output is captured into its own file)
         bs.addOutputName = false; bs.floatFiles = true; bs.normalise = false; bs.tailSeconds = rp.tailSeconds; bs.sampleRate = g.rate;

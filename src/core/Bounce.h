@@ -45,6 +45,9 @@ struct BounceSettings
     float peakDb = -0.1f;                    // the loudest sample ends up at this level (dBFS)
     bool normaliseTogether = false;          // false: every file is normalised on its own. true: one gain for all the files of a piece (the loudest one reaches peakDb), so stems keep their balance
     juce::File folder;
+    /** 4.3.0 (docs/IMMERSIVE.md): which of an Edit mixer's two mixes the render goes through - the one loaded (a bounce is of what is heard), or
+        one of the two whatever is loaded (a stereo deliverable: the stereo mix; an Atmos file: the immersive one). */
+    Project::MixChoice mix = Project::MixChoice::AsLoaded;
 };
 
 struct BounceResult

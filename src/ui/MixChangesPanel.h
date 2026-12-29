@@ -71,6 +71,8 @@ private:
     {
         auto* e = edit(); auto* m = mixerState();
         if (e == nullptr || m == nullptr) { changes.clear(); rowsUi.clear(); allButton.setEnabled (false); return; }
+        // 4.3.0: the frozen versions belong to the stereo mix - with the immersive mix loaded there is nothing to compare (and nothing is put back)
+        if (m->immersive) { changes.clear(); rowsUi.clear(); allButton.setEnabled (false); layoutRows(); lastKey = 0; return; }
         if ((int) e->versions.size() != lastVersions) { lastVersions = (int) e->versions.size(); fillVersions(); force = true; }
         const auto* v = e->version (sinceBox.getSelectedId());
         if (v == nullptr || v->mixer.isVoid()) { changes.clear(); rowsUi.clear(); allButton.setEnabled (false); layoutRows(); return; }
@@ -122,7 +124,7 @@ private:
     void putBack (int k)
     {
         auto* e = edit(); auto* m = mixerState();
-        if (e == nullptr || m == nullptr || k < 0 || k >= (int) changes.size()) return;
+        if (e == nullptr || m == nullptr || m->immersive || k < 0 || k >= (int) changes.size()) return;
         const auto* v = e->version (sinceBox.getSelectedId()); if (v == nullptr || v->mixer.isVoid()) return;
         const auto& c = changes[(size_t) k];
         const auto now = app.project.mixSnapshot (*m, true);

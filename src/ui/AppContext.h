@@ -589,6 +589,15 @@ public:
     /** Keep the chosen parts of a mixer to paste into other mixers later (nothing changes yet). */
     juce::String copyMixToClipboard (const juce::Uuid& fromId, const Project::MixParts& parts);
     bool canPasteMix() const { return mixClipName.isNotEmpty(); }
+    /** 4.3.0 (the immersive mix: docs/IMMERSIVE.md). An edit's mixer holds its stereo mix or its immersive one; these make the immersive one
+        from the stereo one ('room': the format of its main output, the encoder bus), load one or the other, and take the immersive one away
+        again. Not while recording or playing, nor while the mixer shows an older version's settings. Each returns a sentence for the status
+        line; 'ok' (optional) says whether it was done. setMixBusFormat: a bus's format in a mixer that holds an immersive mix (the encoder
+        bus's room; an Int Bus converted to surround) - the sentence says which of its plug-ins cannot run in that layout. */
+    juce::String generateImmersiveMix (const juce::Uuid& editId, BusFormat room, bool* ok = nullptr);
+    juce::String setImmersive (const juce::Uuid& editId, bool on, bool* ok = nullptr);
+    juce::String removeImmersiveMix (const juce::Uuid& editId, bool* ok = nullptr);
+    juce::String setMixBusFormat (const juce::Uuid& mixerId, const juce::Uuid& bus, BusFormat, bool* ok = nullptr);
     juce::String mixClipLabel() const { return mixClipName; }
     Project::MixParts mixClipParts;
     bool canUndoCopyMix() const { return ! mixUndo.empty(); }

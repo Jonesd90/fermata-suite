@@ -2979,7 +2979,7 @@ private:
                 if (const auto w = pr->paramText (idx, q).trim(); w.isNotEmpty()) return w;
             return steps >= 2 ? juce::String ((int) std::lround (q * (float) (steps - 1)) + 1) + " of " + juce::String (steps) : juce::String (q, 3);
         }
-        if (lane.param == autoparam::pan) return autoValueTextPlain (lane, v);
+        if (lane.param == autoparam::pan || lane.isPosition()) return autoValueTextPlain (lane, v);
         if (v <= AutoLane::kFaderOff + 0.5f) return withDb ? "-inf dB" : "-inf";
         const float r = std::round (v * 10.0f) / 10.0f;
         const juce::String n = r == 0.0f ? juce::String ("0.0") : (r > 0.0f ? "+" : "") + juce::String (r, 1);
@@ -2997,13 +2997,14 @@ private:
         const int steps = stepsOfLane (lane);
         float v = valueOfY (lane, autoVirtY, rowTop);
         if (steps >= 2) return AutoLane::snapToSteps (v, steps);                     // a switch or a selector: its own positions only
-        if (lane.param == autoparam::pan) v = juce::jlimit (-1.0f, 1.0f, std::round (v * 100.0f) / 100.0f);
+        if (twoSided (lane)) v = juce::jlimit (-1.0f, 1.0f, std::round (v * 100.0f) / 100.0f);
+        else if (lane.isPosition()) v = juce::jlimit (0.0f, 1.0f, std::round (v * 100.0f) / 100.0f);
         else if (lane.isPlugin()) v = juce::jlimit (0.0f, 1.0f, std::round (v * 1000.0f) / 1000.0f);
         else if (v > AutoLane::kFaderOff + 0.5f) v = std::round (v * 10.0f) / 10.0f;
         if (fine) return v;
         // caught within about a pixel - at most ~1.5 dB, 5 % of a pan, 0.02 of a plug-in's control, so a value just beside another can still be set
         // (a taller row catches over a few more pixels, never more than 3)
-        const bool pan = lane.param == autoparam::pan, plug = lane.isPlugin();
+        const bool pan = twoSided (lane), plug = zeroToOne (lane);
         const float pxPerUnit = ((float) rowH - 2.0f * m) / (pan ? 2.0f : plug ? 1.0f : 72.0f);
         const float zone = juce::jlimit (1.0f, 3.0f, (pan ? 0.05f : plug ? 0.02f : 1.5f) * pxPerUnit);
         float best = zone + 1.0f;
@@ -3064,6 +3065,7 @@ private:
             if (bd->external) return false;                                          // (an Ext Bus: its fader and its plug-ins only)
             if (lane.param == autoparam::gain) { value = bs->inGainDb.get(); return true; }
             if (lane.param == autoparam::pan)  { value = bs->pan.get(); return true; }
+            if (lane.isPosition()) { value = positionNow (bs->outSend, lane.param); return true; }           // 4.3.0: its output's 3D panner
             if (autoparam::isSend (lane.param)) if (auto* sd = bs->sends.find (autoparam::sendDest (lane.param))) { value = sd->gainDb.get(); return true; }
             return false;
         }
@@ -3073,8 +3075,13 @@ private:
         if (lane.param == autoparam::fader) { value = strip->gainDb.get(); return true; }
         if (lane.param == autoparam::gain)  { value = strip->inGainDb.get(); return true; }
         if (lane.param == autoparam::pan)   { if (t->channelCount() != 1) return false; value = strip->pan.get(); return true; }
+        if (lane.isPosition()) { value = positionNow (strip->outSend, lane.param); return true; }            // 4.3.0: its output's 3D panner
         if (autoparam::isSend (lane.param)) if (auto* sd = strip->sends.find (autoparam::sendDest (lane.param))) { value = sd->gainDb.get(); return true; }
         return false;
+    }
+    static float positionNow (const SendState& out, const juce::String& param) noexcept
+    {
+        return param == autoparam::posX ? out.panX.get() : param == autoparam::posY ? out.panY.get() : param == autoparam::posZ ? out.panZ.get() : out.panSpread.get();
     }
     /** 3.48.0: the dashed lines of the lanes with no points follow their controls - a fader moved in the mixer moves its line. Asked a few times a
         second by the window (its timer); the lanes are drawn again only when one of those controls has moved. */
@@ -3128,6 +3135,10 @@ private:
     {
         if (param == autoparam::pan) return "Pan";
         if (param == autoparam::gain) return "Gain";
+        if (param == autoparam::posX) return "3D position: left - right";         // 4.3.0
+        if (param == autoparam::posY) return "3D position: back - front";
+        if (param == autoparam::posZ) return "3D position: height";
+        if (param == autoparam::posSize) return "3D size";
         if (autoparam::isSend (param)) return "Send: " + nodeName (autoparam::sendDest (param));
         int slot = 0, idx = 0;
         if (autoparam::parsePlugin (param, slot, idx))
@@ -3168,12 +3179,16 @@ private:
         g.strokePath (sh, juce::PathStrokeType (1.8f));
     }
 
+    /** 4.3.0 (the 3D panner's position as lanes): a lane whose values run from -1 to +1 like a pan's (left-right, back-front), and one whose
+        values run from 0 to 1 like a plug-in's control (height, size). */
+    static bool twoSided (const AutoLane& lane) noexcept { return lane.param == autoparam::pan || lane.param == autoparam::posX || lane.param == autoparam::posY; }
+    static bool zeroToOne (const AutoLane& lane) noexcept { return lane.isPlugin() || lane.param == autoparam::posZ || lane.param == autoparam::posSize; }
     float yOfValue (const AutoLane& lane, float v, int rowTop) const
     {
         const float m = 5.0f, h = (float) rowH - 2 * m;
         float f;
-        if (lane.param == autoparam::pan) f = (v + 1.0f) * 0.5f;
-        else if (lane.isPlugin()) f = juce::jlimit (0.0f, 1.0f, v);
+        if (twoSided (lane)) f = (v + 1.0f) * 0.5f;
+        else if (zeroToOne (lane)) f = juce::jlimit (0.0f, 1.0f, v);
         else f = (juce::jlimit (-60.0f, 12.0f, v) + 60.0f) / 72.0f;
         return (float) rowTop + m + (1.0f - f) * h;
     }
@@ -3192,7 +3207,13 @@ private:
     }
     static juce::String autoValueTextPlain (const AutoLane& lane, float v)
     {
-        if (lane.param == autoparam::pan)
+        if (lane.param == autoparam::posY)                                  // 4.3.0: back-front
+        {
+            const int pct = (int) std::lround (std::abs (v) * 100.0f);
+            return pct == 0 ? juce::String ("mid") : (v < 0 ? "back " : "front ") + juce::String (pct);
+        }
+        if (lane.param == autoparam::posZ || lane.param == autoparam::posSize) return juce::String ((int) std::lround (juce::jlimit (0.0f, 1.0f, v) * 100.0f)) + " %";
+        if (lane.param == autoparam::pan || lane.param == autoparam::posX)
         {
             const int pct = (int) std::lround (std::abs (v) * 100.0f);
             return pct == 0 ? juce::String ("C") : (v < 0 ? "L" : "R") + juce::String (pct);
@@ -3209,7 +3230,8 @@ private:
         if (steps >= 2) { autoPrevY = y; return AutoLane::snapToSteps (v, steps); }       // a switch or selector (a bypass): only its own positions; no fine mode, the nearest one under the mouse
         if (fine) v = current + (valueOfY (lane, y, rowTop) - valueOfY (lane, autoPrevY, rowTop)) * 0.1f;
         autoPrevY = y;
-        if (lane.param == autoparam::pan) return juce::jlimit (-1.0f, 1.0f, std::round (v * 100.0f) / 100.0f);
+        if (twoSided (lane)) return juce::jlimit (-1.0f, 1.0f, std::round (v * 100.0f) / 100.0f);
+        if (lane.isPosition()) return juce::jlimit (0.0f, 1.0f, std::round (v * 100.0f) / 100.0f);
         if (lane.isPlugin()) return juce::jlimit (0.0f, 1.0f, std::round (v * 1000.0f) / 1000.0f);
         if (v <= AutoLane::kFaderOff + 0.5f) return AutoLane::kFaderOff;
         return std::round (v * 10.0f) / 10.0f;
@@ -3218,8 +3240,8 @@ private:
     {
         const float m = 5.0f, h = (float) rowH - 2 * m;
         const float f = juce::jlimit (0.0f, 1.0f, 1.0f - (y - (float) rowTop - m) / juce::jmax (1.0f, h));
-        if (lane.param == autoparam::pan) return f * 2.0f - 1.0f;
-        if (lane.isPlugin()) return f;
+        if (twoSided (lane)) return f * 2.0f - 1.0f;
+        if (zeroToOne (lane)) return f;
         const float db = f * 72.0f - 60.0f;
         return db <= -59.5f ? AutoLane::kFaderOff : db;                       // the very bottom is 'off'
     }
@@ -3507,7 +3529,7 @@ private:
             m.showMenuAsync (juce::PopupMenu::Options(), [setValue, steps] (int r) { if (r >= 1 && r <= steps) setValue ((float) (r - 1) / (float) (steps - 1)); });
             return;
         }
-        const bool pan = lane.param == autoparam::pan, plug = lane.isPlugin();
+        const bool pan = lane.param == autoparam::pan || lane.isPosition(), plug = lane.isPlugin();
         int idx = 0; auto* pr = plug ? processorOfLane (lane, idx) : nullptr;
         const juce::String shown = plug ? (pr != nullptr && pr->paramText (idx, pt->value).isNotEmpty() ? pr->paramText (idx, pt->value) : juce::String (pt->value, 3))
                                  : pan  ? autoValueTextPlain (lane, pt->value)
@@ -3638,6 +3660,25 @@ private:
         if (! isVca && ! isExt) m.addItem (3, marked ("Gain (into the mixer, before the inserts and fader)", autoparam::gain), true, s.param == autoparam::gain);
         m.addItem (1, marked (isVca ? "Fader (adds to the faders of everything it controls)" : "Fader (through the mixer, after the inserts)", autoparam::fader), true, s.param == autoparam::fader);
         if (! isVca && ! isExt) m.addItem (2, marked (kind == NodeKind::IntBus ? juce::String ("Pan") : "Pan" + juce::String (t.channelCount() == 1 ? "" : " (mono tracks only)"), autoparam::pan), t.channelCount() == 1, s.param == autoparam::pan);
+        // 4.3.0 (the immersive mix; asked for on 29 December 2026: "3D panners, all automatable like their stereo/mono counterparts"): where the
+        // 3D panner of the strip's OUTPUT puts it in the surround bus it goes to - offered while the mixer this row drives holds an immersive
+        // mix (or a lane of the kind has points already)
+        if (! isVca && ! isExt)
+        {
+            auto* mx = mixerFor (s.mixer);
+            const bool wide = kind == NodeKind::Track ? t.channelCount() > 2 : (mx != nullptr && surround::isSurround (app.project.busFormat (*mx, node)));
+            bool any = false;
+            for (auto* p : { &autoparam::posX, &autoparam::posY, &autoparam::posZ, &autoparam::posSize }) if (const auto* l = ed.findLane (node, *p, s.mixer); l != nullptr && ! l->pts.empty()) any = true;
+            if (! wide && ((mx != nullptr && mx->immersive) || any))
+            {
+                juce::PopupMenu pos;
+                pos.addItem (6, marked ("Left - right", autoparam::posX), true, s.param == autoparam::posX);
+                pos.addItem (7, marked ("Back - front", autoparam::posY), true, s.param == autoparam::posY);
+                pos.addItem (8, marked ("Height", autoparam::posZ), true, s.param == autoparam::posZ);
+                pos.addItem (9, marked ("Size", autoparam::posSize), true, s.param == autoparam::posSize);
+                m.addSubMenu (any ? "3D position (the output's panner)   (automated)" : "3D position (the output's panner)", pos);
+            }
+        }
         // the bus / track sends of the strip (in the mixer chosen below), and the automatable parameters of its plug-ins.
         // 4.2.28 (asked for on 20 December 2026: "even if a bus send is technically 'off' I still need it to show up in the list ... Can we make it so
         // that all busses are able to be automated to, even if they are technically 'off'?"): every bus the strip has a send dial for in the mixer
@@ -3714,6 +3755,7 @@ private:
             if (r == 1) sel.param = autoparam::fader;
             else if (r == 2) sel.param = autoparam::pan;
             else if (r == 3) sel.param = autoparam::gain;
+            else if (r >= 6 && r <= 9) sel.param = r == 6 ? autoparam::posX : r == 7 ? autoparam::posY : r == 8 ? autoparam::posZ : autoparam::posSize;      // 4.3.0
             else if (r >= 1000) { const auto i = (size_t) (r - 1000); if (i < keys.size()) sel.param = keys[i]; }
             else if (r == 99) sel.mixer = juce::Uuid::null();
             else if (r >= 100) { const auto i = (size_t) (r - 100); if (i < app.project.mixers.size()) sel.mixer = app.project.mixers[i]->id; }
@@ -5395,10 +5437,13 @@ struct EditViewport : public juce::Viewport
 static int freezeLiveVersion (AppContext& app, EditDef& e)
 {
     juce::var mix;
-    if (auto* m = app.project.mixerOfEdit (e.id)) mix = app.project.mixSnapshot (*m, true);
+    // (4.3.0: the frozen versions belong to the STEREO mix - with the immersive mix loaded, the version keeps the stereo mix, which rests, and
+    //  the stereo automation: so a version's listening copy is always the stereo mix it should be)
+    if (auto* m = app.project.mixerOfEdit (e.id)) mix = app.project.stereoMixSnapshot (*m);
     // (3.54.0: while the mixer holds an OLDER version's settings to listen with, the version is frozen with the working mixer - the one it was made with)
     if (app.shownMixer (e.id) != 0) if (const auto it = app.versionViews.find (e.id); it != app.versionViews.end() && ! it->second.workingMixer.isVoid()) mix = it->second.workingMixer;
     const int frozen = editversions::freeze (e, mix);
+    if (auto* v = e.version (frozen); v != nullptr && v->edit != nullptr) Project::keepStereoAutomation (*v->edit);
     app.project.refreshCommentsCopy (e);                  // (its comments went to the frozen version - the copy kept at their import must not bring them back onto this edit)
     e.compareWith = frozen;
     return frozen;

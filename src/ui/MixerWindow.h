@@ -170,6 +170,18 @@ private:
     MixIconButton themeButton { MixIconButton::Kind::Look }, copyButton { MixIconButton::Kind::CopyMix }, altButton { MixIconButton::Kind::AltDeck };
     juce::TextButton auditionButton, deleteButton { "Delete this mixer" };
     juce::TextButton atmosButton { "Atmos pass" };          // 3.39.0: shown while the project has a Dolby Atmos Composer (see checkAtmos)
+    // 4.3.0 (the immersive mix: docs/IMMERSIVE.md): an Edit's mixer - makes its immersive mix, or switches between its two mixes; the room view
+    juce::TextButton generateButton, stereoMixButton, immersiveMixButton, roomButton;
+    static constexpr int kImmersiveW = 8 + 214;
+    void updateImmersiveKeys();                                // which of them are shown, and which mix is lit (the timer, and after a change)
+    void askGenerateImmersive();                               // the room's formats, as a menu under the key
+    void switchMix (bool immersive);
+    void askRemoveImmersive();
+    void mouseDown (const juce::MouseEvent&) override;         // (a right-click on Stereo / Immersive: remove the immersive mix)
+    std::unique_ptr<juce::DocumentWindow> roomWindow;
+public:
+    void showRoomView();
+private:
     juce::ToggleButton followBox { "Follow Processing Mixer" };    // a cue mixer: plays the processing mixer's main mix instead of its own (which is kept)
     // 3.43.0: the transport of the window whose audio this mixer plays - an edit's mixer: its edit window; the processing and cue mixers: the take window
     // playing, or used last - beside the name box: |< << Play/Stop >> >|. With that window closed it works through the project just the same.

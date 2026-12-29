@@ -2620,6 +2620,96 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.3.0 - the immersive mix, build 1: the mix (29 December 2026, built with Fable)
+
+`docs/IMMERSIVE.md` is the plan and the design (three builds; what was asked for, word for word; why one mixer holds two mixes).
+This section is what is worth knowing before touching the code again.
+
+**The two mixes of an Edit's mixer.**
+- `MixerState::immersive` + `restingMix` (Mixer.h); `Project::wholeMix` / `applyWholeMix` / `generateImmersiveMix` / `setImmersive` /
+  `removeImmersiveMix` (Project.cpp, "4.3.0: the two mixes"). A whole mix is the three keys `strips`, `busStates`, `vcaStates` of a
+  mixer's saved form (`kMixKeys`) - NOT a `mixSnapshot`, which has `buses` without their outputs and is what a balance copied to another
+  mixer, a frozen version and "+ Mixer" use. The difference matters: a bus's own format (`mixFormat`) and the monitor layout (`monitor`) are
+  written and read only WITH the output (`busToVar` / `busFromVar`, `withOutput`), so no copied balance can ever make a stereo mix's bus
+  surround.
+- **In the files the stereo mix is always the top-level one**; the immersive one is `immersiveMix`, and `immersiveOn` says it is loaded.
+  The reader picks which to load BEFORE reading the strips (so only the loaded mix's plug-ins start); `cloneForRender (..., MixChoice)`
+  sets a thread-local (`g_mixChoice`) that overrides `immersiveOn`. `BounceSettings::mix`: the Bounce window leaves AsLoaded; MasterRender
+  sets Stereo (Immersive when `keepSurroundStems`: the Atmos export); the version renders and the video export set Stereo.
+- **The automation**: `EditDef::lanes` are the loaded mix's, `restingLanes` the other's, `lanesImmersive` which; `autoBefore` /
+  `restingAutoBefore` go with them (holdAutomatedControls would otherwise "put back" the controls of lanes that are only resting).
+  Saved by ROLE: `autoLanes` / `autoBefore` are always the stereo mix's, `immersiveLanes` / `immersiveAutoBefore` the immersive one's.
+  An edit is read with the stereo set loaded; `Project::matchLanesToMixes` (called by `syncMixers`) swaps once the mixers are there.
+- **Undo** (`keepOutsideUndo`): the resting set is never undone, and a snapshot made under the other mix leaves BOTH sets as they are
+  now. A swap re-baselines the edit's snapshot (`undoEdits[id] = snapOf`) AFTER `structureChanged()` - that call settles the automation,
+  and a baseline taken before it differs from the edit a moment later, which the next tick takes for a change (a step, and the redo list
+  gone).
+- A test trap seen on the way: `restorePiece` brings the mastering list up to date (`mastering.sync`). In a test project that never
+  synced it, the undo itself changes the mastering list, the next tick makes a step of that, and the redo list is emptied. The program
+  syncs as it goes; a test that undoes and then redoes must call `q.mastering.sync (q.edits)` first.
+- **The frozen versions belong to the stereo mix**: a version frozen while the immersive mix is loaded keeps the stereo mix
+  (`Project::stereoMixSnapshot`) and the stereo automation; "+ Mixer" and the mixer-changes panel are for the stereo mix (they say so
+  while the immersive one is loaded). So a version's listening copy is always the stereo mix it should be.
+
+**A bus's format per mixer.** `BusState::fmt` (0 = the project's), read ONLY through `Project::busFormat (mixer, id)` - which looks at it
+only when the mixer holds an immersive mix, so a stale value in a stereo mix can do nothing. Every place that asked the project for a
+bus's format in a mixer's context now asks with the mixer: the engine (`addNode`, the low cut), `applySlotLayouts` ('Main' of an
+immersive mix is its encoder bus: `mainCode`), the mixer window (`sourceChannels`, `surroundRouteNote`, the output row, the bus strip,
+the strips' widths, `routeSignature`), the output meters (`MeterBridge.h`). `Project::busFormat (id)` alone is the PROJECT's format - right
+for the Project Designer, the Atmos tab of 3.40.0 and the bounce's naming; wrong anywhere a mixer is in play.
+
+**The engine** (AudioEngine.cpp, `rebuildPlan`).
+- `mains`: a surround Ext Bus is a main output only in an immersive mix. The first main is `Node::encoder` there, with
+  `Node::monitorFormat` (`immersive::monitorFormat`: 0 or anything the room cannot play is the room's own).
+- A send into the encoder: Pan gets `SendPlan::dstFormat` = the layout it is panned in (the monitor layout; the 7.1.2 bed for a bed
+  source) and `SendPlan::post` (that layout's channels to the room's: `immersive::panPath`); a surround bus gets a Fold whose matrix is
+  `immersive::busPath` (folded to the monitor layout, placed in the room). All worked out when the plan is built: **the monitor switch
+  and the bed switch must rebuild the plan** (the windows call `engine.rebuildPlan()`).
+- The Pan block multiplies the panner's gains by `post` each block (a 2 x 16 by 16 x 16 at most); `lastM` stays in the bus's channels,
+  so the crossfade between blocks is as before.
+- The talkback tap and the "follow" feed take `stereoOf`: the encoder bus's Lo/Ro fold (`Node::foldLoRo`), a stereo bus's two channels.
+- `immersive::placeMatrix`: a layout's speaker goes to the same speaker of the room; 5.1's Ls / Rs to the room's SIDE surrounds; a top
+  middle to top front + top rear at -3 dB. A layout with a speaker that has no such place is not offered (`roomPlays`).
+
+**The position as lanes** (`autoparam::posX / posY / posZ / posSize`): `automationPlanFor` aims them at the OUTPUT's `SendState::panX /
+panY / panZ / panSpread` (`positionParam`), and a `posx` lane switches `panFollow` off as the plan is built - otherwise the channel's own
+pan would go on deciding left-right and the lane would do nothing. The edit window treats `posx` / `posy` as it treats a pan (-1 .. +1:
+`twoSided`) and `posz` / `possize` as a plug-in's control (0 .. 1: `zeroToOne`); MasterRender's fingerprint drops the one coordinate a
+lane moves (`outSurroundPan.x` ...), as it drops an automated fader.
+
+**The windows.** `ImmersiveUi.h`: `ImmersivePanner` (its options are a struct OUTSIDE the class - GCC refuses a nested struct with
+default member values as a default argument of the class's own constructor) and `RoomView` (`project3`: the room turned about its upright
+axis, seen from behind and above; far sources drawn first). The mixer window: the keys in the top bar (`updateImmersiveKeys`, called from
+`updateAuditionButton`), the room view as a `ToolWindow` the mixer window owns (closed = hidden; it goes with the mixer window), the
+encoder bus's output row (`monitorBox`, `roomBtn`), the bus strip's menu. `AppContext::generateImmersiveMix` sets the monitor to stereo
+when the project has too few driver outputs for the room, and says so: otherwise everything but left and right would silently go nowhere.
+
+**The off-screen check** has four scenes, LAST in the list because they leave the first edit with an immersive mix:
+`immersive-mixer`, `immersive-room`, `immersive-panner`, `immersive-back` (run them together: each builds on the one before).
+
+**Leads.**
+- `Project::mixKeepHash` (what "keep this window?" looks at) has never held the surround panner's position, and does not hold the new
+  formats or the bed switch either: changing only those marks the project dirty but not the mixer "changed since kept".
+- The swap starts every plug-in again. One that both mixes have in the same slot with the same settings could carry on.
+- `Project::busFormat (id)` callers left on purpose: `setBusFormat`, the Designer, `MasterExport` (the 3.40.0 Atmos tab: build 3 replaces
+  it), `Bounce.cpp`'s file names (a bounce of an immersive mix's surround bus is named as the project has the bus: check in build 3).
+
+**Checks, and what they found.**
+- `tools/check-windows-code.sh` stopped on `const float near` in `ImmersiveUi.h` (RoomView::paint): `near`, `far`, `small`, `hyper` and
+  `pascal` are macros once a Windows header is in - MSVC would have failed. Now `closeness`. Run that check before every delivery that adds
+  UI code; the Linux compile cannot see it.
+- Core tests pass (plain; asan / ubsan: 0 reports). compat-check, fuzz (13 targets), keymap, the syntax of all 50 UI files: clean.
+- live-check: `live_recorder_test`, "0.7.1: a dropped drive is not taken on again while its old writer is still inside the drive", failed
+  once (the drive was not seen dropped within its 5 s wait) and passed on the next run. A timing test; nothing it uses was changed. If it
+  fails again, look at the wait before `CHECK (rec.drives()[1].dropped)`.
+- Do NOT compile anything beside the asan build of `core_test.cpp` on the 2-core rig: the kernel killed it for memory once (two syntax
+  checks were running beside it), and the chain had to be started again.
+- Off-screen: 208 windows, the same 3 problems as 4.2.40. Pictures that are steady from run to run: only the edit mixer's two differ
+  (the new key). Three take-window pictures (171, 174, 177: a take's green highlight in the "idle" and "line-cost" scenes) and the
+  "takeversions" search's dashed box (052 - 062, 162, 165) come and go between runs of the same program: they depend on how far a
+  background search has got when the picture is taken.
+- The six pre-delivery checks as a set: left for the last of the three builds (the user is away and asked for the three in a row).
+
 ## 4.2.40 - the fifth sweep, part 9: clean-up (24 December 2026, built with Fable)
 
 The rule of this part (`docs/CODE-SWEEP-BRIEF.md`, area I): no behaviour change at all. So nothing here is a fix, and nothing is

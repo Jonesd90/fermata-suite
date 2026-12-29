@@ -516,3 +516,16 @@ copies it like everything else, which is fine.
     `RateBridge.h`, `MasterDef.h`, `WaveStats.h`, `AudioFormats.h`, `TrimCopy.h` (two comments), `ImportPlan.cpp` (one line
     split in two), and `tests/core_test.cpp`. One setting is no longer WRITTEN by fermata (`masterFolder`, which nothing read):
     an old settings file that has it is read as before and the value ignored, as it always was.
+  - Still contract 3 (fermata 4.3.0, fermata:Live 0.10.70): **the immersive mix** (docs/IMMERSIVE.md) - an Edit's mixer may hold a second
+    mix. New keys, all optional (rule 4: the file only grows; a project without them is as it always was):
+    in a mixer (`Mixer Windows/*.fmmix`) `immersiveMix` (an object with `strips`, `busStates`, `vcaStates`: the mix that is not written
+    at the top level) and `immersiveOn`; in a mixer's bus `mixFormat` and `monitor`; in a send's or an output's `surroundPan` /
+    `outSurroundPan` the key `bed`; in an edit (`Edit Windows/*.fmedit`) `immersiveLanes` and `immersiveAutoBefore`; four new automation
+    parameter names (`posx`, `posy`, `posz`, `possize`). **The stereo mix is always the one written where a mixer's mix and an edit's
+    automation always were**, whichever is loaded - so fermata:Live, and a fermata from before 4.3.0, read the stereo mix exactly as
+    before. fermata:Live 0.10.70 has the new code, so it keeps an immersive mix through a save (and never plays one: its own mixer is
+    stereo). **A fermata or fermata:Live from before these versions that SAVES the project drops the immersive mix** (rule 3: a program
+    cannot keep what it does not understand) - and would leave lanes with the new parameter names in the stereo set where they do nothing.
+    Shared files touched: `src/core/Mixer.h`, `Edit.h`, `Automation.h`, `Project.h` / `.cpp`, `AudioEngine.h` / `.cpp`, `Playback.cpp`,
+    `Bounce.h` / `.cpp`, `MasterRender.cpp`, `MasterExport.cpp`, `VideoExport.cpp`, new `src/core/Immersive.h`; `src/ui/SurroundUi.h`
+    (fermata's own: the old panner is out); `tests/core_test.cpp`.

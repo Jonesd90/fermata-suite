@@ -458,6 +458,90 @@ bool AppContext::deleteMixer (const juce::Uuid& id)
     return false;
 }
 
+// ---- 4.3.0: the immersive mix (docs/IMMERSIVE.md) ------------------------------------------------------------------------------------------
+namespace
+{
+/** Why an edit's two mixes cannot be touched right now ("" = they can). */
+juce::String mixesBusy (AppContext& app, const juce::Uuid& editId)
+{
+    if (app.engine.isRecording()) return "Not while recording.";
+    if (app.engine.isPlaying()) return "Stop playing first: the mix that is playing would change under the music.";
+    if (const int v = app.shownMixer (editId); v != 0)
+        return "This edit's mixer is showing the settings of Edit " + juce::String (v) + " for now: go back to the working mixer first (the Edit keys in the edit window).";
+    return {};
+}
+}
+
+juce::String AppContext::generateImmersiveMix (const juce::Uuid& editId, BusFormat room, bool* ok)
+{
+    if (ok != nullptr) *ok = false;
+    if (const auto busy = mixesBusy (*this, editId); busy.isNotEmpty()) return busy;
+    if (const auto why = project.generateImmersiveMix (editId, room); why.isNotEmpty()) return why;
+    auto* m = project.mixerOfEdit (editId);
+    juce::String note = "The immersive mix is made: a copy of the stereo mix, which rests untouched.";
+    if (m != nullptr)
+        if (auto* enc = project.encoderBus (*m))
+        {
+            // the encoder bus needs a driver output for every speaker. Where the project has too few, the mix is heard in stereo for now (on the
+            // two outputs it always had) - nothing in the mix is different for that - and the status line says what is missing.
+            const int first = enc->outFirst.load(), need = surround::speakerChannels (room), have = (int) project.outputs.size();
+            note << " Its main output, " << project.nodeName (enc->busId) << ", is a " << surround::name (room) << " bus here";
+            if (first < 0) note << " (it goes to no driver output yet).";
+            else if (first + need > have)
+            {
+                enc->monitor.store ((int) BusFormat::Stereo);
+                note << ": " << need << " driver outputs from output " << (first + 1) << ", and the project has " << have
+                     << ". Until there are more (Project Designer) it is heard in stereo - change 'heard as' on its strip when they are there.";
+            }
+            else note << ": driver outputs " << (first + 1) << " to " << (first + need) << ".";
+        }
+    engine.rebuildPlan(); engine.checkLatency();
+    if (ok != nullptr) *ok = true;
+    return note;
+}
+
+juce::String AppContext::setImmersive (const juce::Uuid& editId, bool on, bool* ok)
+{
+    if (ok != nullptr) *ok = false;
+    if (project.isImmersive (editId) == on) { if (ok != nullptr) *ok = true; return {}; }
+    if (const auto busy = mixesBusy (*this, editId); busy.isNotEmpty()) return busy;
+    if (const auto why = project.setImmersive (editId, on); why.isNotEmpty()) return why;
+    engine.rebuildPlan(); engine.checkLatency();
+    if (ok != nullptr) *ok = true;
+    return on ? "The immersive mix is loaded (the stereo mix rests as it was left)." : "The stereo mix is loaded (the immersive mix rests as it was left).";
+}
+
+juce::String AppContext::removeImmersiveMix (const juce::Uuid& editId, bool* ok)
+{
+    if (ok != nullptr) *ok = false;
+    if (const auto busy = mixesBusy (*this, editId); busy.isNotEmpty()) return busy;
+    if (const auto why = project.removeImmersiveMix (editId); why.isNotEmpty()) return why;
+    engine.rebuildPlan(); engine.checkLatency();
+    if (ok != nullptr) *ok = true;
+    return "The immersive mix is removed. The stereo mix is as it was.";
+}
+
+juce::String AppContext::setMixBusFormat (const juce::Uuid& mixerId, const juce::Uuid& bus, BusFormat f, bool* ok)
+{
+    if (ok != nullptr) *ok = false;
+    auto* m = findMixer (mixerId);
+    if (m == nullptr) return "That mixer no longer exists.";
+    if (engine.isRecording()) return "A bus's format cannot be changed while recording.";
+    if (! project.setMixBusFormat (*m, bus, f)) return "That format does not suit this bus here.";
+    engine.rebuildPlan(); engine.checkLatency();
+    if (ok != nullptr) *ok = true;
+    // which of the bus's plug-ins could not take the new layout (each says so itself: InsertProcessor::layoutNote)
+    juce::StringArray notes;
+    for (auto& slot : m->busFor (bus)->slots)
+        if (auto* proc = slot.getProcessorUnsafe())
+            if (const auto n = proc->layoutNote(); n.isNotEmpty()) notes.add (proc->getName() + " (" + n + ")");
+    juce::String s = "'" + project.nodeName (bus) + "' is " + surround::name (f) + " in this mix";
+    if (surround::isSurround (f))
+        s << (notes.isEmpty() ? ". Its plug-ins keep their settings and run in that layout." : ". Its plug-ins keep their settings; not in that layout: " + notes.joinIntoString ("; ") + ".");
+    else s << " again.";
+    return s;
+}
+
 juce::String AppContext::copyMix (const juce::Uuid& fromId, const juce::Uuid& toId, const Project::MixParts& parts)
 {
     auto* from = findMixer (fromId);
@@ -2894,6 +2978,8 @@ juce::String AppContext::setShownMixer (const juce::Uuid& editId, int version)
     if (m == nullptr) return "This edit has no mixer of its own";
     auto& vv = versionViews[editId];
     if (vv.mixer == version) return {};
+    // 4.3.0: the frozen versions belong to the stereo mix - their settings are not put into the immersive one
+    if (version > 0 && m->immersive) return "The frozen versions keep the stereo mix: load the stereo mix first (Stereo | Immersive, in the mixer)";
     juce::var target;
     if (version > 0)
     {

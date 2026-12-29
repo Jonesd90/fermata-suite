@@ -5,6 +5,7 @@
 #include "ValueEntry.h"
 #include "LowCutPanel.h"
 #include "SurroundUi.h"
+#include "ImmersiveUi.h"
 #include "EditWindow.h"
 #include "TakeWindow.h"
 #include "../core/StripOrder.h"
@@ -879,10 +880,25 @@ bool channelMuteOn (AppContext& app, MixerState& m, const juce::Uuid& src)
 
 /** 3.39.0: how many channels a send from 'src' carries before it reaches a surround bus: an audio track's own channels (after its inserts), an Int
     Bus's format. A mono or stereo one is placed by the send's surround panner; a wider one goes across channel for channel. */
-int sourceChannels (AppContext& app, const juce::Uuid& src)
+int sourceChannels (AppContext& app, const MixerState& m, const juce::Uuid& src)
 {
     if (auto* t = app.project.findTrack (src)) return t->channelCount();
-    return surround::channels (app.project.busFormat (src));
+    return surround::channels (app.project.busFormat (m, src));         // (4.3.0: the bus's format in THIS mixer - its own in an immersive mix)
+}
+
+/** 4.3.0 (the immersive mix): where an output really goes - 'Main' (no bus chosen) of an immersive mix is its encoder bus. A null id otherwise
+    stays null (a stereo mix's 'Main': its stereo main outputs). */
+juce::Uuid realDest (AppContext& app, const MixerState& m, const juce::Uuid& dest)
+{
+    if (! dest.isNull()) return dest;
+    if (auto* enc = app.project.encoderBus (m)) return enc->busId;
+    return dest;
+}
+/** 4.3.0: is this bus the encoder bus of the mixer's immersive mix? */
+bool isEncoderBus (AppContext& app, const MixerState& m, const juce::Uuid& bus)
+{
+    auto* enc = app.project.encoderBus (m);
+    return enc != nullptr && enc->busId == bus;
 }
 
 /** The plug-in delay of a strip's or bus's slots: the ones before the fader, and (3.40.0) the post-fader one while the project's switch has it in the sound. */
@@ -909,11 +925,11 @@ std::function<std::array<float, 3>()> pansOf (AppContext& app, const juce::Uuid&
 }
 
 /** 3.39.0: what happens to a send / an output going from 'src' into 'dest', for a line under its controls ("" = nothing special to say). */
-juce::String surroundRouteNote (AppContext& app, const juce::Uuid& src, const juce::Uuid& dest)
+juce::String surroundRouteNote (AppContext& app, const MixerState& m, const juce::Uuid& src, const juce::Uuid& dest)
 {
-    const auto df = app.project.busFormat (dest);
-    const int sc = sourceChannels (app, src);
-    const auto sf = app.project.busFormat (src);
+    const auto df = app.project.busFormat (m, dest);
+    const int sc = sourceChannels (app, m, src);
+    const auto sf = app.project.busFormat (m, src);
     if (surround::isSurround (df) && sc > 2)
         return surround::isSurround (sf) && sf == df ? "Goes across to " + surround::name (df) + " channel for channel."
                                                     : "Goes into " + surround::name (df) + " channel for channel; the speakers it lacks are folded down (as Dolby's downmixes do).";
@@ -1038,14 +1054,17 @@ public:
         insertsCaption.setColour (juce::Label::textColourId, theme::dimText);
         addAndMakeVisible (insertsCaption); addAndMakeVisible (slots);
         // 3.39.0: into a surround bus - a mono or stereo channel is placed by this send's panner; a wider one goes across (the note says how)
-        const auto df = app.project.busFormat (dest);
-        if (! destTrack && surround::isSurround (df) && sourceChannels (app, src) <= 2)
+        const auto df = app.project.busFormat (m, dest);
+        if (! destTrack && surround::isSurround (df) && sourceChannels (app, m, src) <= 2)
         {
-            panner = std::make_unique<SurroundPanner> (send, df, sourceChannels (app, src), pansOf (app, m.id, src), [this] { app.project.markDirty(); },
-                                                       [a = &app, mid = m.id] { return a->findMixer (mid) != nullptr; });
+            ImmersivePanner::Options po;                                  // 4.3.0: into the encoder bus of an immersive mix - an object, or in the bed
+            po.intoEncoder = isEncoderBus (app, m, dest);
+            po.routingChanged = [a = &app] { a->engine.rebuildPlan(); };
+            panner = std::make_unique<ImmersivePanner> (send, df, sourceChannels (app, m, src), pansOf (app, m.id, src), [this] { app.project.markDirty(); },
+                                                        [a = &app, mid = m.id] { return a->findMixer (mid) != nullptr; }, std::move (po));
             addAndMakeVisible (*panner);
         }
-        else if (const auto note = surroundRouteNote (app, src, dest); note.isNotEmpty())
+        else if (const auto note = surroundRouteNote (app, m, src, dest); note.isNotEmpty())
         {
             routeNote.setText (note, juce::dontSendNotification);
             routeNote.setFont (juce::FontOptions (10.5f));
@@ -1115,7 +1134,7 @@ private:
     SendMuteButton muteButton;
     SlotButtons slots;
     ForOthers forOthers; bool toTrack = false;
-    std::unique_ptr<SurroundPanner> panner;                        // 3.39.0: into a surround bus
+    std::unique_ptr<ImmersivePanner> panner;                       // 3.39.0: into a surround bus (4.3.0: the 3D panner)
     juce::Label routeNote;
 };
 
@@ -1313,6 +1332,7 @@ public:
         controls), kMoveBack = back to its usual place; isMoved says whether it has been moved. */
     static constexpr int kMoveNext = 9001, kMoveBack = 9002;
     std::function<void (int)> onMoveCommand;
+    std::function<void()> onRoomView;                              // 4.3.0: the encoder bus's strip - opens the mixer's room view
     std::function<bool()> isMoved;
     static juce::String moveHint() { return ". Drag the coloured bar or the name sideways to move this strip (right-click the name: next to the strips that feed it, or back)"; }
     /** 4.2.14: every strip can be PINNED - kept in an area of its own at the left or the right of the window while the others scroll. Dragged
@@ -1663,12 +1683,31 @@ public:
         place was chosen). Empty: this strip on its own (a bus). */
     std::function<bool()> linkHeld;
     std::function<void (const std::function<void (Flag& on, juce::Uuid& dest)>&)> linkApply;
+    /** 4.3.0: set by the encoder bus's strip - opens the mixer's room view. */
+    std::function<void()> onRoomView;
     StripOutputRow (AppContext& a, MixerState& m, const juce::Uuid& channel, bool isTrack, bool isExt, Flag* onFlag, juce::Uuid* destPtr, SendState* outSendState = nullptr)
         : app (a), mixer (m), id (channel), ext (isExt), on (onFlag), dest (destPtr), outSend (outSendState)
     {
         // 3.39.0: the output goes into a surround bus - the round button opens its panner (where a mono or stereo channel lands there)
-        panBtn.setTooltip ("Where this channel lands in the surround bus its output goes to: front to back, height, spread (click to open)");
+        panBtn.setTooltip ("Where this channel lands in the surround bus its output goes to: left to right, front to back, height, size (click to open the 3D panner)");
         panBtn.onClick = [this] { openPanner(); };
+        // 4.3.0: the encoder bus of an immersive mix - the speaker layout it is heard in, and its room view, where its Main out tick would be
+        monitorBox.setTooltip ("The speaker layout this immersive mix is heard in: the room's own, a smaller one (to hear what a player with fewer speakers gives), or stereo. "
+                               "Nothing in the mix changes - only how it is played here.");
+        monitorBox.onChange = [this]
+        {
+            if (updating) return;
+            const int i = monitorBox.getSelectedId() - 1;
+            if (! juce::isPositiveAndBelow (i, (int) monitors.size())) return;
+            const auto room = app.project.busFormat (mixer, id);
+            mixer.busFor (id)->monitor.store (monitors[(size_t) i] == surround::speakersOf (room) ? 0 : (int) monitors[(size_t) i]);
+            app.engine.rebuildPlan(); app.project.markDirty();
+        };
+        addChildComponent (monitorBox);
+        roomBtn.setButtonText ("Room");
+        roomBtn.setTooltip ("Opens the room view: everything that feeds this encoder bus, where it is in the room, in three dimensions");
+        roomBtn.onClick = [this] { if (onRoomView) onRoomView(); };
+        addChildComponent (roomBtn);
         addChildComponent (panBtn);
         if (ext)
         {
@@ -1679,7 +1718,7 @@ public:
             mainBox.onClick = [this]
             {
                 if (updating) return;
-                if (surround::isSurround (app.project.busFormat (id))) { mainBox.setToggleState (false, juce::dontSendNotification); return; }     // (3.39.0: never a surround Ext Bus)
+                if (! mixer.immersive && surround::isSurround (app.project.busFormat (mixer, id))) { mainBox.setToggleState (false, juce::dontSendNotification); return; }     // (3.39.0: never a surround Ext Bus - but in an immersive mix, 4.3.0)
                 mixer.busFor (id)->isMain.set (mainBox.getToggleState());
                 app.engine.rebuildPlan(); app.project.markDirty(); app.project.changed();
             };
@@ -1715,7 +1754,7 @@ public:
     {
         if (ext) { refresh(); return; }                                   // (an Ext Bus: only its Main out tick to show - it used to be left unticked whatever the mixer did)
         juce::String sig;                                                  // rebuild the list only when the buses changed, so an open drop-down is not torn down 3 times a second
-        for (auto& b : app.project.buses) sig << b.id.toString() << b.name << (b.external ? "E" : "I") << (int) b.format << "|";
+        for (auto& b : app.project.buses) sig << b.id.toString() << b.name << (b.external ? "E" : "I") << (int) app.project.busFormat (mixer, b.id) << "|";
         sig << id.toString();
         if (sig == lastSig && box.getNumItems() > 0) { refresh(); return; }
         lastSig = sig;
@@ -1724,7 +1763,7 @@ public:
         ids.clear();
         box.addItem ("Main", 1);
         int next = 2;
-        auto kindOf = [] (const BusDef& b) { return juce::String (b.external ? "  (Ext" : "  (Int") + (surround::isSurround (b.format) ? " " + surround::name (b.format) : juce::String()) + ")"; };
+        auto kindOf = [this] (const BusDef& b) { const auto f = app.project.busFormat (mixer, b.id); return juce::String (b.external ? "  (Ext" : "  (Int") + (surround::isSurround (f) ? " " + surround::name (f) : juce::String()) + ")"; };
         for (auto& b : app.project.buses) if (! b.external && b.id != id) { ids.push_back (b.id); box.addItem (b.name + kindOf (b), next++); }     // the name first: a narrow box still shows it
         for (auto& b : app.project.buses) if (b.external)                 { ids.push_back (b.id); box.addItem (b.name + kindOf (b), next++); }
         updating = false;
@@ -1736,9 +1775,24 @@ public:
         if (ext)
         {
             mainBox.setToggleState (mixer.busFor (id)->isMain.get(), juce::dontSendNotification);
-            const bool sur = surround::isSurround (app.project.busFormat (id));          // 3.39.0: the mixer's main outputs (and talkback) stay stereo
+            const bool enc = isEncoderBus (app, mixer, id);                              // 4.3.0: the encoder bus of an immersive mix has the monitor switch here
+            const bool sur = ! mixer.immersive && surround::isSurround (app.project.busFormat (mixer, id));          // 3.39.0: the mixer's main outputs (and talkback) stay stereo
             mainBox.setEnabled (! sur);
             if (sur) mainBox.setTooltip ("A surround Ext Bus is never a main output: 'Main' and the talkback stay stereo. Send to it with the dials, or choose it as a strip's output.");
+            if (enc)
+            {
+                const auto room = app.project.busFormat (mixer, id);
+                const auto list = immersive::monitorChoices (room);
+                if (list != monitors)
+                {
+                    monitors = list;
+                    monitorBox.clear (juce::dontSendNotification);
+                    for (size_t i = 0; i < monitors.size(); ++i) monitorBox.addItem (surround::name (monitors[i]), (int) i + 1);
+                }
+                const auto now = immersive::monitorFormat (room, mixer.busFor (id)->monitor.load());
+                for (size_t i = 0; i < monitors.size(); ++i) if (monitors[i] == now && monitorBox.getSelectedId() != (int) i + 1) monitorBox.setSelectedId ((int) i + 1, juce::dontSendNotification);
+            }
+            if (enc != monitorBox.isVisible()) { monitorBox.setVisible (enc); roomBtn.setVisible (enc); mainBox.setVisible (! enc); resized(); }
         }
         else
         {
@@ -1747,10 +1801,11 @@ public:
             for (size_t i = 0; i < ids.size(); ++i) if (! dest->isNull() && ids[i] == *dest) want = (int) i + 2;
             if (box.getSelectedId() != want) box.setSelectedId (want, juce::dontSendNotification);
             const auto mains = mainNames();
-            const auto note = (! dest->isNull()) ? surroundRouteNote (app, id, *dest) : juce::String();
+            const auto goesTo = realDest (app, mixer, *dest);                             // (4.3.0: 'Main' of an immersive mix is its encoder bus)
+            const auto note = (! goesTo.isNull()) ? surroundRouteNote (app, mixer, id, goesTo) : juce::String();
             box.setTooltip ("Where the output of this strip goes (after the fader). 'Main' = " + (mains.isNotEmpty() ? mains : juce::String ("nowhere: no Ext Bus is ticked as Main out"))
                             + (note.isNotEmpty() ? "\n\n" + note : juce::String()));
-            const bool pan = outSend != nullptr && ! dest->isNull() && surround::isSurround (app.project.busFormat (*dest)) && sourceChannels (app, id) <= 2;
+            const bool pan = outSend != nullptr && ! goesTo.isNull() && surround::isSurround (app.project.busFormat (mixer, goesTo)) && sourceChannels (app, mixer, id) <= 2;
             if (pan != panBtn.isVisible()) { panBtn.setVisible (pan); resized(); }
         }
         updating = false;
@@ -1758,7 +1813,12 @@ public:
     void resized() override
     {
         auto r = getLocalBounds();
-        if (ext) { mainBox.setBounds (r); return; }
+        if (ext)
+        {
+            if (monitorBox.isVisible()) { roomBtn.setBounds (r.removeFromRight (juce::jmin (44, r.getWidth() / 2)).reduced (0, 1)); r.removeFromRight (2); monitorBox.setBounds (r.reduced (0, 1)); }
+            else mainBox.setBounds (r);
+            return;
+        }
         const bool pan = panBtn.isVisible();                       // (3.39.0: the panner's button takes a little of the OUT key's room, so the box keeps its own)
         button.setBounds (r.removeFromLeft (pan ? (r.getWidth() < 70 ? 22 : 26) : (r.getWidth() < 70 ? 26 : 34)).reduced (0, 1)); r.removeFromLeft (r.getWidth() < 40 || pan ? 2 : 3);
         if (pan) { panBtn.setBounds (r.removeFromLeft (16)); r.removeFromLeft (2); }
@@ -1795,11 +1855,16 @@ private:
     }
     void openPanner()
     {
-        if (outSend == nullptr || dest->isNull()) return;
-        const auto df = app.project.busFormat (*dest);
+        const auto goesTo = realDest (app, mixer, *dest);                               // (4.3.0: 'Main' of an immersive mix is its encoder bus)
+        if (outSend == nullptr || goesTo.isNull()) return;
+        const auto df = app.project.busFormat (mixer, goesTo);
         if (! surround::isSurround (df)) return;
-        auto p = std::make_unique<SurroundPanner> (*outSend, df, sourceChannels (app, id), pansOf (app, mixer.id, id), [a = &app] { a->project.markDirty(); },
-                                                   [a = &app, mid = mixer.id] { return a->findMixer (mid) != nullptr; });
+        ImmersivePanner::Options po;
+        po.intoEncoder = isEncoderBus (app, mixer, goesTo);
+        po.routingChanged = [a = &app] { a->engine.rebuildPlan(); };
+        po.sourceName = app.project.nodeName (id);
+        auto p = std::make_unique<ImmersivePanner> (*outSend, df, sourceChannels (app, mixer, id), pansOf (app, mixer.id, id), [a = &app] { a->project.markDirty(); },
+                                                    [a = &app, mid = mixer.id] { return a->findMixer (mid) != nullptr; }, std::move (po));
         juce::CallOutBox::launchAsynchronously (std::move (p), panBtn.getScreenBounds(), nullptr);
     }
     AppContext& app; MixerState& mixer; juce::Uuid id; bool ext; Flag* on; juce::Uuid* dest; SendState* outSend = nullptr;
@@ -1807,6 +1872,7 @@ private:
     bool linkAtOpen = false;                                       // 3.58.0: Shift + Alt were held as the box's list opened (see linkHeld)
     juce::TextButton button; OpenAwareBox box; juce::ToggleButton mainBox; std::vector<juce::Uuid> ids;
     SurroundPanButton panBtn;
+    juce::ComboBox monitorBox; juce::TextButton roomBtn; std::vector<BusFormat> monitors;      // 4.3.0: the encoder bus of an immersive mix
 };
 
 class ChannelStrip : public StripBase, public GangMember
@@ -2283,7 +2349,8 @@ public:
           postSlot (a, st.slots + kPostSlot, 1, true)
     {
         nSlots = slotCount;
-        format = def.format;
+        format = a.project.busFormat (m, def.id);                                   // (4.3.0: the bus's format in THIS mixer)
+        outRow.onRoomView = [this] { if (onRoomView) onRoomView(); };
         fader.setMeterFormat (format);                                              // 3.39.0: a meter per channel for a surround bus
         topContent.addAndMakeVisible (slots); addAndMakeVisible (fader); addAndMakeVisible (outRow);
         addChildComponent (postSlot);                                               // 3.40.0: under the fader while the project's post-fader switch is on
@@ -2555,7 +2622,11 @@ protected:
     {
         if (! e.mods.isPopupMenu()) return false;
         juce::PopupMenu m, f;
-        const auto list = surround::offered (external);
+        // 4.3.0: in an immersive mix a bus's format is the mix's own - the encoder bus's room, an Int Bus converted to surround ("Convert to
+        // surround bus", asked for on 29 December 2026) - and the project's (every other mixer's) is left alone
+        const bool ownFormats = mixer.immersive;
+        const bool encoder = isEncoderBus (app, mixer, busId);
+        const auto list = ownFormats ? immersive::roomFormats() : surround::offered (external);
         for (size_t i = 0; i < list.size(); ++i)
         {
             if (list[i] == BusFormat::S714Hp) f.addSeparator();
@@ -2563,7 +2634,17 @@ protected:
                        true, list[i] == format);
         }
         m.addSectionHeader (plateText());
-        m.addSubMenu ("Format", f);
+        if (! ownFormats) m.addSubMenu ("Format", f);
+        else if (encoder)
+        {
+            m.addSubMenu ("The room: this mix's speakers", f);
+            m.addItem (9201, "Room view...");
+        }
+        else if (! external)
+        {
+            m.addSubMenu (surround::isSurround (format) ? "A surround bus in this mix" : "Convert to surround bus (in this mix)", f);
+            m.addItem (9202, "Back to stereo (as in the stereo mix)", surround::isSurround (format) && ! surround::isSurround (app.project.busFormat (busId)));
+        }
         if (gang != nullptr)                                                      // 4.2.15
         {
             m.addSeparator();
@@ -2573,13 +2654,18 @@ protected:
         addMoveItems (m, false);                                                  // 3.58.0
         auto* a = &app; const auto id = busId;                                    // (by id: the strip is rebuilt when the format changes)
         auto cmd = onMoveCommand;
+        auto room = onRoomView;
+        const auto mid = mixer.id;
         juce::Component::SafePointer<BusStrip> safeMe (this);
-        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition(), [a, id, list, cmd, safeMe] (int r)
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition(), [a, id, mid, list, cmd, room, ownFormats, safeMe] (int r)
         {
             if (r == 9101 || r == 9102) { if (safeMe != nullptr && safeMe->gang != nullptr) { if (r == 9101) safeMe->gang->selectAll (true); else safeMe->gang->clear(); } return; }
+            if (r == 9201) { if (room) room(); return; }
+            if (r == 9202) { a->setNotice (a->setMixBusFormat (mid, id, a->project.busFormat (id))); return; }
             if (StripBase::isMoveCommand (r)) { if (cmd) cmd (r); return; }
             if (r < 1 || (size_t) r > list.size()) return;
-            changeBusFormat (*a, id, list[(size_t) r - 1]);
+            if (ownFormats) a->setNotice (a->setMixBusFormat (mid, id, list[(size_t) r - 1]));
+            else changeBusFormat (*a, id, list[(size_t) r - 1]);
         });
         return true;
     }
@@ -3243,6 +3329,33 @@ MixerComponent::MixerComponent (AppContext& a, const juce::Uuid& id)
     addAndMakeVisible (statusLabel);
     statusLabel.setFont (juce::FontOptions (12.0f));
     statusLabel.setColour (juce::Label::textColourId, theme::warn);
+    // 4.3.0 (docs/IMMERSIVE.md; asked for on 29 December 2026: "a button somewhere that makes sense ... 'Generate Immersive Mixer'. Perhaps the
+    // best place for that is in the Edit Window's mixer"): an Edit's mixer makes its immersive mix here, and - once it has one - switches
+    // between its stereo mix and its immersive one, and opens the room view
+    generateButton.setButtonText ("Generate Immersive Mixer");
+    generateButton.setTooltip ("Makes this edit's immersive mix (Dolby Atmos) from its stereo mix: the same strips, levels, plug-ins and automation, with the main output as a surround bus - "
+                               "the encoder bus. The stereo mix is kept exactly as it is, and nothing done to the immersive mix changes it. You choose the room (the speakers) next.");
+    generateButton.onClick = [this] { askGenerateImmersive(); };
+    addChildComponent (generateButton);
+    for (auto* b : { &stereoMixButton, &immersiveMixButton })
+    {
+        b->setClickingTogglesState (false);
+        b->setColour (juce::TextButton::buttonOnColourId, theme::accent);
+        addChildComponent (*b);
+    }
+    stereoMixButton.setButtonText ("Stereo"); immersiveMixButton.setButtonText ("Immersive");
+    stereoMixButton.setConnectedEdges (juce::Button::ConnectedOnRight); immersiveMixButton.setConnectedEdges (juce::Button::ConnectedOnLeft);
+    stereoMixButton.setTooltip ("This edit's stereo mix. Click to load it into this mixer (its plug-ins start again: a moment). The immersive mix rests as it was left. "
+                                "Right-click: remove the immersive mix.");
+    immersiveMixButton.setTooltip ("This edit's immersive mix (Dolby Atmos). Click to load it into this mixer (its plug-ins start again: a moment). The stereo mix rests as it was left. "
+                                   "Right-click: remove the immersive mix.");
+    stereoMixButton.onClick = [this] { switchMix (false); };
+    immersiveMixButton.onClick = [this] { switchMix (true); };
+    stereoMixButton.addMouseListener (this, false); immersiveMixButton.addMouseListener (this, false);
+    roomButton.setButtonText ("Room");
+    roomButton.setTooltip ("The room view: everything that feeds the immersive mix's encoder bus, where it is in the room, in three dimensions");
+    roomButton.onClick = [this] { showRoomView(); };
+    addChildComponent (roomButton);
     addChildComponent (atmosButton);                         // 3.39.0: shown while the project has a Dolby Atmos Composer
     atmosButton.setTooltip ("Plays the edit you were last in (its window) from 3 s before its first sound to 10 s after its last, through the mixers, so the "
                             "Dolby Atmos Composer can write its Atmos file: it writes while the piece plays through it, from its in-point to its out-point - set those "
@@ -3557,10 +3670,12 @@ juce::String MixerComponent::routeSignature()
     juce::String sig;
     auto* m = mixer();
     if (m == nullptr) return sig;
+    sig << (m->immersive ? "I" : "S");                                 // (4.3.0: which of an Edit's two mixes is loaded, and each bus's format in it)
     for (auto& t : app.project.tracks) { auto* st = m->stripFor (t.id); sig << (st->outOn.get() ? "1" : "0") << st->outDest.toString() << ","; }
     for (auto& b : app.project.buses)
     {
         auto* bs = m->busFor (b.id);
+        sig << (int) app.project.busFormat (*m, b.id);
         if (b.external) sig << (bs->isMain.get() ? "M" : "-");
         else sig << (bs->outOn.get() ? "1" : "0") << bs->outDest.toString();
         sig << ";";
@@ -3898,7 +4013,7 @@ void MixerComponent::rebuild()
             if (b == nullptr) continue;
             auto* bs = new BusStrip (app, *m, *b, slotCount, &holder->gang);       // (4.2.15: an Int Bus can be selected and linked)
             busStrips.add (bs); maxDials = juce::jmax (maxDials, bs->dialCount());
-            area->add (bs, stripWidth() + FaderBlock::extraWidthFor (b->format));     // (3.39.0: a surround bus is wider: a meter per channel)
+            area->add (bs, stripWidth() + FaderBlock::extraWidthFor (app.project.busFormat (*m, b->id)));     // (3.39.0: a surround bus is wider: a meter per channel)
             made = bs;
             // 4.2.24 (asked for on 18 December 2026: "I want the meters strip to actually be kept with the Main strip at all times. So if I put
             // the Main strip in the side allocation or simply reorder it in the centre, the meters strip goes with it"): the METERS strip stands
@@ -3920,6 +4035,7 @@ void MixerComponent::rebuild()
         made->setTooltip (made->getTooltip() + (it.movable ? StripBase::moveHint() : juce::String()) + StripBase::pinHint());
         made->onMoveDrag = [safe] (StripBase& s, const juce::MouseEvent& e, int phase) { if (safe != nullptr) safe->stripDrag (s, e, phase); };
         made->onMoveCommand = [safe, id] (int what) { if (safe != nullptr) safe->moveCommand (id, what); };
+        made->onRoomView = [safe] { if (safe != nullptr) safe->showRoomView(); };
         made->pinnedWhere = [safe, id, mid] { auto* mx = safe != nullptr ? safe->app.findMixer (mid) : nullptr; return mx != nullptr ? mx->pinOf (id) : 0; };
         if (! it.movable) continue;
         made->isMoved = [safe, id, mid]
@@ -4219,6 +4335,107 @@ void MixerComponent::changeListenerCallback (juce::ChangeBroadcaster* source)
     rebuild(); updateAuditionButton(); resized();
 }
 
+// ----------------------------------------------------------------------------- 4.3.0: the immersive mix (docs/IMMERSIVE.md)
+void MixerComponent::updateImmersiveKeys()
+{
+    auto* m = mixer();
+    const bool edit = m != nullptr && ! m->editId.isNull();
+    const bool has = edit && app.project.hasImmersiveMix (m->editId);
+    const bool on = has && m->immersive;
+    const bool changed = generateButton.isVisible() != (edit && ! has) || stereoMixButton.isVisible() != has;
+    generateButton.setVisible (edit && ! has);
+    stereoMixButton.setVisible (has); immersiveMixButton.setVisible (has); roomButton.setVisible (has);
+    roomButton.setEnabled (on);
+    stereoMixButton.setToggleState (has && ! on, juce::dontSendNotification);
+    immersiveMixButton.setToggleState (on, juce::dontSendNotification);
+    if (roomWindow != nullptr && roomWindow->isVisible() && ! on) roomWindow->setVisible (false);      // (the room view is the immersive mix's)
+    if (changed) resized();
+}
+
+void MixerComponent::askGenerateImmersive()
+{
+    auto* m = mixer();
+    if (m == nullptr || m->editId.isNull()) return;
+    juce::PopupMenu menu;
+    menu.addSectionHeader ("The room: the speakers this immersive mix is made on");
+    const auto list = immersive::roomFormats();
+    for (size_t i = 0; i < list.size(); ++i)
+        menu.addItem ((int) i + 1, surround::name (list[i]) + "  (" + juce::String (surround::channels (list[i])) + " speakers)");
+    menu.addSeparator();
+    menu.addItem (-1, "(It can be changed later: right-click the main output's name. A mix made in a bigger room can always be heard in a smaller one.)", false);
+    juce::Component::SafePointer<MixerComponent> safe (this);
+    const auto editId = m->editId;
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&generateButton), [safe, editId, list] (int r)
+    {
+        if (safe == nullptr || r < 1 || (size_t) r > list.size()) return;
+        safe->statusLabel.setText (safe->app.generateImmersiveMix (editId, list[(size_t) r - 1]), juce::dontSendNotification);
+        safe->statusFlash = 400;
+        safe->updateImmersiveKeys();
+    });
+}
+
+void MixerComponent::switchMix (bool immersive)
+{
+    auto* m = mixer();
+    if (m == nullptr || m->editId.isNull() || m->immersive == immersive) { updateImmersiveKeys(); return; }
+    statusLabel.setText (app.setImmersive (m->editId, immersive), juce::dontSendNotification);
+    statusFlash = 240;
+    updateImmersiveKeys();
+}
+
+void MixerComponent::askRemoveImmersive()
+{
+    auto* m = mixer();
+    if (m == nullptr || m->editId.isNull() || ! app.project.hasImmersiveMix (m->editId)) return;
+    juce::Component::SafePointer<MixerComponent> safe (this);
+    const auto editId = m->editId;
+    confirmAsync ("Remove the immersive mix", "Remove the immersive mix of \"" + m->name + "\"?\n\nIts levels, positions, plug-in settings and automation are gone for good. "
+                  "The stereo mix is not touched.", "Yes, remove it", [safe, editId]
+    {
+        if (safe == nullptr) return;
+        safe->statusLabel.setText (safe->app.removeImmersiveMix (editId), juce::dontSendNotification);
+        safe->statusFlash = 240;
+        safe->updateImmersiveKeys();
+    });
+}
+
+void MixerComponent::mouseDown (const juce::MouseEvent& e)
+{
+    if (! e.mods.isPopupMenu() || (e.eventComponent != &stereoMixButton && e.eventComponent != &immersiveMixButton)) return;
+    juce::PopupMenu menu;
+    menu.addItem (1, "Remove this edit's immersive mix...");
+    juce::Component::SafePointer<MixerComponent> safe (this);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (e.eventComponent), [safe] (int r) { if (safe != nullptr && r == 1) safe->askRemoveImmersive(); });
+}
+
+void MixerComponent::showRoomView()
+{
+    auto* m = mixer();
+    if (m == nullptr || app.project.encoderBus (*m) == nullptr) { statusLabel.setText ("The room view is the immersive mix's: load it first.", juce::dontSendNotification); statusFlash = 200; return; }
+    if (roomWindow == nullptr)
+    {
+        auto w = std::make_unique<ToolWindow> ("Room view", [] (ToolWindow* t) { t->setVisible (false); });
+        auto* a = &app; const auto mid = mixerId;
+        auto* view = new RoomView (app.project, [a, mid] { return a->findMixer (mid); },
+                                   [a, mid] (BusFormat f)
+                                   {
+                                       auto* mx = a->findMixer (mid);
+                                       auto* enc = mx != nullptr ? a->project.encoderBus (*mx) : nullptr;
+                                       if (enc == nullptr) return;
+                                       const auto room = surround::speakersOf (a->project.busFormat (*mx, enc->busId));
+                                       enc->monitor.store (f == room ? 0 : (int) f);
+                                       a->engine.rebuildPlan(); a->project.markDirty();
+                                   });
+        w->setContentOwned (view, true);
+        w->setResizeLimits (620, 420, 4000, 3000);
+        w->centreAroundComponent (this, w->getWidth(), w->getHeight());
+        roomWindow = std::move (w);
+    }
+    roomWindow->setName ("Room view - " + m->name);
+    roomWindow->setVisible (true);
+    roomWindow->toFront (true);
+}
+
 void MixerComponent::updateAuditionButton()
 {
     auto* m = mixer();
@@ -4226,6 +4443,7 @@ void MixerComponent::updateAuditionButton()
     const bool on = m != nullptr && app.isAuditioning (m->id);
     auditionButton.setVisible (other);
     deleteButton.setVisible (other);
+    updateImmersiveKeys();                                         // 4.3.0
     if (followBox.isVisible() != other) { followBox.setVisible (other); resized(); }
     if (m != nullptr && (followBox.getToggleState() != m->followProcessing.get() || (followCover != nullptr) != (other && m->followProcessing.get()))) updateFollow();
     altButton.setVisible (other);
@@ -4405,6 +4623,19 @@ void MixerComponent::resized()
     {   // 3.43.0: the transport row, right of the name box
         auto row = top.removeFromLeft (kTransportW).withTrimmedLeft (10);
         for (auto* b : { &tStart, &tBack, &tPlay, &tFwd, &tEnd }) { b->setBounds (row.removeFromLeft (30).withSizeKeepingCentre (30, 24)); row.removeFromLeft (2); }
+    }
+    {   // 4.3.0: an Edit's mixer - Generate Immersive Mixer, or (once it has one) Stereo | Immersive and the room view
+        const bool any = generateButton.isVisible() || stereoMixButton.isVisible();
+        if (any)
+        {
+            auto row = top.removeFromLeft (kImmersiveW).withTrimmedLeft (8).reduced (0, 3);
+            if (generateButton.isVisible()) generateButton.setBounds (row);
+            else
+            {
+                roomButton.setBounds (row.removeFromRight (54)); row.removeFromRight (6);
+                stereoMixButton.setBounds (row.removeFromLeft (row.getWidth() / 2)); immersiveMixButton.setBounds (row);
+            }
+        }
     }
     statusLabel.setBounds (top.reduced (8, 0));
     // Big enough for every strip: no scroll bars at all (never one that is only there because the other one takes some room). Smaller: bars.

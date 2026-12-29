@@ -8,6 +8,23 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.70
+Built 29 December 2026 (the conversation for both programs), with fermata 4.3.0. Nothing of fermata:Live's own changed: this build has the
+shared code of fermata's immersive mix (docs/IMMERSIVE.md), so that a project keeps one through fermata:Live.
+
+- **Shared:** an Edit's mixer in a project may now hold a second mix, the immersive one, beside its stereo mix, with automation of its own
+  (`src/core/Project.cpp`, `Mixer.h`, `Edit.h`). fermata:Live reads and plays the stereo mix as it always did - it is written where a mix
+  always was - and **keeps the immersive one when it saves**. A fermata:Live from before this build would drop it on saving: use this
+  build or a later one on a project that has an immersive mix.
+- **Shared:** a bus can have a format of its own in a mixer that holds an immersive mix, and such a mix's main output can be a surround bus
+  (`src/core/AudioEngine.cpp`, new `src/core/Immersive.h`). fermata:Live's own mixer is stereo and holds no immersive mix: built in, not
+  used.
+- **Shared:** four new kinds of automation lane - the position of a channel's 3D panner (`src/core/Automation.h`, `Playback.cpp`).
+  fermata:Live has no edits: built in, not called.
+- The tests: fermata:Live's check passes (its second run: on the first, one timing test of the recorder's drives failed - see fermata's
+  4.3.0 entry); the compatibility check passes; the syntax of fermata:Live's windows is clean; the core tests (shared code) all
+  pass, plain and under the address checker.
+
 ## 0.10.69
 Built 24 December 2026 (the conversation for both programs), with fermata 4.2.40: the ninth and last part of the check of the whole of
 both programs - clean-up. Nothing fermata:Live does has changed; code that nothing used is out, and two things that were written twice

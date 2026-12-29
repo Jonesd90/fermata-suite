@@ -5,10 +5,19 @@
 namespace td
 {
 /** Parameter names of an automation lane: "gain" (before the strip), "fader", "pan", "send:<destination id>" (a bus send / track send of the strip),
-    "plugin:<insert slot>:<parameter number>" (an automatable parameter of the VST3 in that insert slot, value 0..1). */
+    "plugin:<insert slot>:<parameter number>" (an automatable parameter of the VST3 in that insert slot, value 0..1).
+    4.3.0 (the immersive mix; asked for on 29 December 2026: "3D panners, all automatable like their stereo/mono counterparts"): "posx" (left -1 ..
+    right +1), "posy" (back -1 .. front +1), "posz" (ear level 0 .. overhead 1) and "possize" (a point 0 .. everywhere 1): where the 3D panner of the
+    channel's OUTPUT puts it in a surround bus (SendState::panX, panY, panZ, panSpread of StripState / BusState::outSend). */
 namespace autoparam
 {
 inline const juce::String fader = "fader", pan = "pan", gain = "gain";      // "gain": the level going INTO the mixer strip (before the inserts and the fader)
+inline const juce::String posX = "posx", posY = "posy", posZ = "posz", posSize = "possize";
+inline bool isPosition (const juce::String& p)               { return p == posX || p == posY || p == posZ || p == posSize; }
+/** A position lane's lowest value (its highest is always 1): left / back are -1; height and size start at 0. */
+inline float positionMin (const juce::String& p)             { return (p == posX || p == posY) ? -1.0f : 0.0f; }
+/** Where the panner stands before anything moves it: the middle, at the front, at ear level, a point. */
+inline float positionDefault (const juce::String& p)         { return p == posY ? 1.0f : 0.0f; }
 inline juce::String send (const juce::Uuid& dest)            { return "send:" + dest.toString(); }
 inline juce::String plugin (int slot, int index)             { return "plugin:" + juce::String (slot) + ":" + juce::String (index); }
 inline bool isSend (const juce::String& p)                   { return p.startsWith ("send:"); }
@@ -54,10 +63,12 @@ struct AutoLane
 
     static constexpr float kFaderOff = -100.0f, kFaderMax = 12.0f;
     bool isPlugin() const noexcept { return autoparam::isPlugin (param); }
-    float defaultValue() const noexcept { return isPlugin() ? 0.5f : 0.0f; }
+    bool isPosition() const noexcept { return autoparam::isPosition (param); }
+    float defaultValue() const noexcept { return isPlugin() ? 0.5f : isPosition() ? autoparam::positionDefault (param) : 0.0f; }
     float clampValue (float v) const noexcept
     {
         if (param == autoparam::pan) return juce::jlimit (-1.0f, 1.0f, v);
+        if (isPosition()) return juce::jlimit (autoparam::positionMin (param), 1.0f, v);    // 4.3.0: the 3D panner's position
         if (isPlugin()) return juce::jlimit (0.0f, 1.0f, v);              // a plug-in parameter is 0..1
         return juce::jlimit (kFaderOff, kFaderMax, v);                    // fader and sends: dB
     }

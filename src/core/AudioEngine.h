@@ -483,7 +483,11 @@ private:
         SendState* st; Node* dest; PathDelay delay;
         enum class Kind : juce::uint8 { Direct, Pan, Fold, Across } kind = Kind::Direct;
         int srcCh = 2, dstCh = 2;                       // channels taken from the source / given to the destination
-        BusFormat dstFormat = BusFormat::Stereo;        // Pan: the bus's format
+        BusFormat dstFormat = BusFormat::Stereo;        // Pan: the format the source is panned in - the bus's (4.3.0, into an encoder bus: the monitor layout for an object, the 7.1.2 bed for a bed source)
+        /** 4.3.0 (the immersive mix: Immersive.h, PanPath): Pan into an encoder bus that is not heard in its own format, or a bed source - what
+            takes the panned channels (dstFormat's) to the bus's own (dstCh): channels (dstFormat) * dstCh gains. Empty: the panned channels ARE the
+            bus's. Worked out when the plan is built, so the monitor switch and the bed / object switch rebuild the plan. */
+        std::vector<float> post;
         bool stripPans = false;                         // Pan: the source is an audio track (its own pan / panL / panR are followed); false: a stereo bus (left and right)
         std::vector<float> matrix;                      // Fold: srcCh * dstCh gains (Surround.h foldMatrix)
         float lastM[2 * kMaxBusChannels] {};            // Pan, audio thread: the gains of the previous block
@@ -504,6 +508,11 @@ private:
         bool soloAfter = false;                 // audio thread (3.58.0): soloed, or fed by a soloed channel (a soloed track's reverb bus, the bus after a soloed bus): every path open
         bool receives = false;                  // other channels send here
         bool isMainOut = false;                 // the mixer's main Ext Bus (what 'talkback playback' takes from the processing mixer)
+        /** 4.3.0 (docs/IMMERSIVE.md): this is the ENCODER BUS of an immersive mix - its main Ext Bus, a surround bus - and the speaker layout it is
+            heard in (its own format, or a smaller one the monitor switch chose: every source that feeds it is rendered for that layout and placed
+            on the room's speakers). */
+        bool encoder = false;
+        BusFormat monitorFormat = BusFormat::Stereo;
         int tapIdx = -1;                        // offline render: which capture output its post-fader signal goes to (-1 = none)
         int tapPreIdx = -1;                     // offline render: which capture output its pre-fader signal goes to (-1 = none)
         PathDelay tapDelayPre;

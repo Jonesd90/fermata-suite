@@ -127,6 +127,7 @@ Plan planFor (const Project& project, const EditDef& e, const Settings& st)
 BounceSettings mixSettingsFor (const Project& project, const EditDef& e, const Plan& plan, const Settings& st)
 {
     BounceSettings bs;
+    bs.mix = Project::MixChoice::Stereo;                            // (4.3.0: the sound for a video edit is the stereo mix, whichever mix is loaded)
     bs.sampleRate = plan.rate;
     bs.segments = segmentsForEdit (project, e);
     if (e.hasAutomation()) bs.automationEdit = e.id;

@@ -26,7 +26,7 @@ Bouncer::Bouncer (const Project& live, const BounceSettings& s) : settings (s)
         if (! it.mixerId.isNull()) for (auto& m : live.mixers) own = own || m->id == it.mixerId;
         use (own ? it.mixerId : s.mixerId);
     }
-    shadow = live.cloneForRender (s.sampleRate, kBlock, mixersUsed);
+    shadow = live.cloneForRender (s.sampleRate, kBlock, mixersUsed, s.mix);
     // 3.52.0: frozen versions - each put into the copy in place of its edit, its mixer given the settings (and plug-ins) the version was frozen
     // with. The plug-ins it needs are checked against its own snapshot, not against the mixer as it is now.
     juce::StringArray missing;
@@ -163,9 +163,14 @@ BounceResult Bouncer::render (std::atomic<float>* progress, const std::atomic<bo
     // its channels, in fermata's (the Dolby) order, and its format goes into the file name ("... - Verb (9.1.6).wav")
     std::vector<juce::String> outNames;
     std::vector<BusFormat> outFormats;
-    auto nameOf = [&] (const juce::Uuid& id) { const auto f = shadow->busFormat (id); return shadow->nodeName (id) + (surround::isSurround (f) ? " (" + surround::name (f) + ")" : juce::String()); };
-    for (auto& id : settings.sources)    { outNames.push_back (nameOf (id)); outFormats.push_back (shadow->busFormat (id)); }
-    for (auto& id : settings.sourcesPre) { outNames.push_back (nameOf (id) + " (before fader)"); outFormats.push_back (shadow->busFormat (id)); }       // (captured after the post-fader ones, as the engine orders them)
+    // 4.3.0: a bus's format is the one it has in the mixer rendered through - in an immersive mix the mixer's own (its encoder bus, an Int Bus
+    // converted to surround), which the project's format would cut down to its first two channels
+    const MixerState* formatMixer = shadow->mixerById (settings.mixerId);
+    if (formatMixer == nullptr) for (auto& it : settings.items) if (formatMixer == nullptr && ! it.mixerId.isNull()) formatMixer = shadow->mixerById (it.mixerId);
+    auto formatOf = [&] (const juce::Uuid& id) { return formatMixer != nullptr ? shadow->busFormat (*formatMixer, id) : shadow->busFormat (id); };
+    auto nameOf = [&] (const juce::Uuid& id) { const auto f = formatOf (id); return shadow->nodeName (id) + (surround::isSurround (f) ? " (" + surround::name (f) + ")" : juce::String()); };
+    for (auto& id : settings.sources)    { outNames.push_back (nameOf (id)); outFormats.push_back (formatOf (id)); }
+    for (auto& id : settings.sourcesPre) { outNames.push_back (nameOf (id) + " (before fader)"); outFormats.push_back (formatOf (id)); }       // (captured after the post-fader ones, as the engine orders them)
     const int numOut = (int) outNames.size();
     const bool several = numOut > 1;
     std::vector<juce::AudioBuffer<float>> captures;

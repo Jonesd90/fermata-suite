@@ -101,8 +101,9 @@ private:
                         if (bs->busId == b.id)
                         {
                             const int f = bs->outFirst.load(), h = bs->hpFirst.load();
-                            if (f >= 0) for (int c = 0; c < surround::speakerChannels (b.format); ++c) add (f + c);
-                            if (surround::isMonitorFormat (b.format) && h >= 0) { add (h); add (h + 1); }
+                            const auto fmt = app.project.busFormat (*m, b.id);                 // (4.3.0: the bus's format in that mixer - an immersive mix's encoder bus)
+                            if (f >= 0) for (int c = 0; c < surround::speakerChannels (fmt); ++c) add (f + c);
+                            if (surround::isMonitorFormat (fmt) && h >= 0) { add (h); add (h + 1); }
                         }
         for (int o : app.project.tbOutputs) { add (o); add (o + 1); }          // (a pair: that output and the next; on the last output, mono)
         for (int o : app.project.click.outputs) add (o);

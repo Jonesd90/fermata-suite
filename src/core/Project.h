@@ -316,6 +316,48 @@ public:
         the monitor formats (+ headphones) only suit an Ext Bus. Every plug-in on the bus, and in the sends going into it, is prepared again for the
         new layout (applySlotLayouts). False if the format does not suit that bus (or there is no such bus). */
     bool setBusFormat (const juce::Uuid& bus, BusFormat);
+    /** 4.3.0 (the immersive mix: docs/IMMERSIVE.md): a bus's format in one mixer - the mixer's own (BusState::fmt) when it has one, else the
+        project's. Only an immersive mix gives its buses formats of their own. */
+    BusFormat busFormat (const MixerState&, const juce::Uuid&) const;
+    /** 4.3.0: gives a bus a format of its own in an immersive mix (its encoder bus's room; an Int Bus converted to surround - "Convert to
+        surround bus"). The plug-ins on it, and in the sends going into it, are prepared again for the new layout: each keeps its settings, and
+        says in its slot's tooltip when it cannot run in that layout (InsertProcessor::layoutNote). False: the mixer does not hold an immersive
+        mix, there is no such bus, or the format does not suit it (the two monitor formats are the Dolby Atmos Composer's). */
+    bool setMixBusFormat (MixerState&, const juce::Uuid& bus, BusFormat);
+    /** 4.3.0: the encoder bus of a mixer that holds an immersive mix - its first main Ext Bus, when that is a surround bus there. Null otherwise. */
+    BusState* encoderBus (const MixerState&) const;
+    /** 4.3.0: what feeds a mixer's encoder bus directly - what the Dolby Atmos file will hold. Each: the track or Int Bus, how many channels it
+        brings, whether it is in the bed, and the output or send that carries it. In the mixer's order (tracks, then Int Buses). */
+    struct EncoderSource { juce::Uuid id; juce::String name; NodeKind kind = NodeKind::Track; int channels = 1; BusFormat format = BusFormat::Stereo; bool bed = false; SendState* send = nullptr; bool viaOutput = true; };
+    std::vector<EncoderSource> encoderSources (MixerState&) const;
+
+    /** 4.3.0: the two mixes of an Edit's mixer (MixerState::immersive / restingMix).
+        wholeMix: everything of the mix that is loaded, as data (strips, buses WITH their outputs and formats, VCAs, plug-ins with settings).
+        applyWholeMix: puts such data into the mixer in place of what it holds (a mixer that is asleep: kept as saved, nothing started).
+        hasImmersiveMix / isImmersive: has the Edit an immersive mix; is it the one loaded.
+        generateImmersiveMix: makes the Edit's immersive mix from its stereo one - the same strips, levels, plug-ins and automation; its main
+          output becomes a surround bus of format 'room' (the encoder bus) - and loads it. "" or why not.
+        setImmersive: loads the Edit's immersive mix (true) or its stereo one; the other rests. The Edit's automation goes with it. "" or why not.
+        removeImmersiveMix: forgets the Edit's immersive mix (the stereo one is loaded first if it is not). "" or why not.
+        matchLanesToMixes: an Edit whose automation is the other mix's set (an Undo or a frozen version brought the Edit back as it was) gets the
+          right set. True if any was swapped. Called wherever the mixers are synced. */
+    juce::var wholeMix (const MixerState&) const;
+    /** 4.3.0: the STEREO mix of a mixer as a balance with its plug-ins (what mixSnapshot (m, true) gives for a mixer that holds its stereo mix):
+        taken from the resting mix when the immersive one is loaded. The frozen versions of an edit belong to its stereo mix - a version frozen
+        while the immersive mix is loaded keeps this - and keepStereoAutomation makes the frozen copy of the edit hold the stereo automation. */
+    juce::var stereoMixSnapshot (const MixerState&) const;
+    static void keepStereoAutomation (EditDef& frozenCopy);
+    void applyWholeMix (MixerState&, const juce::var&);
+    bool hasImmersiveMix (const juce::Uuid& editId) const;
+    bool isImmersive (const juce::Uuid& editId) const;
+    juce::String generateImmersiveMix (const juce::Uuid& editId, BusFormat room);
+    juce::String setImmersive (const juce::Uuid& editId, bool on);
+    juce::String removeImmersiveMix (const juce::Uuid& editId);
+    bool matchLanesToMixes();
+    /** Which mix of each Edit's mixer a render copy holds: the one loaded (a bounce is of what is heard), or one of the two whatever is loaded
+        (a stereo deliverable is the stereo mix even while the immersive one is being worked on; an Atmos file the immersive one). An Edit
+        without an immersive mix has its stereo one in every case. */
+    enum class MixChoice { AsLoaded, Stereo, Immersive };
     /** 3.39.0: the layout a plug-in in each insert slot is prepared with (see InsertSlot::setLayout): a bus's own slots get its format; a send's (and an
         output's) slots get the format of where it goes, as that is what they process; a strip's own slots stay stereo. Cheap when nothing changed
         (called by syncMixers, so on every plan the engine builds). Message thread. */
@@ -712,7 +754,7 @@ public:
         the plug-ins of those mixers are started in the copy - the others keep theirs as saved, not running: a render runs only the mixers it renders
         through, and starting a plug-in can take many seconds on the main thread (a big reverb on every Edit's mixer made each preview render wait for
         all of them). */
-    std::unique_ptr<Project> cloneForRender (double sampleRate, int maxBlock, const std::vector<juce::Uuid>& onlyMixers = {}) const;
+    std::unique_ptr<Project> cloneForRender (double sampleRate, int maxBlock, const std::vector<juce::Uuid>& onlyMixers = {}, MixChoice mix = MixChoice::AsLoaded) const;
     /** The plug-ins that are running (not bypassed) in this project's mixer 'mixerId' but could not be started in 'copy' (a render copy made by
         cloneForRender): "<plug-in> on <strip>", one per slot. Empty: the copy has every one of them, and a render through it sounds like the mix. */
     juce::StringArray pluginsMissingFrom (const Project& copy, const juce::Uuid& mixerId) const;

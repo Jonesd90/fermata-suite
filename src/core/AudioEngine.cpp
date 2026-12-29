@@ -1,4 +1,5 @@
 #include "AudioEngine.h"
+#include "Immersive.h"
 #include "CrashReport.h"
 #ifndef FERMATA_VERSION_STRING
  #define FERMATA_VERSION_STRING "dev"      // (the program gets its number from CMakeLists.txt; the tests build without it)
@@ -357,7 +358,7 @@ void AudioEngine::prepare (double sr, int block)
                                         st->lowCut.prepare (sampleRate, maxBlock, tr != nullptr ? tr->channelCount() : 2); }
         for (auto& f : m->busPool)    { for (auto& slot : f->slots) slot.reprepare (sampleRate, maxBlock, 2);
                                         for (auto& sd : f->sends.pool) for (auto& slot : sd->slots) slot.reprepare (sampleRate, maxBlock, 2);
-                                        f->lowCut.prepare (sampleRate, maxBlock, surround::channels (project.busFormat (f->busId))); }      // (3.39.0: a surround bus: a filter per channel)
+                                        f->lowCut.prepare (sampleRate, maxBlock, surround::channels (project.busFormat (*m, f->busId))); }      // (3.39.0: a surround bus: a filter per channel)
     }
     rebuildPlan();
 }
@@ -389,7 +390,7 @@ std::unique_ptr<AudioEngine::Plan> AudioEngine::buildPlan() const
                 nd->post = st != nullptr ? &st->slots[kPostSlot] : bs != nullptr ? &bs->slots[kPostSlot] : nullptr;
             if (bs != nullptr)                                       // 3.39.0: a bus has its format's channels (a track: its stereo fold)
             {
-                nd->format = project.busFormat (bs->busId);
+                nd->format = project.busFormat (*m, bs->busId);            // (4.3.0: the mixer's own format for the bus, in an immersive mix)
                 nd->width = surround::channels (nd->format);
                 nd->speakerCh = surround::speakerChannels (nd->format);
                 if (surround::isSurround (nd->format)) { nd->foldLoRo.assign ((size_t) nd->width * 2, 0.0f); surround::foldMatrix (nd->format, BusFormat::Stereo, nd->foldLoRo.data()); }
@@ -424,8 +425,19 @@ std::unique_ptr<AudioEngine::Plan> AudioEngine::buildPlan() const
         // ticked as a main output of this mixer (none ticked: nowhere). A main Ext Bus also plays whatever is sent to it.
         {
             std::vector<int> mains;
-            for (size_t i = 0; i < nodes.size(); ++i) if (nodes[i]->kind == NodeKind::ExtBus && nodes[i]->bus->isMain.get() && ! surround::isSurround (nodes[i]->format)) mains.push_back ((int) i);     // (3.39.0: a surround Ext Bus is never a main output: Main and the talkback stay stereo)
-            if (! mains.empty()) nodes[(size_t) mains.front()]->isMainOut = true;   // the first one is "the" main output (talkback playback, a cue mixer that follows)
+            // (3.39.0: a surround Ext Bus is never a main output: Main and the talkback stay stereo. 4.3.0: but in an immersive mix, whose main
+            //  output IS a surround bus - the encoder bus; the talkback and a cue mixer that follows take its Lo/Ro fold.)
+            for (size_t i = 0; i < nodes.size(); ++i) if (nodes[i]->kind == NodeKind::ExtBus && nodes[i]->bus->isMain.get() && (m->immersive || ! surround::isSurround (nodes[i]->format))) mains.push_back ((int) i);
+            if (! mains.empty())
+            {
+                auto& mainNode = *nodes[(size_t) mains.front()];
+                mainNode.isMainOut = true;                                         // the first one is "the" main output (talkback playback, a cue mixer that follows)
+                if (m->immersive && surround::isSurround (mainNode.format))
+                {
+                    mainNode.encoder = true;
+                    mainNode.monitorFormat = immersive::monitorFormat (mainNode.format, mainNode.bus->monitor.load (std::memory_order_relaxed));
+                }
+            }
             for (size_t i = 0; i < nodes.size(); ++i)
             {
                 Flag* on = nullptr; const juce::Uuid* dest = nullptr; SendState* st = nullptr;
@@ -486,9 +498,21 @@ std::unique_ptr<AudioEngine::Plan> AudioEngine::buildPlan() const
                     else              { sp.kind = SendPlan::Kind::Across; sp.srcCh = trackCh; }
                 }
                 else if (! surround::isSurround (src.format)) { sp.kind = SendPlan::Kind::Pan; sp.srcCh = 2; sp.stripPans = false; }
-                else if (src.format == dst.format)            { sp.kind = SendPlan::Kind::Direct; sp.srcCh = src.width; }
+                else if (src.format == dst.format && ! (dst.encoder && dst.monitorFormat != dst.format)) { sp.kind = SendPlan::Kind::Direct; sp.srcCh = src.width; }
                 else                                          { sp.kind = SendPlan::Kind::Fold; sp.srcCh = src.width; }
-                if (sp.kind == SendPlan::Kind::Fold) { sp.matrix.assign ((size_t) sp.srcCh * (size_t) sp.dstCh, 0.0f); surround::foldMatrix (src.format, dst.format, sp.matrix.data()); }
+                if (sp.kind == SendPlan::Kind::Fold)
+                {
+                    // 4.3.0: into an encoder bus heard in another layout - folded to that layout, and that placed on the room's speakers
+                    if (dst.encoder && surround::isSurround (src.format)) sp.matrix = immersive::busPath (src.format, dst.format, dst.monitorFormat);
+                    else { sp.matrix.assign ((size_t) sp.srcCh * (size_t) sp.dstCh, 0.0f); surround::foldMatrix (src.format, dst.format, sp.matrix.data()); }
+                }
+                if (sp.kind == SendPlan::Kind::Pan && dst.encoder)
+                {
+                    // 4.3.0: a mono / stereo source into the encoder bus - an object is panned for the layout that is heard, a bed source into
+                    // the 7.1.2 bed; 'post' takes either to the room's speakers (empty: an object heard in the room's own layout, as before)
+                    auto path = immersive::panPath (dst.format, dst.monitorFormat, e.st->bed.get());
+                    sp.dstFormat = path.panFormat; sp.post = std::move (path.post);
+                }
                 nodes[(size_t) e.src]->sends.push_back (std::move (sp));
                 nodes[(size_t) e.dst]->receives = true;
             }
@@ -1835,7 +1859,13 @@ void AudioEngine::processMixer (const Plan& pl, MixerPlan& mp, const float* cons
                     const auto pos = sd->panPos();
                     if (sp.stripPans) surround::sourceXs (pos, sc, nd.strip->pan.get(), nd.strip->panL.get(), nd.strip->panR.get(), xs);
                     else              surround::sourceXs (pos, sc, 0.0f, -1.0f, 1.0f, xs);
-                    surround::sourceMatrix (sp.dstFormat, sc, xs, pos, m1);
+                    if (sp.post.empty()) surround::sourceMatrix (sp.dstFormat, sc, xs, pos, m1);
+                    else
+                    {   // 4.3.0: panned in the layout that is heard (or the bed), then taken to the bus's own channels (SendPlan::post)
+                        float mp_[2 * kMaxBusChannels] = {};
+                        surround::sourceMatrix (sp.dstFormat, sc, xs, pos, mp_);
+                        immersive::multiply (mp_, sc, surround::channels (sp.dstFormat), sp.post.data(), dc, m1);
+                    }
                     const float* m0 = sp.hasLast ? sp.lastM : m1;
                     for (int c = 0; c < sc; ++c)
                         for (int j = 0; j < dc; ++j)
@@ -1896,16 +1926,25 @@ void AudioEngine::processMixer (const Plan& pl, MixerPlan& mp, const float* cons
                 nd.outDelay.run (chp, W, n);
                 outBuf = &mp.sendTmp;
             }
-            if (tapL != nullptr && nd.isMainOut)                                  // talkback playback: the processing mixer's main output, for the TB pair
+            // (4.3.0: an encoder bus - a surround main output - gives the two below its Lo/Ro fold; a stereo one its two channels, as ever)
+            auto stereoOf = [&] (float* l, float* r)
             {
-                juce::FloatVectorOperations::copy (tapL + offset, outBuf->getReadPointer (0), n);
-                juce::FloatVectorOperations::copy (tapR + offset, outBuf->getReadPointer (1), n);
-            }
-            if (mainL != nullptr && nd.isMainOut)                                 // the main output, for the cue mixers that follow this mixer
-            {
-                juce::FloatVectorOperations::copy (mainL + offset, outBuf->getReadPointer (0), n);
-                juce::FloatVectorOperations::copy (mainR + offset, outBuf->getReadPointer (1), n);
-            }
+                if (nd.foldLoRo.empty())
+                {
+                    juce::FloatVectorOperations::copy (l, outBuf->getReadPointer (0), n);
+                    juce::FloatVectorOperations::copy (r, outBuf->getReadPointer (1), n);
+                    return;
+                }
+                juce::FloatVectorOperations::clear (l, n); juce::FloatVectorOperations::clear (r, n);
+                for (int c = 0; c < W; ++c)
+                {
+                    const float gl = nd.foldLoRo[(size_t) c * 2], gr = nd.foldLoRo[(size_t) c * 2 + 1];
+                    if (gl != 0.0f) juce::FloatVectorOperations::addWithMultiply (l, outBuf->getReadPointer (c), gl, n);
+                    if (gr != 0.0f) juce::FloatVectorOperations::addWithMultiply (r, outBuf->getReadPointer (c), gr, n);
+                }
+            };
+            if (tapL != nullptr && nd.isMainOut) stereoOf (tapL + offset, tapR + offset);      // talkback playback: the processing mixer's main output, for the TB pair
+            if (mainL != nullptr && nd.isMainOut) stereoOf (mainL + offset, mainR + offset);   // the main output, for the cue mixers that follow this mixer
             for (int c = 0; c < nd.speakerCh; ++c)                                // 3.39.0: one driver output per speaker channel, from the first one chosen
                 if (first >= 0 && ! silenceOwnOutput && first + c < numOut && out[first + c] != nullptr)
                     juce::FloatVectorOperations::add (out[first + c] + offset, outBuf->getReadPointer (c), n);
