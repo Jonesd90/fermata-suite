@@ -1169,11 +1169,24 @@ int main()
         CHECK (rec.prepare (setup).isEmpty());
         const auto backupSession = rec.driveWriters()[1]->folder();
         feed (rec, 1.0, 50);
-        CHECK (waitWritten (rec, sec (0.5)));
+        // 0.10.79: the drive is broken only when its writer is settled INSIDE the second chunk - the first one closed, the second opened and
+        // listed in the index, sound of it written. Until then this section broke the drive as soon as the first chunk's end was counted,
+        // and what it describes above came about only by timing: the writer still had an index write of its own to make (the new chunk's,
+        // and - when the drive was a few milliseconds slow at that moment - the closed chunk's before it), each of which the broken drive
+        // held for the 5 s below BEFORE any write of sound could be refused. The drop then came 4.8 s into a 5 s wait, or after it - and
+        // when it came after, the drive had been made well again first, was never dropped at all, and five checks failed (seen once under
+        // the address checker on 30 December 2026; every time with a drive 20 ms slow at the end of a chunk).
+        feed (rec, 0.7, 50);
+        {
+            auto* w = rec.driveWriters()[1].get();
+            const auto writtenInto2 = [&] { return rec.position() - w->lagSamples() > sec (1); };      // (the writer's place is past the first chunk)
+            for (int i = 0; i < 3000 && ! writtenInto2(); ++i) juce::Thread::sleep (10);
+            CHECK (writtenInto2());
+        }
         disk->set (disk->stallIndexMs, backupSession, 5000);         // the drive answers its index write only after 5 s ...
         disk->set (disk->failWrites, backupSession, 1);              // ... and refuses every write
-        feed (rec, 1.5, 50);
-        for (int i = 0; i < 500 && ! rec.drives()[1].dropped; ++i) juce::Thread::sleep (10);
+        feed (rec, 0.8, 50);                                         // (the next write of sound is refused: the drop, at once - and its index write is the call that hangs)
+        for (int i = 0; i < 3000 && ! rec.drives()[1].dropped; ++i) juce::Thread::sleep (10);
         CHECK (rec.drives()[1].dropped);
         disk->set (disk->failWrites, backupSession, 0);              // (the drive is well again; the old writer is still inside its last call)
         const auto t0 = juce::Time::getMillisecondCounter();

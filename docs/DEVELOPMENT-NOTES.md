@@ -2620,6 +2620,45 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.10.1 / fermata:Live 0.10.79 - a recorder test that passed by a fifth of a second (30 December 2026, built with Fable)
+
+**Seen:** `tool-checks live`, address checker, once: five failures in "0.7.1: a dropped drive is not taken on again while its old
+writer is still inside the drive" (`rec.drives()[1].dropped`; "That drive is being written to" where "not answering yet" was
+expected, twice; the closing check on the backup's index). 0 reports of the checker itself. Three reruns, the thread checker and
+the realtime build passed.
+
+**How it was found.** A copy of that one section with the file's own helpers (kept on the build machine, not in the repository),
+the make-believe disk printing every index write and the first refused write against a clock. The passing run:
+
+    192 ms  the first chunk's index write (its end is counted)      192 ms  THE TEST breaks the drive
+    274 ms  a write is REFUSED (the new chunk's WAV header - JUCE's writer does not report that)
+    274 ms  the new chunk's index write begins ... held 5 s ... answers at 5275 ms
+    5277 ms the first piece of sound is refused -> drop(); its index write begins (held 5 s)
+    5279 ms THE TEST sees "dropped", 4824 ms into its wait of 5000 ms (500 x 10 ms)
+
+So the "drop" the section waited for was never the prompt one its comment describes: `DriveWriter::openChunk` ends with
+`writeIndex (true)`, and the broken drive held that first. Every passing run passed with about 0.2 s to spare. And at 192 ms the
+close's own index write and the test's `disk->set` fall in the same millisecond: `waitWritten` watches `index.lastSample`, which
+`closeChunk` raises BEFORE it asks the drive for its free room and writes the index. Let the drive be slow there and the test breaks
+it in between: the close's index write is held 5 s (and fails), the loop's retry is held 5 s (`lastIndexTryMs` is taken before the
+attempt, so a write that took 5 s to fail is tried again at once), and by then the test has set `failWrites` back to 0 - no sound
+is ever refused, the drive is never dropped. With `bytesFree` made 20 ms slow in the copy: 5 failures of 5, the same five lines.
+
+**The mend** is in the test: feed 0.7 s into the second chunk (more than `minWriteSamples`, so the writer opens the chunk and
+writes), wait until the writer's place is past the first chunk (`rec.position() - lagSamples() > 1 s`: sound of the second chunk
+has been written, so `openChunk` and its index write are over and the index is clean), THEN break the drive and feed on. The next
+call to the drive is a write of sound: refused, `drop()` at once, and the drop's own index write is the call that hangs - what the
+section was written to test. The waits are 30 s now, but nothing depends on how long they are.
+
+**What it says about the recorder: nothing new.** A hung index write holds that drive's writer (by design: the index is written
+on the drive's own thread; the ring keeps the sound, and what does not fit is a gap in that drive's index). Two things noticed and
+left alone: (1) `writeIndex`'s two-second back-off counts from the start of an attempt, so a slow failure is retried immediately -
+harmless (the retry is `force == false` only when the index is dirty, and a drive that slow is in trouble anyway), but it is why
+the bad run had two held writes in a row before the forced third; (2) JUCE's WAV writer ignores a failed header write. With
+`RealDisk` that cannot leave a chunk with sound and no header: its stream is a `juce::FileOutputStream`, whose `write` refuses
+everything once one write has failed, so the next piece drops the drive. Only `TestDisk::Stream`, which asks its switches at every
+write, can refuse a header and then take sound.
+
 ## 4.10.0 - the roles of the CPU cores (recording, playing, editing), the CPU cores window, the whole-edit picture on many threads (30 December 2026, built with Fable)
 
 **What four logs said.** Eight late blocks in two minutes of Noise mode playing, all alike: 12 - 17 ms for a 10.7 ms block (1024 at

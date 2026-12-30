@@ -591,3 +591,5 @@ copies it like everything else, which is fine.
     project): `cpuReservePlaying`, `cpuWorkPlaying`, `cpuWorkRecording`, `cpuReserveRecBy` - an older fermata ignores them and keeps
     the cores as it always did. Shared files touched: `src/core/CoreReservation.h` / `.cpp`, `Workers.h` (`Busy`), `AudioEngine.h` /
     `.cpp` (`LateBlock`), `SpectralPicture.h`, `SpectralPyramid.h` (`addTracks`); `tests/core_test.cpp`.
+  - Still contract 3 (fermata 4.10.1, fermata:Live 0.10.79): no program code changed in either. One section of
+    `tests/live_recorder_test.cpp` (fermata:Live's recorder: a dropped drive taken on again) was made independent of timing.

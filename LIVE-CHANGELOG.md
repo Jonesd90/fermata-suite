@@ -8,6 +8,35 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.79
+Built 30 December 2026 (the conversation for both programs), with fermata 4.10.1. **A test of the recorder that could fail by timing
+alone now cannot. Nothing in the program changed.**
+
+Asked for on 30 December 2026, after the address checker's run of the recorder's tests failed once (five checks, all in "a dropped
+drive is not taken on again while its old writer is still inside the drive") and passed three times over: "please try the test
+again and try to fix the failure or [at least] understand it better so it can be tripped reliably so we can then fix it".
+
+- **What it was.** The section breaks the backup drive (every write refused, an index write held for 5 s), waits up to 5 s for the
+  drive to be dropped, then makes the drive well again and expects "not answering yet" from taking it on. It broke the drive the
+  moment the first chunk's end was counted - but the writer then still had an index write of its own to make before any sound: the
+  new chunk's (always), and the closed chunk's before it when the drive was a few milliseconds slow at that moment. Each was held for
+  the 5 s. So the refusal of sound that drops the drive came 4.8 s into the 5 s wait at best - a margin of 0.2 s that every passing
+  run had lived on - and 10 s in at worst. When it came after the wait, the drive had already been made well again: nothing was ever
+  refused, the drive was never dropped, and the five checks failed exactly as seen.
+- **Tripped every time:** with the test's drive made 20 ms slow to say how much room it has at the end of a chunk (a copy of the
+  section, on the machine this is built on), the old section fails 5 of 5 runs with the same five lines.
+- **The mend (the test only, `tests/live_recorder_test.cpp`).** The drive is broken once its writer is settled inside the second
+  chunk - the first closed, the second opened and listed, sound of it written - so the next thing the writer asks of the drive is a
+  write of sound. That is refused, the drive is dropped at once, and the one call that hangs is the drop's own index write: what the
+  section always said it was testing. It now takes 5 s instead of 10.
+- **Not a fault of the recorder.** A drive whose index write hangs keeps that drive's writer waiting (its sound stays in the buffer
+  and, past the buffer, is noted as a gap); the other drives and the take go on. That is as designed and is what the section's
+  second half checks. One thing the test's make-believe drive can do that a real one cannot: refuse a file's header and then take
+  its sound - a real file that has refused a write refuses every later one, so the drive is dropped at the next write.
+- The tests: the recorder's tests pass three times running in the plain build; under the address checker five times (0 reports, 0
+  failures - twice of them with three busy loops beside it), under the thread checker (0 reports) and in the realtime build (0
+  reports). The compatibility check and fermata:Live's own check pass.
+
 ## 0.10.78
 Built 30 December 2026 (the conversation for both programs), with fermata 4.10.0. Nothing of fermata:Live's own changed.
 

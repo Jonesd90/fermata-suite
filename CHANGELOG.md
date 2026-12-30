@@ -6,6 +6,23 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.10.1
+Built 30 December 2026 (the conversation for both programs; built with Claude Fable). **Nothing in fermata changed.** The two
+pre-delivery checks that 4.10.0 had not had were run on it: `sandbox-check` passed; in `tool-checks live` one section of
+fermata:Live's recorder tests failed once under the address checker and passed three times over. It was the test, not the recorder:
+it depended on a drive answering within a fifth of a second of a five-second wait. It is mended and the story is in
+`LIVE-CHANGELOG.md` (0.10.79) and in the development notes.
+
+### Checked here
+- `sandbox-check` on 4.10.0: every part passed. `tool-checks live` with the mended test: the address checker (0 reports), the thread checker (0 reports)
+  and the realtime build (0 reports) all pass; the address-checked tests four more times, twice beside three busy loops: pass.
+- The mended section, and a copy of the old one, on a make-believe drive made slow on purpose: the old one fails every time (the
+  same five lines as the one failure seen), the mended one passes with the drive 20 ms, 50 ms, 300 ms and a second slow, with four
+  busy threads beside it, and at three speeds of feeding.
+
+**Not checked here, and why:** nothing in the programs changed, so nothing else was run again (the core tests, the off-screen run
+and the other checks are as 4.10.0 left them). Nothing could be run on Windows.
+
 ## 4.10.0
 Built 30 December 2026 (the conversation for both programs; built with Claude Fable). **The CPU cores get roles - recording, playing,
 editing - and a window of their own in the Project menu that shows what is going on. A mix that plays keeps its own cores, which Noise
