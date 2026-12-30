@@ -335,6 +335,15 @@ inline const std::vector<Line>& fermataLines()
         { "Mastering", "Enter", "In \"Pause before this track\": that pause for the selected track." },
         { "Mastering", "wheel / Ctrl+wheel", "Over the disc: scroll / zoom round the playhead." },
         { "Mastering", "double-click", "A PQ flag: back to its automatic place." },
+        { "Mastering", "", "On the Levels page (4.8.0) the previews play one after another with no gap, each at the level its file will have, and the keys are these:" },
+        { "Mastering", "Space", "Levels page: play, or stop." },
+        { "Mastering", "Up / Down", "Levels page: the piece before / after. While it plays, the sound goes there without stopping (it crosses over in a fiftieth of a second)." },
+        { "Mastering", "F", "Levels page: while it plays, back to the piece you were on before - press it again and again to flip between two pieces." },
+        { "Mastering", "Left / Right", "Levels page: the chosen piece's own level 0.1 dB down / up (heard at once)." },
+        { "Mastering", "Shift+Left / Shift+Right", "Levels page: the chosen piece's own level 0.5 dB down / up." },
+        { "Mastering", "Home", "Levels page: the first piece." },
+        { "Mastering", "click", "Levels page: a piece - go to it (while it plays, without stopping), at the place chosen at the top: its loudest three seconds, the same time into it, or its start." },
+        { "Mastering", "double-click", "Levels page: a piece - play from it. Its level's slider - back to 0 dB." },
 
         // ---------------------------------------------------------------------------------------------------- display organiser
         { "Display Organiser", "Enter", "Arrange: the windows go where the picture shows them." },

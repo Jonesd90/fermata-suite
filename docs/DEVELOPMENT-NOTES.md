@@ -2620,6 +2620,77 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.8.0 - the Levels page: gapless A/B between the previews, and a piece's own level (30 December 2026, built with Fable)
+
+**Three things, each usable without the others.**
+
+**1. The A/B player (`AbPlan`, `PlaybackSession::setAb`: `Playback.h` / `.cpp`).** A third mode of a session, beside the ordinary play
+and the shuttle - `run()` and `pull()` branch to `runAb` / `pullAb` at their top, so no other play goes through a line of it, and the
+engine is not changed (it only ever calls `pull` and reads `trackBuffer (0)`; the session is a `directOut` one).
+- Two rings ("lanes"). One is heard; the reader makes a jump ready in the other while the first goes on being heard, and the audio
+  thread crosses over (20 ms, equal power) when it is ready. That is the whole trick: nothing is ever read on the audio thread, and
+  nothing is heard late or twice.
+- `abWord` = state | heard lane << 2, ONE atomic, so the two threads can never disagree about which lane is whose. Who writes it:
+  the reader 0 -> 1, 1 -> 1 (a newer place), 1 -> 2, and 2 -> 1 by compare-and-swap; the audio thread 2 -> 3 by compare-and-swap, and
+  3 -> 0 with the lanes swapped. A lane is emptied (`fifo.reset()`) only by the reader and only while the audio thread cannot be in
+  it (state 0 or 1, or after the reader won 2 -> 1). Keep those rules and it stays free of races; the address checker has been over it.
+- The start is a jump from silence (state 1 with an empty lane as the heard one): the fade-in costs no code of its own.
+- The level of a piece is never in the rings: `abRead` multiplies as it hands over, by `AbPlan::gains[piece]`, gliding (4 ms time
+  constant). So `setGain` is heard in the same block and the reader never has to read again.
+- `position` counts what the heard lane gave; after each crossing `linearFrom` / `linearTimeline` (the loop-release pair) say where the
+  timeline is, so `getTimelinePosition` and the smooth clock are right for anyone who asks. The page itself reads `AbPlan::now()`.
+- What must be IN a lane before it is taken up: `abPrime` = four driver blocks, never less than 4096 samples or two crossings. That is
+  an amount read, not a time waited: the reader has it in a few ms, and the audio thread takes the lane up at its next block. In the
+  tests a jump is heard one or two 512-sample blocks after it is asked for; with a 1024-sample buffer at 96 kHz expect 10 to 25 ms,
+  then the 20 ms crossing.
+- While a jump is being made ready the reader still tops up the heard lane when it runs low (under a quarter full). Found by the
+  three-thread hammer: with jumps asked for faster than they could be made ready the reader never got back to the heard lane and it
+  ran dry (1142 underruns in 6 s under the thread checker). A drive that takes seconds to wake at the new place is the real-life case.
+- Files are opened as a lane reaches them and closed when neither lane is within a ring's length of them.
+
+**2. A piece's own level (`MasterItem::levelDb`).** A gain on the finished render, in dB, on top of what the level setting gives - the
+rules are in the comment on the field. Where it is applied: `MasterExportJob::executeInner` "3. levels" (peak modes: `own[]`) and
+`planLoudness` (its `levelDb` argument; the gain it returns has the level in it). `makeFilesSpec` (so the listening copies too) and
+`makeDiscSpec` carry it in `MasterJobItem::levelDb`. Not in the render's fingerprint - a level never makes a preview out of date (tested).
+The album's loudness (one gain for all) is now `LoudnessMeter::integratedOf` over every piece's own block powers times its level - not
+one meter fed the pieces end to end. Reason: the page has to show what the export will do, and it can only know each piece on its own;
+and a block made of two pieces' ends is no sound any file has. Measured on three short test pieces: 0.10 LU apart (hard joins, 26 s);
+on an album, hundredths.
+
+**3. The figures (`MasterLevels.h`, header-only) and the page (`MasterLevelsPanel.h`, header-only, included by MasteringWindow.cpp only).**
+- `PieceLevels`: peak, true peak, loudness and the 100 ms hop powers of a render - enough for the loudest three seconds, and for the
+  album under any levels, without the audio. Kept as `<render>.levels` beside the render ("FVL1", then the render's size and time: a
+  render made again is measured again). `MasterRenders::prune` deletes them with a deleted edit's renders.
+- `planLevels` is the page's copy of the export's rules. It calls the export's own `planLoudness`; the peak rules are written out a
+  second time (in dB) - the test "the export gives exactly that" holds the two together: if one is changed, change the other.
+- The page measures on its own thread (low priority), one render at a time; results come back with `callAsync`.
+- What is HEARD is the file's gain, but never more than brings the true peak to full scale: a loudness target can ask for more than
+  that, and it should not be played clipped.
+- A render that is out of date is still shown and played (`lookAtRenders` now keeps its file in `RenderView`), marked. Deliberate: the
+  user's complaint was the waiting; the export always renders afresh what is out of date, so only the page's figures can be stale.
+- View 5 is not saved as the window's page (like 4): `MasteringDef::view` is read as 0..3 by older versions.
+
+**Leads.**
+- The user spoke of a "Keep up to date" key that stops the renderer changing things. There is no key of that name (searched the
+  window's texts): asked on 29 December 2026 which one they meant, no answer yet.
+- The DDP page's Play could use the same player - a click in its timeline would then not stop the play. `AbPlan` is pieces back to back;
+  the disc has pauses and overlaps, so it needs a piece kind for silence (or segments with gaps: `runAb` already renders segments).
+- A level changed is heard at once only because it is a gain on a render. A change in a MIXER still needs a render; to hear that live,
+  the pieces would have to be played through their mixers at once - several mixers' worth of plug-ins running: a different thing.
+- Loudness range (LRA) is a short sum over the hops if it is ever wanted as a column. So is the momentary maximum.
+- "Retain the peak / ignore" is asked at export; the page shows the full gain and marks the file. If that is confusing, the page could
+  show both outcomes.
+- The Atmos file keeps its own level (`atmosGainDb`). If the user wants one level for both, make the Atmos one follow `levelDb`.
+
+**Checks.** Core tests pass (plain, and under asan + ubsan with 0 reports; stress too). rtcheck 0 reports (the engine part
+plays an A/B session inside `AudioEngine::process`). tsan over a three-thread hammer of the A/B player on the rig (`/tmp/abtsan`, not in
+the repository; the same hammer is the last part of the core tests' A/B section, so `tool-checks.sh tsan` covers it when it is run):
+0 reports. compat, live, check-windows-code, keymap pass. Fit: full run 221 windows, 0 problems. Not run: sandbox-check, tool-checks
+live, fuzz, longsession, tsan over all of core_test.
+**The rig.** The check project had no output to render and one edit: the `levels` scene gives it an Ext bus and two more edits, writes a
+preview for each (notes at a loudness of its own) and commits it as the up-to-date render, so the page is looked at full. It is the
+last-but-one scene because it changes the project.
+
 ## 4.7.0 - a whole session imported and sorted into pieces (30 December 2026, built with Fable)
 
 **The model did not change**: a take's `piece` already parts an import into take windows (3.57.x: the names name the pieces). 4.7.0

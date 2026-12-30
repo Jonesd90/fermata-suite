@@ -20,6 +20,7 @@ struct MasterJobItem
     double       editOffsetSeconds = 0.0;   // where the exported file's time 0 sits on the edit's timeline
     double       padBeforeSeconds = 0.0, padAfterSeconds = 0.0;   // 4.5.0: MasterItem's silence before / after (never for a listening copy)
     float        atmosGainDb = 0.0f;                              // 4.5.0: MasterItem::atmosGainDb
+    float        levelDb = 0.0f;                                  // 4.8.0: MasterItem::levelDb - the piece's own level in every stereo file of it
     std::vector<reviewpage::PastLane> history;   // 3.51.0: a listening copy's conversation so far (reviewpage::historyFor): every version's comments
 };
 
@@ -72,7 +73,8 @@ struct LoudnessCheck
     {
         juce::String name;
         double lufs = -100.0, truePeakDb = -100.0;   // as rendered
-        double gainDb = 0.0;                         // the gain the target asks for (per album: the same for all)
+        double gainDb = 0.0;                         // the gain the piece gets: what the target asks for (per album: the same for all) and its own level
+        double levelDb = 0.0;                        // 4.8.0: its own level (MasterItem::levelDb), which is in gainDb
         double peakAtTargetDb = -100.0;              // the true peak with that gain
         double excessDb = 0.0;                       // how far over the ceiling that is (> 0 = this piece is a problem: it needs this much limiting / compression)
     };
@@ -86,9 +88,12 @@ struct LoudnessCheck
     juce::String text() const;
 };
 
-/** The gain (dB) each piece gets for a loudness target, and the problems: the heart of the check (pure, tested). */
+/** The gain (dB) each piece gets for a loudness target, and the problems: the heart of the check (pure, tested).
+    4.8.0, levelDb: each piece's own level (MasterItem::levelDb; none: all 0). lufs and truePeakDb are the pieces AS RENDERED, without it.
+    Per track, a piece gets what brings it to the target and then its level (so it ends that far from the target); per album every piece
+    gets the album's one gain and its level - and albumLufs must then be the album measured WITH the levels in place. */
 LoudnessCheck planLoudness (const std::vector<juce::String>& names, const std::vector<double>& lufs, const std::vector<double>& truePeakDb, double albumLufs,
-                            double targetLufs, double ceilingDbTp, bool perAlbum);
+                            double targetLufs, double ceilingDbTp, bool perAlbum, const std::vector<double>* levelDb = nullptr);
 /** The gains after a decision (1 retain the peak, 2 ignore). */
 std::vector<double> loudnessGains (const LoudnessCheck&, int decision);
 

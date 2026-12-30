@@ -558,3 +558,14 @@ copies it like everything else, which is fine.
   - Still contract 3 (fermata 4.7.0, fermata:Live 0.10.75): nothing new is saved or read. Shared files touched: `src/core/ImportPlan.h`
     / `.cpp` (`ImportSource::recorded`, `guessPieces`, `applyPieceGuess`) - built into fermata:Live with the rest of the core; nothing
     of fermata:Live's calls them (it imports nothing); `tests/core_test.cpp`.
+  - Still contract 3 (fermata 4.8.0, fermata:Live 0.10.76): **a piece's own level, and a play that goes from piece to piece without
+    stopping.** One new key, optional, in a project file's `"mastering"`: on a piece of the list `levelDb` (dB, only when not 0) - the
+    piece's own level in every stereo file made of it. fermata:Live does not read it and keeps it when it saves (rule 3); an older
+    fermata drops it when it saves and writes its files without it. A playback session has a third mode beside the ordinary play and
+    the shuttle (`AbPlan`, `PlaybackSession::setAb`): only fermata's Levels page starts one, no other play goes through its code, and
+    the engine is not changed. With a loudness target and one gain for the album, the album's loudness is now every piece's own
+    400 ms blocks taken together (it was one meter fed the pieces end to end): hundredths of a LU on an album. Beside a preview render
+    there may be a `.levels` file (its measured figures): nothing but fermata's Levels page reads it, and it is made again when
+    missing. Shared files touched: `src/core/Playback.h` / `.cpp`, `Loudness.h` (`hopPowers`, `blockPowers`, `integratedOf`),
+    `MasterDef.h` / `.cpp`, `MasterExport.h` / `.cpp`, `MasterRender.cpp`, new `src/core/MasterLevels.h`; `src/ui/HotKeysLines.h` (the
+    Levels page's keys, in the "Mastering" list - fermata:Live knows them and keeps a change to them); `tests/core_test.cpp`.

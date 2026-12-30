@@ -75,7 +75,7 @@ public:
                 }
         });
         add ("media", [this] { if (app.showMedia) app.showMedia(); });
-        add ("mastering", [this] { if (app.showMastering) app.showMastering(); }, { "Listening copy", "Virtual Master", "DDP", "Atmos", "Full Session Export" });
+        add ("mastering", [this] { if (app.showMastering) app.showMastering(); }, { "Listening copy", "Virtual Master", "DDP", "Levels", "Atmos", "Full Session Export" });
         // 4.7.0: a whole session from another program (Project menu): six files in a folder inside the chosen one, two takes close together
         // and a third a quarter of an hour later - sorted into two pieces by the break
         add ("import-session", [this]
@@ -460,6 +460,72 @@ public:
                     juce::Logger::writeToLog (juce::String ("check: see mixer - kept with the project after Show all: ") + (none ? "nothing hidden, nothing alone: as it should be" : "something still kept: WRONG"));
                 });
             }, { "See mixer", "See mixer", "See mixer" });
+            // 4.8.0: the Exports window's Levels page with previews to measure. Every ticked piece gets a preview of its own length (five
+            // minutes at the most) filled with notes at a loudness of its own, kept as its up-to-date render; the first two pieces get a
+            // level of their own. Looked at twice: the second time the measuring is done.
+            add ("levels", [this]
+            {
+                auto& md = app.project.mastering;
+                RenderParams rp;
+                // (the project of the check has no output to render and one edit: it gets an Ext bus, and two more edits made of the first one's pieces)
+                if (makeRenderParams (app.project, md, rp).isNotEmpty()) app.project.addBus ("Out", true);
+                {
+                    const EditDef* first = nullptr; int filled = 0;
+                    for (auto& e : app.project.edits) if (e != nullptr && ! e->isEmpty()) { if (first == nullptr) first = e.get(); ++filled; }
+                    if (first != nullptr && filled < 3)
+                    {
+                        const auto regions = first->regions; const auto window = first->windowId; const double rate = first->sampleRate;
+                        for (int k = filled; k < 3; ++k)
+                        {
+                            auto& e = app.project.addEdit ("Edit " + juce::String (k + 1), window);
+                            e.sampleRate = rate;
+                            for (size_t i = 0; i < regions.size() && (k == 1 || i == 0); ++i) { auto r = regions[i]; r.id = juce::Uuid(); r.gains.clear(); r.waiting = {}; e.insertRegion (r); }
+                        }
+                    }
+                }
+                app.project.changed();
+                md.sync (app.project.edits);
+                if (makeRenderParams (app.project, md, rp).isEmpty())
+                {
+                    MasterRenders store (MasterRenders::folderFor (app.project));
+                    store.folder().createDirectory();
+                    int k = 0;
+                    for (auto& it : md.items)
+                    {
+                        auto* e = app.project.findEdit (it.editId);
+                        if (e == nullptr || e->isEmpty() || ! it.include) continue;
+                        const double rate = e->sampleRate > 0.0 ? e->sampleRate : 48000.0;
+                        const juce::int64 frames = juce::jlimit ((juce::int64) rate, (juce::int64) (300.0 * rate), masterLengthSamples (*e, md.tailSeconds));
+                        const auto f = store.tempFile (e->id);
+                        f.deleteFile();
+                        {
+                            std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+                            auto w = os != nullptr ? juce::WavAudioFormat().createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (rate).withNumChannels (2).withBitsPerSample (32)
+                                                                                                     .withSampleFormat (juce::AudioFormatWriterOptions::SampleFormat::floatingPoint)) : nullptr;
+                            const double amp = 0.12 + 0.2 * (double) ((k * 5) % 4);
+                            juce::AudioBuffer<float> b (2, (int) rate);
+                            for (juce::int64 pos = 0; w != nullptr && pos < frames; pos += b.getNumSamples())
+                            {
+                                const int n = (int) juce::jmin ((juce::int64) b.getNumSamples(), frames - pos);
+                                for (int i = 0; i < n; ++i)
+                                {
+                                    const double t = (double) (pos + i) / rate, note = std::floor (t / 1.7), in = t - note * 1.7;
+                                    const double hz = 110.0 * std::pow (2.0, std::fmod (note * 7.0 + (double) k * 3.0, 24.0) / 12.0);
+                                    const double env = std::exp (-in * 1.4) * (0.35 + 0.65 * std::abs (std::sin (t * 0.11 + (double) k))) * amp;
+                                    b.setSample (0, i, (float) (env * (0.8 * std::sin (6.283185307 * hz * t) + 0.25 * std::sin (6.283185307 * hz * 3.01 * t))));
+                                    b.setSample (1, i, (float) (env * (0.7 * std::sin (6.283185307 * hz * t + 0.9) + 0.3 * std::sin (6.283185307 * hz * 2.0 * t))));
+                                }
+                                w->writeFromAudioSampleBuffer (b, 0, n);
+                            }
+                        }
+                        store.commit (e->id, masterRenderFingerprint (app.project, *e, rp), rate, frames, f);
+                        it.levelDb = k == 0 ? -1.5f : k == 1 ? 2.0f : 0.0f;
+                        ++k;
+                    }
+                    juce::Logger::writeToLog ("check: levels - " + juce::String (k) + " piece(s) given a preview to measure");
+                }
+                if (app.showMastering) app.showMastering();
+            }, { "Levels", "Levels" });
             add ("channels-panel", [this]
             {
                 for (int count : { 5, 48 })

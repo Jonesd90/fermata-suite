@@ -285,8 +285,218 @@ void PlaybackSession::pullShuttle (int n) noexcept
     clockSeq.fetch_add (1, std::memory_order_release);
 }
 
+// ---------------------------------------------------------------------------------------------------- 4.8.0: gapless A/B (see AbPlan)
+void PlaybackSession::setAb (std::shared_ptr<AbPlan> plan)
+{
+    if (plan == nullptr || plan->pieces.empty() || trackBuf.empty() || trackBuf[0].getNumChannels() < 2) return;      // (not a stereo session: it plays as any session)
+    ab = std::move (plan);
+    for (auto& l : abLane) { for (auto& c : l.ch) c.malloc ((size_t) kRing); l.fifo.reset(); l.done.store (false); l.read = 0; l.live = false; }
+    // the start is a jump from silence: lane 1 is "heard" (empty, never filled), lane 0 is made ready from the start position
+    abLane[0].start.store (startPos); abLane[0].renderPos = startPos;
+    abLane[1].start.store (startPos); abLane[1].renderPos = endPos;
+    abWord.store (1 | (1 << 2), std::memory_order_release);
+    abFadeLen = juce::jmax (16, (int) std::llround (kAbFadeSeconds * sampleRate));
+    abFadePos = 0;
+    // what must be in a lane before it is taken up: four blocks of the driver's (and never less than the crossing itself) - the reader
+    // carries on filling it at once, so this is only what covers the moments until it does
+    abPrime = juce::jlimit (juce::jmax (4096, 2 * abFadeLen), kRing / 4, 4 * maxBlock);
+    abSmooth = (float) (1.0 - std::exp (-1.0 / (0.004 * juce::jmax (1000.0, sampleRate))));
+    abOld.setSize (2, maxBlock); abOld.clear();
+    ab->nowAt.store (startPos, std::memory_order_relaxed);
+    looping = false;
+}
+
+/** The reader of an A/B session. It keeps the heard lane full; when a jump is asked for it empties the other lane, fills it from the
+    place asked for and says so (state 2) once the first moments are there; from then on that lane is the one it keeps full. */
+void PlaybackSession::runAb()
+{
+    auto& plan = *ab;
+    juce::uint32 seqSeen = plan.jumpSeq.load (std::memory_order_acquire);          // (a jump asked for before the start is the start's own place: see AppContext::playAb)
+    while (! threadShouldExit())
+    {
+        const int w = abWord.load (std::memory_order_acquire);
+        int st = w & 3; const int heardLane = w >> 2;
+        if (const auto seq = plan.jumpSeq.load (std::memory_order_acquire); seq != seqSeen)
+        {
+            bool mine = st == 1;                                                    // (still making one ready: nothing has been handed over, so it is simply made again)
+            if (st == 0) { abWord.store (1 | (heardLane << 2), std::memory_order_release); mine = true; }      // (only this thread leaves 0)
+            else if (st == 2) { int expect = w; mine = abWord.compare_exchange_strong (expect, 1 | (heardLane << 2)); }   // (ready but not taken up yet: take it back)
+            if (! mine) { wait (1); continue; }                                     // (the audio thread is crossing to the last one: a few ms)
+            seqSeen = seq;
+            auto& l = abLane[1 - heardLane];
+            const auto t = juce::jlimit ((juce::int64) 0, juce::jmax ((juce::int64) 0, endPos - 1), plan.jumpTarget.load (std::memory_order_relaxed));
+            l.fifo.reset(); l.done.store (false); l.renderPos = t; l.start.store (t, std::memory_order_release);
+            st = 1;
+        }
+        // while a jump is being made ready the lane being heard is not forgotten: when it runs low it gets the next piece first - so a slow
+        // read at the new place (a drive waking up), or jumps asked for faster than they can be made ready, never leave it dry
+        const bool topUp = st == 1 && abLane[heardLane].renderPos < endPos && abLane[heardLane].fifo.getNumReady() < kRing / 4 && abLane[heardLane].fifo.getFreeSpace() >= 8192;
+        auto& l = abLane[st == 0 || topUp ? heardLane : 1 - heardLane];
+        if (topUp) st = 0;                                                         // (this turn is the heard lane's, as in state 0)
+        if (l.renderPos >= endPos)
+        {
+            l.done.store (true, std::memory_order_release);
+            if (st == 1) abWord.store (2 | (heardLane << 2), std::memory_order_release);      // (the very end was asked for: what there is, is ready)
+            else wait (4);
+            continue;
+        }
+        const int space = l.fifo.getFreeSpace();
+        if (space < 2048) { wait (3); continue; }
+        const int n = (int) juce::jmin ((juce::int64) juce::jmin (st == 1 ? 2048 : 8192, space), endPos - l.renderPos);      // (small pieces while a jump waits on it)
+        renderSegments (readers, segments, l.renderPos, n, chunk, scratch, &opener);
+        int s1, z1, s2, z2;
+        l.fifo.prepareToWrite (n, s1, z1, s2, z2);
+        for (int c = 0; c < 2 && c < chunk[0].getNumChannels(); ++c)
+        {
+            if (z1 > 0) juce::FloatVectorOperations::copy (l.ch[c].get() + s1, chunk[0].getReadPointer (c), z1);
+            if (z2 > 0) juce::FloatVectorOperations::copy (l.ch[c].get() + s2, chunk[0].getReadPointer (c) + z1, z2);
+        }
+        l.fifo.finishedWrite (z1 + z2);
+        l.renderPos += z1 + z2;
+        // the files neither lane is at, or about to reach, are closed (a jump back opens them again)
+        for (size_t i = 0; i < segments.size() && i < readers.size(); ++i)
+        {
+            if (readers[i] == nullptr) continue;
+            bool wanted = false;
+            for (auto& ln : abLane) wanted = wanted || (segments[i].end > ln.renderPos - kRing && segments[i].begin < ln.renderPos + kRing);
+            if (! wanted) readers[i].reset();
+        }
+        if (st == 1 && (l.fifo.getNumReady() >= abPrime || l.renderPos >= endPos))
+        {
+            if (l.renderPos >= endPos) l.done.store (true, std::memory_order_release);
+            abWord.store (2 | (heardLane << 2), std::memory_order_release);       // (in 1 only this thread writes the word)
+        }
+    }
+}
+
+/** Audio thread: up to m samples out of a lane into dst at offset, each at its piece's level as it stands now (gliding to it); what the
+    lane does not have is silence. Returns how many it had. */
+int PlaybackSession::abRead (AbLane& l, juce::AudioBuffer<float>& dst, int offset, int m) noexcept
+{
+    int s1, z1, s2, z2;
+    l.fifo.prepareToRead (m, s1, z1, s2, z2);
+    const int got = z1 + z2;
+    for (int c = 0; c < 2; ++c)
+    {
+        if (z1 > 0) dst.copyFrom (c, offset, l.ch[c].get() + s1, z1);
+        if (z2 > 0) dst.copyFrom (c, offset + z1, l.ch[c].get() + s2, z2);
+        if (got < m) dst.clear (c, offset + got, m - got);
+    }
+    l.fifo.finishedRead (got);
+    const auto& pc = ab->pieces;
+    juce::int64 t = l.start.load (std::memory_order_relaxed) + l.read;
+    float g = l.gain;
+    float* a = dst.getWritePointer (0) + offset; float* b = dst.getWritePointer (1) + offset;
+    int i = 0;
+    while (i < got)
+    {
+        while (l.piece + 1 < (int) pc.size() && t >= pc[(size_t) l.piece].begin + pc[(size_t) l.piece].frames) ++l.piece;
+        const juce::int64 left = pc[(size_t) l.piece].begin + pc[(size_t) l.piece].frames - t;       // (to the end of this piece)
+        const int run = (int) juce::jmin ((juce::int64) (got - i), juce::jmax ((juce::int64) 1, left));
+        const float target = ab->gains[(size_t) l.piece].load (std::memory_order_relaxed);
+        if (g == target)
+        {
+            if (g != 1.0f) { juce::FloatVectorOperations::multiply (a + i, g, run); juce::FloatVectorOperations::multiply (b + i, g, run); }
+        }
+        else
+        {
+            for (int k = 0; k < run; ++k) { g += (target - g) * abSmooth; a[i + k] *= g; b[i + k] *= g; }
+            if (std::abs (target - g) < 1.0e-5f) g = target;
+        }
+        i += run; t += run;
+    }
+    l.gain = g; l.read += got;
+    return got;
+}
+
+/** The audio thread of an A/B session (see AbLane for the states). */
+void PlaybackSession::pullAb (int n) noexcept
+{
+    auto& plan = *ab;
+    auto& out = trackBuf[0];
+    int w = abWord.load (std::memory_order_acquire);
+    int st = w & 3, heardLane = w >> 2;
+    if (st == 2)
+    {
+        int expect = w;
+        if (abWord.compare_exchange_strong (expect, 3 | (heardLane << 2)))
+        {
+            st = 3;
+            auto& nl = abLane[1 - heardLane];
+            nl.read = 0; nl.live = true;
+            nl.piece = juce::jmax (0, plan.pieceAt (nl.start.load (std::memory_order_acquire)));
+            nl.gain = plan.gains[(size_t) nl.piece].load (std::memory_order_relaxed);
+            abFadePos = 0;
+            plan.heard.fetch_add (1, std::memory_order_relaxed);
+            if (firstSoundMs.load() <= 0.0) firstSoundMs.store (juce::jmax (0.001, juce::Time::getMillisecondCounterHiRes() - startedMs));
+        }
+        else { st = expect & 3; heardLane = expect >> 2; }                  // (the reader took it back for a newer place: as before)
+    }
+    int made = 0, counted = 0;                                              // samples of this block made, and how many of them the heard lane really had
+    if (st == 3)
+    {
+        auto& ol = abLane[heardLane]; auto& nl = abLane[1 - heardLane];
+        const int m = juce::jmin (n, abFadeLen - abFadePos);
+        abRead (ol, abOld, 0, m);
+        const int gotNew = abRead (nl, out, 0, m);
+        if (gotNew < m && ! nl.done.load (std::memory_order_acquire)) underruns.fetch_add (1);
+        const double step = juce::MathConstants<double>::halfPi / (double) abFadeLen;
+        for (int c = 0; c < 2; ++c)
+        {
+            float* o = out.getWritePointer (c); const float* old = abOld.getReadPointer (c);
+            for (int i = 0; i < m; ++i)
+            {
+                const double x = ((double) (abFadePos + i) + 0.5) * step;
+                o[i] = old[i] * (float) std::cos (x) + o[i] * (float) std::sin (x);
+            }
+        }
+        abFadePos += m; made = m; counted = gotNew;
+        position.fetch_add (gotNew);
+        if (abFadePos >= abFadeLen)
+        {
+            // the lane crossed to is the heard one from here; the timeline runs straight on from where it has got to
+            linearTimeline.store (nl.start.load (std::memory_order_relaxed) + nl.read, std::memory_order_relaxed);
+            linearFrom.store (position.load(), std::memory_order_release);
+            heardLane = 1 - heardLane; st = 0;
+            abWord.store (0 | (heardLane << 2), std::memory_order_release);
+        }
+    }
+    if (made < n)
+    {
+        auto& l = abLane[heardLane];                                        // (st is 0, 1 or 2 here: a crossing that has not ended fills the block)
+        const int want = n - made;
+        const int got = abRead (l, out, made, want);
+        position.fetch_add (got); counted += got;
+        const bool drained = l.done.load (std::memory_order_acquire) && l.fifo.getNumReady() == 0;
+        if (got < want && l.live && ! drained) underruns.fetch_add (1);
+        if (drained && l.live && abWord.load (std::memory_order_acquire) == (0 | (heardLane << 2))) finished = true;       // (not while a jump is on its way)
+    }
+    {
+        const auto& hl = abLane[st == 3 ? 1 - heardLane : heardLane];
+        plan.nowAt.store (hl.live ? hl.start.load (std::memory_order_relaxed) + hl.read : startPos, std::memory_order_relaxed);
+    }
+    const auto now = position.load();
+    clockSeq.fetch_add (1, std::memory_order_acq_rel);
+    clockPos.store (now, std::memory_order_relaxed);
+    clockMs.store (juce::Time::getMillisecondCounterHiRes(), std::memory_order_relaxed);
+    clockBlock.store (counted, std::memory_order_relaxed);
+    clockSeq.fetch_add (1, std::memory_order_release);
+}
+
 void PlaybackSession::start (bool waitForPreload)
 {
+    if (ab != nullptr)                                   // 4.8.0: silent until its first lane is ready (pullAb), then a 20 ms fade-in
+    {
+        startedMs = juce::Time::getMillisecondCounterHiRes();
+        primed.store (true, std::memory_order_release);
+        startThread (juce::Thread::Priority::high);
+        if (waitForPreload)                              // (the tests)
+        {
+            const auto deadline = juce::Time::getMillisecondCounter() + 3000;
+            while ((abWord.load() & 3) == 1 && juce::Time::getMillisecondCounter() < deadline) juce::Thread::sleep (2);
+        }
+        return;
+    }
     if (shuttle != nullptr)                              // 4.2.24: nothing to wait for - it stands still and silent until the dial gives it a speed
     {
         startedMs = juce::Time::getMillisecondCounterHiRes();
@@ -313,6 +523,7 @@ void PlaybackSession::run()
 {
     td::crashreport::nameThisThread (getThreadName());                // (3.17.0: named for the log)
     if (shuttle != nullptr) { runShuttle(); return; }                 // (4.2.24)
+    if (ab != nullptr) { runAb(); return; }                           // (4.8.0)
     // The last moment (1 ms) before the loop's end is faded out here, so going round to the start never clicks (the start has its fade-in in the
     // segments). That faded moment is rendered as a piece of its own and its place in the ring is remembered (tails), so a loop let go of
     // after it was read can have it skipped and read again unfaded.
@@ -417,6 +628,7 @@ void PlaybackSession::pull (int n) noexcept
 {
     n = juce::jmin (n, maxBlock);
     if (shuttle != nullptr) { pullShuttle (n); return; }              // (4.2.24)
+    if (ab != nullptr) { pullAb (n); return; }                        // (4.8.0)
     if (! primed.load (std::memory_order_acquire))
     {
         // a start that did not wait: silence, at the start, until the reader has the first moments ready (or it gives up waiting after 3 s and

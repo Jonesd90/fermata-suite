@@ -347,7 +347,7 @@ void MasterRenders::prune (const std::vector<juce::Uuid>& liveEditIds)
     {
         const juce::Uuid id (it->first);
         if (std::find (liveEditIds.begin(), liveEditIds.end(), id) != liveEditIds.end()) { ++it; continue; }
-        for (int i = 0; i < 2; ++i) slotFile (id, i).deleteFile();
+        for (int i = 0; i < 2; ++i) { slotFile (id, i).deleteFile(); slotFile (id, i).withFileExtension ("levels").deleteFile(); }      // (4.8.0: and what the Levels page kept of it - MasterLevels.h)
         it = m.erase (it); any = true;
     }
     if (any) save (m);

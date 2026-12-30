@@ -170,6 +170,69 @@ struct ShuttleAudio
     }
 };
 
+/** fermata 4.8.0 (asked for on 29 December 2026: "being able to play them with no gaps between so I can hear the loudness and A/B the
+    differences to make the clear decisions about loudness. At the moment switching between them is a bit long"): GAPLESS A/B between
+    finished stereo files - the Mastering window's Levels page. The files lie back to back on the plan's own timeline (piece i is
+    [begin, begin + frames)); a session given this plan (PlaybackSession::setAb) plays along it, and
+
+      - jump (t): the sound carries on from timeline sample t WITHOUT stopping. The reader fills a second ring from there while the
+        first goes on being heard; once the first moments are in it the audio thread crosses from the one to the other over 20 ms
+        (equal power). So a click on another piece is heard a few hundredths of a second later, with no silence between and no click.
+        A jump asked for while one is being made ready replaces it;
+      - setGain (piece, g): that piece's level, heard within one audio block (it glides over a few ms) - never read in with the
+        audio, so what is in the rings does not have to be read again.
+
+    Made on the message thread and shared with the session (which keeps it alive); pieces never change afterwards. */
+struct AbPlan
+{
+    struct Piece { juce::int64 begin = 0, frames = 0; };
+    std::vector<Piece> pieces;
+
+    explicit AbPlan (const std::vector<juce::int64>& framesOfEach)
+        : gains (new std::atomic<float>[juce::jmax ((size_t) 1, framesOfEach.size())])
+    {
+        juce::int64 at = 0;
+        for (size_t i = 0; i < framesOfEach.size(); ++i)
+        {
+            const auto n = juce::jmax ((juce::int64) 0, framesOfEach[i]);
+            pieces.push_back ({ at, n }); at += n;
+            gains[i].store (1.0f);
+        }
+        if (framesOfEach.empty()) gains[0].store (1.0f);
+        total = at;
+    }
+    juce::int64 length() const noexcept { return total; }
+    /** The piece timeline sample t is in (the last one from its end on; -1 when there are none). Allocation-free. */
+    int pieceAt (juce::int64 t) const noexcept
+    {
+        int lo = 0, hi = (int) pieces.size() - 1;
+        if (hi < 0) return -1;
+        while (lo < hi) { const int mid = (lo + hi + 1) / 2; if (pieces[(size_t) mid].begin <= t) lo = mid; else hi = mid - 1; }
+        while (lo + 1 < (int) pieces.size() && pieces[(size_t) lo].frames <= 0) ++lo;        // (an empty piece is nowhere)
+        return lo;
+    }
+    /** Any thread: piece i's level (a plain factor). */
+    void setGain (int i, float g) noexcept { if (juce::isPositiveAndBelow (i, (int) pieces.size())) gains[(size_t) i].store (juce::jlimit (0.0f, 16.0f, g), std::memory_order_relaxed); }
+    float gain (int i) const noexcept { return juce::isPositiveAndBelow (i, (int) pieces.size()) ? gains[(size_t) i].load (std::memory_order_relaxed) : 1.0f; }
+    /** Message thread: carry on from timeline sample t (kept inside the plan). */
+    void jump (juce::int64 t) noexcept
+    {
+        jumpTarget.store (juce::jlimit ((juce::int64) 0, juce::jmax ((juce::int64) 0, total - 1), t), std::memory_order_relaxed);
+        jumpSeq.fetch_add (1, std::memory_order_release);
+    }
+    /** Any thread: the timeline sample of the sound being handed to the driver now (after a jump: the new place as soon as the crossing begins). */
+    juce::int64 now() const noexcept { return nowAt.load (std::memory_order_relaxed); }
+    /** How many jumps have been heard (the crossing begun). */
+    juce::uint32 jumpsHeard() const noexcept { return heard.load (std::memory_order_relaxed); }
+
+private:
+    friend class PlaybackSession;
+    std::unique_ptr<std::atomic<float>[]> gains;
+    juce::int64 total = 0;
+    std::atomic<juce::int64> jumpTarget { 0 }, nowAt { 0 };
+    std::atomic<juce::uint32> jumpSeq { 0 }, heard { 0 };
+};
+
 /** Streams audio from disk (on a background thread, crossfades and all) so the audio thread only copies.
     The engine feeds the result to the mixers in place of the live inputs while it plays. */
 class PlaybackSession : private juce::Thread
@@ -224,6 +287,23 @@ public:
     void setShuttleSpeed (float timesNormal) noexcept { shuttleSpeed.store (juce::jlimit (-kShuttleMost, kShuttleMost, timesNormal), std::memory_order_relaxed); }
     static constexpr float kShuttleMost = 8.0f;           // (the dial asks for 4 at most)
     static constexpr float kShuttleQuietUnder = 1.0f / 16.0f;      // slower than this the sound fades away to nothing at a standstill (a held sample is not a sound)
+
+    // ---- 4.8.0: gapless A/B (see AbPlan) ----
+    /** Before start(): this session - one stereo track, its segments the plan's pieces back to back - is the plan's player: it can be
+        sent anywhere along the plan without a gap (AbPlan::jump) and each piece has its own level, live (AbPlan::setGain). It begins at
+        the session's start position with a 20 ms fade-in, and ends at the end of the last piece. Looping means nothing to it. */
+    void setAb (std::shared_ptr<AbPlan> plan);
+    bool isAb() const noexcept { return ab != nullptr; }
+    /** The tests (which pull faster than any driver, from the thread that pulls): true when pull (n) would not run dry - the lane being
+        heard has n samples or its end, and so has the lane being crossed to. */
+    bool abCanPull (int n) const noexcept
+    {
+        if (ab == nullptr) return true;
+        const int w = abWord.load (std::memory_order_acquire);
+        auto has = [n] (const AbLane& l) { return ! l.live || l.fifo.getNumReady() >= n || l.done.load (std::memory_order_acquire); };
+        return has (abLane[w >> 2]) && ((w & 3) != 3 || has (abLane[1 - (w >> 2)]));
+    }
+    static constexpr double kAbFadeSeconds = 0.020;
 
     // ---- audio thread ----
     /** Moves the next n samples into the track buffers. */
@@ -294,6 +374,35 @@ private:
     void run() override;
     void runShuttle();                                 // (4.2.24) the thread, for a shuttle: reads the stretch into the memory
     void pullShuttle (int n) noexcept;                 // (4.2.24) the audio thread, for a shuttle
+    // ---- 4.8.0: gapless A/B. Two rings ("lanes"): one is heard, the other is where the reader makes a jump ready. abWord holds the
+    // state and which lane is heard, in one word (state | heard << 2), so the two threads always agree on both:
+    //   0 playing      the heard lane is filled and read; the other is nobody's (the reader may empty it for a jump)
+    //   1 making ready the reader fills the other lane from the place asked for (only the reader leaves 0 and 1)
+    //   2 ready        the other lane has its first moments: the audio thread takes it up at its next block (2 -> 3), unless the reader
+    //                  takes it back for a newer place first (2 -> 1) - each by compare-and-swap, so only one of them wins
+    //   3 crossing     the audio thread reads both and crosses over; at the end it makes the other lane the heard one (-> 0)
+    // The session starts in 1 with an empty lane as the heard one: its start is a crossing from silence.
+    struct AbLane
+    {
+        juce::HeapBlock<float> ch[2];
+        juce::AbstractFifo fifo { kRing };
+        std::atomic<juce::int64> start { 0 };          // reader: the timeline sample of the first sample put in since it was emptied
+        std::atomic<bool> done { false };              // reader: it has read to the end of the last piece
+        juce::int64 renderPos = 0;                     // reader: where it reads next
+        juce::int64 read = 0;                          // audio thread: samples taken out since it was taken up
+        int piece = 0;                                 // audio thread: the piece its next sample is in
+        float gain = 1.0f;                             // audio thread: the level the last sample handed over had
+        bool live = false;                             // audio thread: it has been taken up (the lane the session starts on never is)
+    };
+    void runAb();
+    void pullAb (int n) noexcept;
+    int abRead (AbLane&, juce::AudioBuffer<float>& dst, int offset, int m) noexcept;
+    std::shared_ptr<AbPlan> ab;
+    AbLane abLane[2];
+    std::atomic<int> abWord { 0 };
+    int abPrime = 4096, abFadeLen = 960, abFadePos = 0;
+    float abSmooth = 1.0f;
+    juce::AudioBuffer<float> abOld;                    // audio thread: the lane being left, during a crossing
     std::shared_ptr<ShuttleAudio> shuttle;
     std::atomic<float> shuttleSpeed { 0.0f };
     float shuttleNow = 0.0f;                           // audio thread: the speed the last block ended on

@@ -477,11 +477,18 @@ public:
     /** One clip of a disc audition: the edit and where it starts on the disc's timeline. */
     struct DiscPlayItem { juce::Uuid editId = juce::Uuid::null(); double startSeconds = 0.0; };
     /** One finished render (a stereo file made by the Mastering window) and where it starts on the disc's timeline. */
-    struct RenderPlayItem { juce::File file; double startSeconds = 0.0; double rate = 0.0; juce::int64 frames = 0; };
+    struct RenderPlayItem { juce::File file; double startSeconds = 0.0; double rate = 0.0; juce::int64 frames = 0;
+                            float gain = 1.0f; };      // 4.8.0: the piece's own level (MasterItem::levelDb), as a factor
     /** Plays the renders where they sit on the timeline (the pauses are silence; a tail that runs into the next piece is added to it), straight to the
         driver outputs outFirst and outFirst + 1 at unity: no mixer, no gain change. From fromSec to toSec (-1 = to the end of the last one); 'token' goes
         into playInfo.id so the caller knows it is its own playback. */
     juce::String playRenders (const std::vector<RenderPlayItem>& items, double fromSec, double toSec, const juce::Uuid& token, int outFirst);
+    /** 4.8.0 (the Mastering window's Levels page): the renders back to back, in the order given, as ONE play that can be sent to any
+        place in any of them without stopping (AbPlan::jump - the sound crosses over in 20 ms) and in which each has its own level, live
+        (AbPlan::setGain; item.gain to begin with). It begins secondsIn into piece 'piece'. Straight to the driver outputs outFirst and
+        outFirst + 1, no mixer. Every item must be there and at the first one's sample rate (the caller leaves the others out).
+        'plan' comes back for the caller to steer it with; 'token' goes into playInfo.id. An error text, or "". */
+    juce::String playAb (const std::vector<RenderPlayItem>& items, int piece, double secondsIn, const juce::Uuid& token, int outFirst, std::shared_ptr<AbPlan>& plan);
     /** Plays one piece's raw files (no fades, no neighbours) on the timeline of the file's own samples: the trim window's 'play original A / B'.
         The piece is given (4.2.24: the Trim window's own copy of it - where its edit point is now may not be where the project's is). 'dead':
         the sound begins and ends within a millisecond of the two places asked for, without a click ("Play out stream until edit", "Play in

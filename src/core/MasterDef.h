@@ -35,6 +35,17 @@ struct MasterItem
     static constexpr double kMaxPadSeconds = 60.0;
     /** 4.5.0: this piece's level in its ATMOS file (dB, every channel alike; -24 .. +12). The stereo master has its own levels. */
     float        atmosGainDb = 0.0f;
+    /** 4.8.0 (asked for on 29 December 2026: "see all the tracks at once with their relative levels and ... play them with no gaps between
+        so I can hear the loudness and A/B the differences to make the clear decisions about loudness"): this piece's OWN LEVEL in every
+        stereo file made of it - the Virtual Master's, the DDP's, the listening copies' - in dB (kMinLevelDb .. kMaxLevelDb; 0 unless set).
+        A gain on the finished render, never part of the render (changing it re-renders nothing), on top of what "Set the level" gives:
+          - no level set:  the file is the render with this gain;
+          - per track:     the file reaches the target on its own, and then this is added (a piece at -2 ends 2 dB under the target);
+          - per album:     the one gain is worked out with these levels in place (the loudest file, its level included, reaches the
+                           target; the album is measured as the pieces will be).
+        Not the Atmos file's (atmosGainDb is). Set on the Mastering window's Levels page (MasterLevels.h says what the files come to). */
+    float        levelDb = 0.0f;
+    static constexpr float kMinLevelDb = -24.0f, kMaxLevelDb = 12.0f;
 };
 /** 4.5.0: a pad as samples at a rate (the same sum everywhere, so every file of a piece gets the same number). */
 inline juce::int64 padSamples (double seconds, double sampleRate) noexcept

@@ -3247,6 +3247,7 @@ juce::String AppContext::playRenders (const std::vector<RenderPlayItem>& items, 
         const juce::int64 D = (juce::int64) std::llround (it.startSeconds * rate);
         PlaySegment s;
         s.trackIndex = 0; s.file = it.file; s.srcOffset = -D; s.begin = D; s.end = D + it.frames; s.rate = it.rate;
+        if (it.gain != 1.0f) s.gainSteps.push_back ({ D, 0, it.gain, it.gain });       // (4.8.0: the piece's own level)
         segs.push_back (std::move (s));
         endAll = juce::jmax (endAll, D + it.frames);
     }
@@ -3260,6 +3261,41 @@ juce::String AppContext::playRenders (const std::vector<RenderPlayItem>& items, 
     session->directOut = juce::jmax (0, outFirst);
     auto err = engine.startPlayback (std::move (session), false);
     if (err.isEmpty()) playInfo = { PlayInfo::Kind::Other, juce::Uuid::null(), token, (double) a / rate };
+    return err;
+}
+
+juce::String AppContext::playAb (const std::vector<RenderPlayItem>& items, int piece, double secondsIn, const juce::Uuid& token, int outFirst, std::shared_ptr<AbPlan>& plan)
+{
+    PlayStartTimer timing (*this);
+    plan.reset();
+    if (items.empty()) return "There is nothing to play (the renders are not ready)";
+    const double rate = items.front().rate;
+    std::vector<juce::int64> frames;
+    for (auto& it : items)
+    {
+        if (! it.file.existsAsFile() || it.frames <= 0 || it.rate <= 0.0) return "A render is missing: press Render previews";
+        if (std::abs (it.rate - rate) > 0.5) return "The pieces have different sample rates: they cannot be played as one";
+        frames.push_back (it.frames);
+    }
+    auto p = std::make_shared<AbPlan> (frames);
+    std::vector<PlaySegment> segs;
+    for (size_t i = 0; i < items.size(); ++i)
+    {
+        const auto& pc = p->pieces[i];
+        PlaySegment s;
+        s.trackIndex = 0; s.file = items[i].file; s.srcOffset = -pc.begin; s.begin = pc.begin; s.end = pc.begin + pc.frames; s.rate = items[i].rate;
+        segs.push_back (std::move (s));
+        p->setGain ((int) i, items[i].gain);
+    }
+    const int pi = juce::jlimit (0, (int) items.size() - 1, piece);
+    const auto& pc = p->pieces[(size_t) pi];
+    const juce::int64 a = pc.begin + juce::jlimit ((juce::int64) 0, juce::jmax ((juce::int64) 0, pc.frames - 1), (juce::int64) std::llround (juce::jmax (0.0, secondsIn) * rate));
+    noteTransport();
+    auto session = std::make_unique<PlaybackSession> (std::vector<int> { 2 }, std::move (segs), a, p->length(), rate, engine.getMaxBlock());
+    session->directOut = juce::jmax (0, outFirst);
+    session->setAb (p);
+    auto err = engine.startPlayback (std::move (session), false);
+    if (err.isEmpty()) { playInfo = { PlayInfo::Kind::Other, juce::Uuid::null(), token, (double) a / rate }; playInfo.noFollow = true; plan = std::move (p); }
     return err;
 }
 

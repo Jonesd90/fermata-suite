@@ -94,6 +94,8 @@ inline const std::vector<Page>& pages()
           { "ReTimEr" } },
         { "mastering", "Exports and Spectrogram Editing",
           "The Exports window (called Mastering until 3.76.0) is where the finished pieces leave fermata: the masters, the DDP for a CD, the listening copies. "
+          "Its Levels page shows every piece's loudness and true peak side by side, gives each piece a level of its own, and plays the previews with no gap between them: "
+          "click from piece to piece while it plays to compare their loudness.\n"
           "Spectrogram Editing shows one rendered piece: its waveform, its spectrogram and its figures.\n"
           "In the Figures tab, click a figure to go to it: True peak and Sample peak go to that peak, Max. and Min. RMS to that loudest or quietest window; Possibly "
           "clipped samples marks every stretch that has any in red.",

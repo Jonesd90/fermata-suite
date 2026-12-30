@@ -9,6 +9,7 @@
 #include "../src/core/PreampMemory.h"
 #include "../src/core/ImportPlan.h"
 #include "../src/core/MasterExport.h"
+#include "../src/core/MasterLevels.h"
 #include "../src/core/Resampler.h"
 #include "../src/core/RateBridge.h"
 #include <sstream>
@@ -2183,6 +2184,42 @@ int main()
             CHECK (dr[0] < 1e-6 && dr[1] < 1e-6);
             eng.stopPlayback();
             sf.deleteFile();
+        }
+        // 4.8.0: the gapless A/B player through the engine (the Exports window's Levels page): two files back to back on an output pair, a jump
+        // from the one into the other without stopping, and a level changed while it plays - all of it inside the device's callback, so the
+        // realtime check sees it (tools/tool-checks.sh rtcheck: nothing there may wait)
+        {
+            const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory);
+            const juce::File fa = dir.getChildFile ("fermata-ab-a.wav"), fb = dir.getChildFile ("fermata-ab-b.wav");
+            for (int k = 0; k < 2; ++k)
+            {
+                const auto& f = k == 0 ? fa : fb; f.deleteFile();
+                juce::WavAudioFormat wav;
+                std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+                auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (48000.0).withNumChannels (2).withBitsPerSample (24));
+                juce::AudioBuffer<float> sb (2, 96000);
+                for (int i = 0; i < 96000; ++i) { sb.setSample (0, i, k == 0 ? 0.25f : 0.5f); sb.setSample (1, i, k == 0 ? 0.125f : 0.25f); }
+                w->writeFromAudioSampleBuffer (sb, 0, 96000);
+            }
+            auto plan = std::make_shared<AbPlan> (std::vector<juce::int64> { 96000, 96000 });
+            std::vector<PlaySegment> segs;
+            for (int k = 0; k < 2; ++k) { PlaySegment sg; sg.trackIndex = 0; sg.file = k == 0 ? fa : fb; sg.srcOffset = -plan->pieces[(size_t) k].begin; sg.begin = plan->pieces[(size_t) k].begin; sg.end = sg.begin + 96000; segs.push_back (sg); }
+            auto as = std::make_unique<PlaybackSession> (std::vector<int> { 2 }, std::move (segs), 0, plan->length(), 48000.0, eng.getMaxBlock());
+            as->directOut = 2; as->setAb (plan);
+            CHECK (eng.startPlayback (std::move (as)).isEmpty());
+            std::vector<double> ar;
+            juce::Thread::sleep (80); rig.run (eng, 10); rig.run (eng, 20, &ar);
+            CHECK (std::abs (ar[2] - 0.25) < 0.01 && std::abs (ar[3] - 0.125) < 0.01 && ar[0] < 1e-6 && ar[1] < 1e-6 && plan->jumpsHeard() == 1);
+            plan->jump (96000 + 1000);
+            for (int k = 0; k < 500 && plan->jumpsHeard() < 2; ++k) { juce::Thread::sleep (2); rig.run (eng, 1); }
+            juce::Thread::sleep (80); rig.run (eng, 10); rig.run (eng, 20, &ar);
+            CHECK (plan->jumpsHeard() == 2 && std::abs (ar[2] - 0.5) < 0.01 && std::abs (ar[3] - 0.25) < 0.01 && plan->pieceAt (plan->now()) == 1);
+            plan->setGain (1, 0.5f);
+            rig.run (eng, 30); rig.run (eng, 20, &ar);
+            CHECK (std::abs (ar[2] - 0.25) < 0.01 && std::abs (ar[3] - 0.125) < 0.01 && ! eng.playbackFinished());
+            eng.stopPlayback();
+            CHECK (! eng.isPlaying());
+            fa.deleteFile(); fb.deleteFile();
         }
         rig.inGain = 0.5f;
     } ();
@@ -22936,6 +22973,465 @@ int main()
                 CHECK (read[0].recorded == juce::Time (2026, 9, 3, 19, 42, 7, 0, true));
                 CHECK (read[1].recorded.toMilliseconds() == 0);
             }
+        }
+    } ();
+
+    SECTION ("4.8.0 the Levels page: a piece measured once (loudness, true peak, its loudest three seconds, kept beside its render); what the files come to under each level setting with the pieces' own levels; the export gives exactly that; the level saved with the project");
+    [&] ()
+    {
+        const auto dir = tmp.getChildFile ("levels480"); dir.deleteRecursively(); dir.createDirectory();
+        auto db = [] (double g) { return 20.0 * std::log10 (juce::jmax (1.0e-12, g)); };
+        // a stereo 32-bit float file: a 997 Hz tone at 'amp' with, from loudAt for loudFor seconds, 'loud' instead (0: none)
+        auto toneFile = [&dir] (const juce::String& name, double amp, double seconds, double loudAt = 0.0, double loudFor = 0.0, double loud = 0.0)
+        {
+            const auto f = dir.getChildFile (name);
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+            auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (48000.0).withNumChannels (2).withBitsPerSample (32).withSampleFormat (juce::AudioFormatWriterOptions::SampleFormat::floatingPoint));
+            const int n = (int) std::llround (seconds * 48000.0);
+            juce::AudioBuffer<float> b (2, n);
+            for (int i = 0; i < n; ++i)
+            {
+                const double t = (double) i / 48000.0;
+                const double a = loudFor > 0.0 && t >= loudAt && t < loudAt + loudFor ? loud : amp;
+                const float v = (float) (a * std::sin (2.0 * juce::MathConstants<double>::pi * 997.0 * t));
+                b.setSample (0, i, v); b.setSample (1, i, v);
+            }
+            if (w != nullptr) w->writeFromAudioSampleBuffer (b, 0, n);
+            w.reset();
+            return f;
+        };
+        juce::AudioFormatManager fm; fm.registerBasicFormats();
+        auto measureFile = [&fm] (const juce::File& f) { std::unique_ptr<juce::AudioFormatReader> r (fm.createReaderFor (f)); return r != nullptr ? measurePieceLevels (*r) : PieceLevels(); };
+
+        // ---- the meter's hops, and a piece measured
+        const auto fa = toneFile ("a.wav", 0.25, 8.0), fb = toneFile ("b.wav", 0.05, 12.0, 7.0, 3.0, 0.4), fc = toneFile ("c.wav", 0.1, 6.0);
+        const auto A = measureFile (fa), B = measureFile (fb), C = measureFile (fc);
+        CHECK (A.valid() && B.valid() && C.valid() && A.frames == 8 * 48000 && (int) A.hops.size() == 80 && (int) B.hops.size() == 120);
+        CHECK (std::abs (A.peakDb - db (0.25)) < 0.01 && std::abs (A.truePeakDb - db (0.25)) < 0.05);
+        CHECK (std::abs (B.peakDb - db (0.4)) < 0.01);
+        {
+            std::unique_ptr<juce::AudioFormatReader> r (fm.createReaderFor (fa));
+            LoudnessMeter m; m.prepare (48000.0, 2);
+            juce::AudioBuffer<float> b (2, (int) r->lengthInSamples); r->read (&b, 0, (int) r->lengthInSamples, 0, true, true); m.process (b);
+            CHECK (std::abs (m.integratedLufs() - A.lufs) < 1.0e-9 && m.hopPowers().size() == A.hops.size());
+            std::vector<double> blocks; appendBlockPowers (A, 1.0, blocks);
+            CHECK ((int) blocks.size() == m.blockCount() && std::abs (LoudnessMeter::integratedOf (blocks) - A.lufs) < 1.0e-4);       // (the hops are kept as floats)
+            // a 997 Hz tone of amplitude a on both sides reads 20 log10 (a) LUFS (the standard's own check: full scale on both sides is 0.0)
+            CHECK (std::abs (A.lufs - db (0.25)) < 0.2);
+        }
+        {   // the loudest three seconds: where they are, and how loud (the burst at 0.4 on both sides)
+            double at = -1.0; const double sm = shortTermMaxLufs (B, &at);
+            CHECK (std::abs (at - 7.0) <= 0.11 && std::abs (sm - db (0.4)) < 0.2);
+            double atA = -1.0; CHECK (std::abs (shortTermMaxLufs (A, &atA) - A.lufs) < 0.05 && atA >= 0.0);       // (a steady tone: any three seconds)
+            PieceLevels shortOne; shortOne.rate = 48000.0; shortOne.hops = { 0.01f, 0.04f };                       // (shorter than three seconds: taken whole)
+            double atS = -1.0; CHECK (std::abs (shortTermMaxLufs (shortOne, &atS) - LoudnessMeter::toLufs (0.025)) < 1.0e-6 && atS == 0.0);
+            PieceLevels silent; silent.rate = 48000.0; silent.hops.assign (50, 0.0f);
+            CHECK (shortTermMaxLufs (silent) == -100.0 && shortTermMaxLufs (PieceLevels()) == -100.0);
+        }
+        {   // the album as one programme: every piece's own 400 ms blocks taken together (each piece measured on its own meter, with its level
+            // on it) - and near what one meter fed the pieces end to end makes of them, which has a few blocks across the joins as well
+            auto albumBy = [&fm] (const std::vector<juce::File>& files, const std::vector<double>& gains, bool oneMeter)
+            {
+                LoudnessMeter all; all.prepare (48000.0, 2);
+                std::vector<double> blocks;
+                for (size_t i = 0; i < files.size(); ++i)
+                {
+                    std::unique_ptr<juce::AudioFormatReader> r (fm.createReaderFor (files[i]));
+                    juce::AudioBuffer<float> b (2, (int) r->lengthInSamples); r->read (&b, 0, (int) r->lengthInSamples, 0, true, true);
+                    b.applyGain (juce::Decibels::decibelsToGain ((float) gains[i]));
+                    if (oneMeter) all.process (b);
+                    else { LoudnessMeter m; m.prepare (48000.0, 2); m.process (b); for (double p : m.blockPowers()) blocks.push_back (p); }
+                }
+                return oneMeter ? all.integratedLufs() : LoudnessMeter::integratedOf (blocks);
+            };
+            const double plain = albumLufsOf ({ &A, &B, &C }, { 0.0, 0.0, 0.0 }), lev = albumLufsOf ({ &A, &B, &C }, { -6.0, 3.0, 0.0 });
+            CHECK (std::abs (plain - albumBy ({ fa, fb, fc }, { 0.0, 0.0, 0.0 }, false)) < 1.0e-3);
+            CHECK (std::abs (lev - albumBy ({ fa, fb, fc }, { -6.0, 3.0, 0.0 }, false)) < 1.0e-3 && std::abs (lev - plain) > 0.5);
+            std::printf ("   (three short pieces as one programme: %.3f LUFS by their own blocks, %.3f by one meter across the joins)\n", plain, albumBy ({ fa, fb, fc }, { 0.0, 0.0, 0.0 }, true));
+            CHECK (std::abs (plain - albumBy ({ fa, fb, fc }, { 0.0, 0.0, 0.0 }, true)) < 0.3);
+            CHECK (std::abs (albumLufsOf ({ &A }, { 0.0 }) - A.lufs) < 1.0e-4 && std::abs (albumLufsOf ({ &A }, { -4.0 }) - (A.lufs - 4.0)) < 1.0e-4);
+            CHECK (std::abs (albumLufsOf ({ &A, nullptr }, { 0.0, 0.0 }) - A.lufs) < 1.0e-4 && albumLufsOf ({}, {}) == -100.0);
+        }
+        {   // kept beside the render, and only for the render as it is
+            PieceLevels back;
+            CHECK (! readPieceLevels (fa, back));
+            CHECK (writePieceLevels (fa, A) && readPieceLevels (fa, back));
+            CHECK (back.frames == A.frames && back.rate == A.rate && back.lufs == A.lufs && back.truePeakDb == A.truePeakDb && back.peakDb == A.peakDb && back.hops == A.hops);
+            CHECK (levelsFileFor (fa).getFileName() == "a.levels");
+            const auto other = toneFile ("a.wav", 0.2, 5.0);                                   // the render made again: the kept figures are not its own
+            PieceLevels stale; CHECK (other == fa && ! readPieceLevels (fa, stale) && ! stale.valid());
+            levelsFileFor (fa).replaceWithText ("not figures");
+            CHECK (! readPieceLevels (fa, stale));
+            CHECK (! writePieceLevels (dir.getChildFile ("not there.wav"), A) && ! writePieceLevels (fa, PieceLevels()));
+            toneFile ("a.wav", 0.25, 8.0);
+        }
+
+        // ---- what the files come to (figures made up: A -20 LUFS / peak -6, B -30 / -3 with a loud passage, C -26 / -12)
+        {
+            auto piece = [] (double lufs, double tp, double peak) { PieceLevels L; L.rate = 48000.0; L.frames = 480000; L.lufs = lufs; L.truePeakDb = tp; L.peakDb = peak;
+                                                                    L.hops.assign (100, (float) std::pow (10.0, (lufs + 0.691) / 10.0)); return L; };
+            const auto a = piece (-20.0, -5.8, -6.0), b = piece (-30.0, -2.9, -3.0), c = piece (-26.0, -11.9, -12.0);
+            const std::vector<const PieceLevels*> ps { &a, &b, &c };
+            const std::vector<double> own { 0.0, -2.0, 1.5 };
+            MasterExportSettings s; s.normalise = false;
+            auto nearly = [] (const std::vector<double>& g, double x, double y, double z) { return g.size() == 3 && std::abs (g[0] - x) < 1.0e-6 && std::abs (g[1] - y) < 1.0e-6 && std::abs (g[2] - z) < 1.0e-6; };
+            auto P = planLevels (s, ps, own);
+            CHECK (P.complete && nearly (P.gainDb, 0.0, -2.0, 1.5) && nearly (P.lufs, -20.0, -32.0, -24.5) && nearly (P.truePeakDb, -5.8, -4.9, -10.4));
+            s.normalise = true; s.loudnessMode = 0; s.peakDb = -1.0f; s.peakTogether = false;       // each to -1, then its own level
+            P = planLevels (s, ps, own);
+            CHECK (nearly (P.gainDb, 5.0, 0.0, 12.5) && ! P.clips[0] && ! P.clips[1] && P.clips[2]);    // (C: -12 + 12.5 = +0.5 dBFS - it would clip, and says so)
+            s.peakTogether = true;                                                                    // the loudest WITH its level: B at -3 - 2 = -5 -> all get +4 and their own
+            P = planLevels (s, ps, own);
+            CHECK (nearly (P.gainDb, 4.0, 2.0, 5.5) && ! P.clips[0] && ! P.clips[1] && ! P.clips[2]);
+            CHECK (std::abs (b.peakDb + P.gainDb[1] - (-1.0)) < 1.0e-6);
+            s.loudnessMode = 2; s.targetLufs = -23.0f; s.ceilingDbTp = -1.0f; s.peakTogether = false;  // each to -23 LUFS, then its own level
+            P = planLevels (s, ps, own);
+            CHECK (nearly (P.gainDb, -3.0, 5.0, 4.5) && nearly (P.lufs, -23.0, -25.0, -21.5) && ! P.over[0] && P.over[1] && ! P.over[2]);      // (B: -2.9 + 5 = +2.1 dBTP: over the ceiling)
+            s.peakTogether = true;                                                                    // one gain: the album with the levels on it comes to -23
+            P = planLevels (s, ps, own);
+            CHECK (P.complete && std::abs (P.albumLufs - (-23.0)) < 1.0e-6);
+            CHECK (std::abs ((P.gainDb[1] - P.gainDb[0]) - (-2.0)) < 1.0e-9 && std::abs ((P.gainDb[2] - P.gainDb[0]) - 1.5) < 1.0e-9);
+            s.loudnessMode = 1;                                                                       // EBU R 128: -23 / -1 whatever the own target says
+            s.targetLufs = -9.0f; CHECK (std::abs (planLevels (s, ps, own).albumLufs - (-23.0)) < 1.0e-6);
+            CHECK (! planLevels (s, { &a, nullptr }, own).complete && ! planLevels (s, { &a, &b, &c, nullptr }, own).complete);
+            PieceLevels notMeasured; CHECK (! planLevels (s, { &notMeasured }, { 0.0 }).complete && planLevels (s, {}, {}).complete);
+            // the planner of the export itself: the own level is in the gain, on top per track, beside the album's gain per album
+            const std::vector<double> lv { 0.0, -2.0 };
+            auto t = planLoudness ({ "a", "b" }, { -30.0, -20.0 }, { -12.0, -4.0 }, -24.0, -16.0, -1.0, false, &lv);
+            CHECK (t.pieces[0].gainDb == 14.0 && t.pieces[1].gainDb == 2.0 && t.pieces[1].levelDb == -2.0 && t.pieces[1].peakAtTargetDb == -2.0 && t.problems() == 1);
+            auto al = planLoudness ({ "a", "b" }, { -30.0, -20.0 }, { -12.0, -4.0 }, -24.0, -16.0, -1.0, true, &lv);
+            CHECK (al.pieces[0].gainDb == 8.0 && al.pieces[1].gainDb == 6.0 && al.text().contains ("its own level -2.0 dB"));
+            // the settings of each kind of file
+            MasteringDef d; d.vm.normalise = true; d.vm.loudnessMode = 2; d.vm.targetLufs = -14.0f; d.vm.formNormalise = true; d.vm.formLoudnessMode = 1; d.vm.formTogether = true;
+            d.ddp.normalise = true; d.ddp.peakDb = -0.3f; d.ddp.peakTogether = true;
+            CHECK (levelSettingOf (d, 0).wantedLufs() == -14.0f && levelSettingOf (d, 2).wantedLufs() == -23.0f && levelSettingOf (d, 2).peakTogether);
+            CHECK (levelSettingOf (d, 1).loudnessMode == 0 && levelSettingOf (d, 1).peakDb == -0.3f && levelSettingOf (d, 1).peakTogether && ! levelSettingOf (d, 3).normalise);
+            CHECK (levelSettingText (levelSettingOf (d, 1), true).contains ("-0.3 dBFS") && levelSettingText (levelSettingOf (d, 1), true).contains ("whole disc"));
+            CHECK (levelSettingText (levelSettingOf (d, 3), false).startsWith ("No level is set"));
+        }
+
+        // ---- the export gives what the plan says: a project of three pieces, through its mixer
+        {
+            Project mp; mp.projectFile = dir.getChildFile ("LevelsTest.fermata");
+            mp.setInputCount (2); mp.setOutputCount (2); mp.tracks.clear();
+            const auto tid = mp.addTrack ("mics", TrackFormat::Stereo, 0).id;
+            mp.retireAllMixers();
+            const auto bus = mp.addBus ("Out", true).id;
+            auto& mx = mp.addMixer ("Processing");
+            mp.setSendLevel (mx, tid, bus, 0.0f);
+            for (auto& t : mp.tracks) { t.setArmed (false); t.setMonitor (Monitor::Session); }
+            std::vector<juce::Uuid> ids;
+            const juce::File srcs[3] = { fa, fb, fc }; const double lens[3] = { 8.0, 12.0, 6.0 };
+            for (int k = 0; k < 3; ++k)
+            {
+                auto& ed = mp.addEdit ("Piece " + juce::String (k + 1), juce::Uuid::null());
+                EditRegion r; r.windowId = juce::Uuid::null(); r.takeId = juce::Uuid(); r.srcIn = 0; r.srcOut = (juce::int64) (lens[k] * 48000.0); r.sampleRate = 48000.0;
+                r.takeName = "00" + juce::String (k + 1); r.sourceLength = r.srcOut;
+                RegionFile rf; rf.trackId = tid; rf.trackName = "mics"; rf.file = srcs[k]; rf.numChannels = 2; r.files.push_back (rf);
+                ed.insertRegion (r);
+                ids.push_back (ed.id);
+            }
+            mp.mastering.sync (mp.edits);
+            auto& vm = mp.mastering.vm;
+            vm.folder = dir.getChildFile ("out").getFullPathName(); vm.format = MasterFormat::Wav; vm.sampleRate = 0.0; vm.bitDepth = 32; vm.dither = DitherMode::Off; vm.numberFiles = true;
+            auto run = [&] (std::vector<PieceLevels>& got, MasterExportResult* resOut = nullptr)
+            {
+                got.clear();
+                juce::File (vm.folder).deleteRecursively();
+                MasterJobSpec spec;
+                const auto e = makeFilesSpec (mp, mp.mastering, spec);
+                if (e.isNotEmpty()) { std::printf ("   (spec: %s)\n", e.toRawUTF8()); return false; }
+                spec.loudnessDecision = 2;                                                    // (a piece over the ceiling gets its full gain: the plan's figure)
+                MasterExportJob job (mp, spec, nullptr, false); auto res = job.execute();
+                if (res.error.isNotEmpty()) { std::printf ("   (export: %s)\n", res.error.toRawUTF8()); return false; }
+                for (auto& f : res.files) got.push_back (measureFile (juce::File (f)));
+                if (resOut != nullptr) *resOut = res;
+                return got.size() == 3;
+            };
+            // as rendered: no level set, no own levels
+            vm.normalise = false;
+            std::vector<PieceLevels> raw, out;
+            CHECK (run (raw));
+            if (raw.size() == 3)
+            {
+                CHECK (std::abs (raw[0].peakDb - db (0.25)) < 0.05 && std::abs (raw[1].peakDb - db (0.4)) < 0.05 && std::abs (raw[2].peakDb - db (0.1)) < 0.05);
+                const std::vector<const PieceLevels*> ps { &raw[0], &raw[1], &raw[2] };
+                const std::vector<double> own { 1.5, -2.0, 0.0 };
+                for (int k = 0; k < 3; ++k) mp.mastering.findItem (ids[(size_t) k])->levelDb = (float) own[(size_t) k];
+                auto agrees = [&] (const char* what, double tol = 0.03)
+                {
+                    const auto P = planLevels (vm, ps, own);
+                    bool ok = P.complete && out.size() == 3;
+                    for (size_t k = 0; ok && k < 3; ++k)
+                        ok = std::abs (out[k].peakDb - (raw[k].peakDb + P.gainDb[k])) < tol && std::abs (out[k].lufs - P.lufs[k]) < tol && std::abs (out[k].truePeakDb - P.truePeakDb[k]) < tol + 0.02;
+                    if (ok) ok = std::abs (albumLufsOf ({ &out[0], &out[1], &out[2] }, { 0.0, 0.0, 0.0 }) - P.albumLufs) < tol + 0.02;
+                    if (! ok && out.size() == 3)
+                        for (size_t k = 0; k < 3; ++k) std::printf ("   (%s, piece %d: file peak %.3f lufs %.3f tp %.3f; plan gain %.3f lufs %.3f tp %.3f)\n", what, (int) k + 1,
+                                                                    out[k].peakDb, out[k].lufs, out[k].truePeakDb, P.gainDb[k], P.lufs[k], P.truePeakDb[k]);
+                    return ok;
+                };
+                CHECK (run (out) && agrees ("no level set"));
+                CHECK (std::abs (out[0].peakDb - (raw[0].peakDb + 1.5)) < 0.02 && std::abs (out[1].peakDb - (raw[1].peakDb - 2.0)) < 0.02 && std::abs (out[2].peakDb - raw[2].peakDb) < 0.02);
+                vm.normalise = true; vm.loudnessMode = 0; vm.peakDb = -3.0f; vm.peakTogether = false;
+                CHECK (run (out) && agrees ("peak, each on its own"));
+                CHECK (std::abs (out[0].peakDb - (-1.5)) < 0.02 && std::abs (out[1].peakDb - (-5.0)) < 0.02 && std::abs (out[2].peakDb - (-3.0)) < 0.02);
+                vm.peakTogether = true;
+                CHECK (run (out) && agrees ("peak, one gain"));
+                CHECK (std::abs (juce::jmax (out[0].peakDb, out[1].peakDb, out[2].peakDb) - (-3.0)) < 0.02);                    // the loudest of them is at the peak
+                CHECK (std::abs ((out[0].peakDb - out[2].peakDb) - (raw[0].peakDb - raw[2].peakDb + 1.5)) < 0.03);             // and the balance is the renders' and the levels'
+                vm.loudnessMode = 2; vm.targetLufs = -24.0f; vm.ceilingDbTp = -1.0f; vm.peakTogether = false;
+                MasterExportResult res;
+                CHECK (run (out, &res) && agrees ("loudness, each on its own"));
+                CHECK (std::abs (out[0].lufs - (-22.5)) < 0.1 && std::abs (out[1].lufs - (-26.0)) < 0.1 && std::abs (out[2].lufs - (-24.0)) < 0.1);
+                CHECK (res.report.contains ("its own level +1.5 dB") && res.report.contains ("its own level -2.0 dB"));
+                vm.peakTogether = true;
+                CHECK (run (out) && agrees ("loudness, one gain"));
+                CHECK (std::abs (albumLufsOf ({ &out[0], &out[1], &out[2] }, { 0.0, 0.0, 0.0 }) - (-24.0)) < 0.02);
+                CHECK (std::abs ((out[0].lufs - out[2].lufs) - (raw[0].lufs - raw[2].lufs + 1.5)) < 0.03);
+                // with no own levels the export is what it always was: one gain brings the album as rendered to the target
+                for (auto& id : ids) mp.mastering.findItem (id)->levelDb = 0.0f;
+                CHECK (run (out));
+                if (out.size() == 3) CHECK (std::abs ((out[0].lufs - out[2].lufs) - (raw[0].lufs - raw[2].lufs)) < 0.03 && std::abs (albumLufsOf ({ &out[0], &out[1], &out[2] }, { 0.0, 0.0, 0.0 }) - (-24.0)) < 0.02);
+                // the disc and the listening copies carry the piece's level too; the Atmos file has its own
+                mp.mastering.findItem (ids[1])->levelDb = -4.5f;
+                mp.mastering.ddp.folder = dir.getChildFile ("disc").getFullPathName();
+                MasterJobSpec ds, fs;
+                CHECK (makeDiscSpec (mp, mp.mastering, ds).isEmpty() && ds.items.size() == 3 && ds.items[0].levelDb == 0.0f && ds.items[1].levelDb == -4.5f);
+                CHECK (makeFormsSpec (mp, mp.mastering, fs).isEmpty() && fs.items.size() == 3 && fs.items[1].levelDb == -4.5f && fs.items[1].atmosGainDb == 0.0f);
+            }
+            // saved with the project, only when set, kept inside its limits
+            {
+                for (auto& id : ids) mp.mastering.findItem (id)->levelDb = 0.0f;
+                auto v = mp.mastering.toVar();
+                CHECK (! juce::JSON::toString (v).contains ("levelDb"));
+                mp.mastering.findItem (ids[0])->levelDb = -3.5f; mp.mastering.findItem (ids[2])->levelDb = 2.25f;
+                v = mp.mastering.toVar();
+                MasteringDef back; back.fromVar (v);
+                CHECK (back.findItem (ids[0]) != nullptr && back.findItem (ids[0])->levelDb == -3.5f && back.findItem (ids[1])->levelDb == 0.0f && back.findItem (ids[2])->levelDb == 2.25f);
+                auto text = juce::JSON::toString (v).replace ("-3.5", "-300.0").replace ("2.25", "99.0");
+                MasteringDef wild; wild.fromVar (juce::JSON::parse (text));
+                CHECK (wild.findItem (ids[0])->levelDb == MasterItem::kMinLevelDb && wild.findItem (ids[2])->levelDb == MasterItem::kMaxLevelDb);
+                // a change of level is no change of the render: its fingerprint is the same
+                RenderParams rp;
+                CHECK (makeRenderParams (mp, mp.mastering, rp).isEmpty());
+                const auto fp0 = masterRenderFingerprint (mp, *mp.findEdit (ids[0]), rp);
+                mp.mastering.findItem (ids[0])->levelDb = 6.0f;
+                CHECK (masterRenderFingerprint (mp, *mp.findEdit (ids[0]), rp) == fp0);
+            }
+        }
+    } ();
+
+    SECTION ("4.8.0 gapless A/B: finished files back to back played as one, sent anywhere along them without a gap (a 20 ms crossing), each piece at its own level, live");
+    [&] ()
+    {
+        const auto dir = tmp.getChildFile ("ab480"); dir.deleteRecursively(); dir.createDirectory();
+        // three stereo files, each one steady value (left; the right is half of it): what is heard says which piece it is
+        auto constFile = [&dir] (const juce::String& name, float value, int frames)
+        {
+            const auto f = dir.getChildFile (name);
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+            auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (48000.0).withNumChannels (2).withBitsPerSample (32).withSampleFormat (juce::AudioFormatWriterOptions::SampleFormat::floatingPoint));
+            juce::AudioBuffer<float> b (2, frames);
+            for (int i = 0; i < frames; ++i) { b.setSample (0, i, value); b.setSample (1, i, value * 0.5f); }
+            if (w != nullptr) w->writeFromAudioSampleBuffer (b, 0, frames);
+            w.reset();
+            return f;
+        };
+        const float vals[3] = { 0.5f, 0.25f, 0.125f };
+        const std::vector<juce::int64> frames { 4 * 48000, 5 * 48000 + 123, 3 * 48000 };
+        const juce::File files[3] = { constFile ("a.wav", vals[0], (int) frames[0]), constFile ("b.wav", vals[1], (int) frames[1]), constFile ("c.wav", vals[2], (int) frames[2]) };
+
+        {   // the plan on its own
+            AbPlan p (frames);
+            CHECK (p.length() == frames[0] + frames[1] + frames[2] && p.pieces[1].begin == frames[0] && p.pieces[2].begin == frames[0] + frames[1]);
+            CHECK (p.pieceAt (0) == 0 && p.pieceAt (frames[0] - 1) == 0 && p.pieceAt (frames[0]) == 1 && p.pieceAt (p.length() - 1) == 2 && p.pieceAt (p.length() + 99) == 2 && p.pieceAt (-5) == 0);
+            p.setGain (1, 0.5f); p.setGain (7, 3.0f); p.setGain (2, 99.0f);
+            CHECK (p.gain (0) == 1.0f && p.gain (1) == 0.5f && p.gain (2) == 16.0f && p.gain (7) == 1.0f);
+            AbPlan none ({}); CHECK (none.length() == 0 && none.pieceAt (0) == -1 && none.gain (0) == 1.0f);
+            AbPlan gap ({ 100, 0, 50 }); CHECK (gap.pieceAt (99) == 0 && gap.pieceAt (100) == 2 && gap.pieceAt (149) == 2);
+        }
+
+        const int block = 512, fade = (int) std::llround (PlaybackSession::kAbFadeSeconds * 48000.0);
+        struct Player
+        {
+            std::shared_ptr<AbPlan> plan; std::unique_ptr<PlaybackSession> s; std::vector<float> left, right; int block = 512;
+            void pull (int n)
+            {
+                for (int tries = 0; tries < 3000 && ! s->abCanPull (n); ++tries) juce::Thread::sleep (1);
+                s->pull (n);
+                const auto& b = s->trackBuffer (0);
+                left.insert (left.end(), b.getReadPointer (0), b.getReadPointer (0) + n); right.insert (right.end(), b.getReadPointer (1), b.getReadPointer (1) + n);
+            }
+            void pullSeconds (double sec) { for (int k = 0; k < (int) (sec * 48000.0 / block); ++k) pull (block); }
+            /** Asks for a jump and pulls until it is heard; returns how many samples went by first (-1: never). */
+            int jump (juce::int64 t)
+            {
+                const auto h0 = plan->jumpsHeard(); const auto at = left.size();
+                plan->jump (t);
+                for (int k = 0; k < 4000 && plan->jumpsHeard() == h0; ++k) { juce::Thread::sleep (1); pull (block); }
+                return plan->jumpsHeard() != h0 ? (int) (left.size() - at) : -1;
+            }
+        };
+        auto make = [&] (juce::int64 from)
+        {
+            Player P; P.block = block;
+            P.plan = std::make_shared<AbPlan> (frames);
+            std::vector<PlaySegment> segs;
+            for (size_t i = 0; i < 3; ++i)
+            {
+                PlaySegment sg; sg.trackIndex = 0; sg.file = files[i]; sg.rate = 48000.0;
+                sg.srcOffset = -P.plan->pieces[i].begin; sg.begin = P.plan->pieces[i].begin; sg.end = sg.begin + P.plan->pieces[i].frames;
+                segs.push_back (sg);
+            }
+            P.s = std::make_unique<PlaybackSession> (std::vector<int> { 2 }, std::move (segs), from, P.plan->length(), 48000.0, block);
+            P.s->directOut = 0; P.s->setAb (P.plan);
+            CHECK (P.s->isAb() && P.s->open().isEmpty());
+            P.s->start (true);
+            return P;
+        };
+        auto isVal = [] (float x, float v) { return std::abs (x - v) < 1.0e-6f; };
+
+        {   // from the start: a 20 ms fade-in, then piece 1, on into piece 2 without a gap; the right side is the file's own
+            auto P = make (0);
+            P.pullSeconds (4.5);
+            const auto& L = P.left;
+            CHECK (std::abs (L[0]) < 0.01f && isVal (L[(size_t) fade], vals[0]));
+            bool rising = true; for (int i = 1; i < fade; ++i) rising = rising && L[(size_t) i] >= L[(size_t) i - 1] - 1.0e-7f && L[(size_t) i] <= vals[0] + 1.0e-6f;
+            CHECK (rising);
+            bool exact = true;
+            for (size_t i = (size_t) fade; i < L.size(); ++i) exact = exact && isVal (L[i], (juce::int64) i < frames[0] ? vals[0] : vals[1]) && isVal (P.right[i], L[i] * 0.5f);
+            CHECK (exact && P.s->getUnderruns() == 0 && ! P.s->isFinished());
+            CHECK (P.plan->now() == (juce::int64) L.size() && P.s->getTimelinePosition() == (juce::int64) L.size());
+
+            // a jump into piece 3: heard a few blocks later, crossing over 20 ms with never a silent sample, then exactly piece 3 from the place asked for
+            const juce::int64 target = P.plan->pieces[2].begin + 48000;
+            const auto before = L.size();
+            const int waited = P.jump (target);
+            CHECK (waited >= 0 && waited <= 48000);
+            std::printf ("   (a jump was heard %d samples - %.0f ms of sound - after it was asked for)\n", waited, waited / 48.0);
+            P.pullSeconds (0.5);
+            size_t firstOther = 0, lastOther = 0; int others = 0; bool noSilence = true, inRange = true;
+            for (size_t i = before; i < L.size(); ++i)
+            {
+                noSilence = noSilence && std::abs (L[i]) > 0.1f;
+                if (! isVal (L[i], vals[1]) && ! isVal (L[i], vals[2])) { if (others++ == 0) firstOther = i; lastOther = i; inRange = inRange && L[i] > vals[2] - 1.0e-6f && L[i] < 0.2796f; }
+            }
+            CHECK (noSilence && inRange && others >= fade - 4 && others <= fade && (int) (lastOther - firstOther) < fade);
+            CHECK (isVal (L[firstOther - 1], vals[1]) && isVal (L.back(), vals[2]) && P.s->getUnderruns() == 0);
+            // the crossing is equal power: half way, both at 0.7071
+            { const float mid = L[firstOther + (size_t) fade / 2 - 1]; CHECK (std::abs (mid - (vals[1] + vals[2]) * 0.70711f) < 0.002f); }
+            // the place: the first sample of the crossing is the target's own
+            const juce::int64 sinceCross = (juce::int64) (L.size() - (firstOther - 1)) - 1;
+            CHECK (std::abs ((double) (P.plan->now() - (target + sinceCross))) <= 2.0 && std::abs ((double) (P.s->getTimelinePosition() - P.plan->now())) <= 1.0);
+
+            // a piece's level, live: heard at once, gliding (no step bigger than the glide's own), settling on the new level; another piece's level changes nothing
+            const auto g0 = L.size();
+            P.plan->setGain (2, 0.5f); P.plan->setGain (0, 0.1f);
+            P.pullSeconds (0.25);
+            float biggest = 0.0f; bool falling = true;
+            for (size_t i = g0 + 1; i < L.size(); ++i) { biggest = juce::jmax (biggest, std::abs (L[i] - L[i - 1])); falling = falling && L[i] <= L[i - 1] + 1.0e-7f; }
+            CHECK (L[g0] < vals[2] && L[g0] > vals[2] * 0.99f && falling && biggest < vals[2] * 0.5f * 0.006f && isVal (L.back(), vals[2] * 0.5f));
+            CHECK (isVal (P.right.back(), vals[2] * 0.25f));
+
+            // back into piece 1 (its level is 0.1 now): the new piece is heard at its own level from its first sample
+            const auto b2 = L.size();
+            CHECK (P.jump (48000) >= 0);
+            P.pullSeconds (0.3);
+            CHECK (isVal (L.back(), vals[0] * 0.1f));
+            bool between = true; for (size_t i = b2; i < L.size(); ++i) between = between && L[i] > 0.049f && L[i] < 0.0885f;       // (0.0625 cos + 0.05 sin: 0.08 at the most)
+            CHECK (between && P.s->getUnderruns() == 0);
+            P.plan->setGain (0, 1.0f); P.pullSeconds (0.2);
+            CHECK (isVal (L.back(), vals[0]));
+
+            // two jumps at once: the second replaces the first - one crossing, to the second place
+            const auto h0 = P.plan->jumpsHeard();
+            P.plan->jump (P.plan->pieces[2].begin + 100);
+            P.plan->setGain (2, 1.0f);
+            const int w2 = P.jump (P.plan->pieces[1].begin + 2 * 48000);
+            P.pullSeconds (0.3);
+            CHECK (w2 >= 0 && isVal (L.back(), vals[1]) && P.plan->jumpsHeard() - h0 <= 2);
+            CHECK (P.plan->pieceAt (P.plan->now()) == 1 && std::abs ((double) (P.plan->now() - (P.plan->pieces[1].begin + 2 * 48000))) < 0.5 * 48000.0);
+
+            // to just before the end of the last piece: it plays out to the end, and the session has finished - not before
+            const auto e0 = L.size();
+            CHECK (P.jump (P.plan->length() - 4000) >= 0 && ! P.s->isFinished());
+            for (int k = 0; k < 40 && ! P.s->isFinished(); ++k) P.pull (block);
+            CHECK (P.s->isFinished() && P.s->getUnderruns() == 0);
+            int tail = 0; for (size_t i = e0; i < L.size(); ++i) if (isVal (L[i], vals[2])) ++tail;
+            CHECK (tail >= 4000 - fade && tail <= 4000 && L.back() == 0.0f);
+        }
+        {   // begun in the middle of a piece, and a jump asked for before the first sound: it starts at the place asked for last
+            auto P = make (frames[0] + 1000);
+            P.pullSeconds (0.2);
+            CHECK (isVal (P.left.back(), vals[1]) && P.plan->now() == frames[0] + 1000 + (juce::int64) P.left.size());
+            auto Q = make (0);
+            Q.plan->jump (Q.plan->pieces[2].begin);
+            for (int k = 0; k < 600 && (Q.plan->jumpsHeard() == 0 || Q.plan->pieceAt (Q.plan->now()) != 2); ++k) { juce::Thread::sleep (1); Q.pull (block); }
+            Q.pullSeconds (0.2);
+            CHECK (isVal (Q.left.back(), vals[2]) && Q.s->getUnderruns() == 0 && Q.plan->pieceAt (Q.plan->now()) == 2);
+        }
+        {   // hammered from three sides for a second and a half, twice: one thread pulls as the driver would, one sends it about and changes
+            // levels as the page would, the reader reads. Never a gap after the first sound, never a sample that is not the pieces', never a
+            // lane run dry - also when jumps are asked for faster than they can be made ready (the second round). This is what the address
+            // and thread checkers are run over (tools/tool-checks.sh asan / tsan).
+            for (int round = 0; round < 2; ++round)
+            {
+                auto plan = std::make_shared<AbPlan> (frames);
+                std::vector<PlaySegment> segs;
+                for (size_t i = 0; i < 3; ++i) { PlaySegment sg; sg.trackIndex = 0; sg.file = files[i]; sg.rate = 48000.0; sg.srcOffset = -plan->pieces[i].begin; sg.begin = plan->pieces[i].begin; sg.end = sg.begin + plan->pieces[i].frames; segs.push_back (sg); }
+                const int blk = round == 0 ? 1024 : 64;
+                auto s = std::make_unique<PlaybackSession> (std::vector<int> { 2 }, std::move (segs), 0, plan->length(), 48000.0, blk);
+                s->directOut = 0; s->setAb (plan);
+                CHECK (s->open().isEmpty());
+                s->start (false);
+                std::atomic<bool> stop { false };
+                std::atomic<long> bad { 0 }, silent { 0 };
+                std::thread audio ([&]
+                {
+                    bool begun = false;
+                    while (! stop.load())
+                    {
+                        s->pull (blk);
+                        const auto& b = s->trackBuffer (0);
+                        for (int i = 0; i < blk; ++i)
+                        {
+                            const float x = b.getSample (0, i);
+                            if (! (x >= 0.0f && x <= 1.07f)) bad.fetch_add (1);                    // (0.75 at the most; 1.414 times that at the middle of a crossing between two places of one piece)
+                            if (x != 0.0f) begun = true; else if (begun) silent.fetch_add (1);     // (silence before the first sound is the start; after it, a gap)
+                        }
+                        std::this_thread::sleep_for (std::chrono::microseconds (blk * 15));        // (a little faster than a driver)
+                    }
+                });
+                std::thread page ([&]
+                {
+                    juce::Random r (5 + round);
+                    while (! stop.load())
+                    {
+                        plan->jump ((juce::int64) (r.nextDouble() * (double) (plan->length() - 48000)));
+                        plan->setGain (r.nextInt (3), 0.5f + r.nextFloat());
+                        (void) plan->now(); (void) s->getTimelinePosition(); (void) s->getSmoothPositionSeconds(); (void) s->isFinished();
+                        std::this_thread::sleep_for (std::chrono::microseconds (round == 1 ? 200 + r.nextInt (800) : 3000 + r.nextInt (30000)));
+                    }
+                });
+                juce::Thread::sleep (1500);
+                stop.store (true); audio.join(); page.join();
+                std::printf ("   (hammered, blocks of %d: %u jumps heard, %ld gaps, %ld samples out of range, %d underruns)\n", blk, plan->jumpsHeard(), silent.load(), bad.load(), s->getUnderruns());
+                CHECK (bad.load() == 0 && silent.load() == 0 && s->getUnderruns() == 0 && (round == 1 || plan->jumpsHeard() >= 5));
+            }
+        }
+        {   // a session that is no A/B session is untouched by any of it: the same files as an ordinary play
+            AbPlan plan (frames);
+            std::vector<PlaySegment> segs;
+            for (size_t i = 0; i < 3; ++i) { PlaySegment sg; sg.trackIndex = 0; sg.file = files[i]; sg.rate = 48000.0; sg.srcOffset = -plan.pieces[i].begin; sg.begin = plan.pieces[i].begin; sg.end = sg.begin + plan.pieces[i].frames; segs.push_back (sg); }
+            PlaybackSession s ({ 2 }, std::move (segs), frames[0] - 1000, plan.length(), 48000.0, block);
+            CHECK (! s.isAb() && s.abCanPull (block) && s.open().isEmpty());
+            s.start (true);
+            s.pull (block);
+            CHECK (isVal (s.trackBuffer (0).getSample (0, 0), vals[0]) && isVal (s.trackBuffer (0).getSample (1, 0), vals[0] * 0.5f));
+            for (int k = 0; k < 3; ++k) s.pull (block);
+            CHECK (isVal (s.trackBuffer (0).getSample (0, block - 1), vals[1]) && s.getTimelinePosition() == frames[0] - 1000 + 4 * block);
         }
     } ();
 

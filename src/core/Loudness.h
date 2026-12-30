@@ -27,7 +27,7 @@ public:
     {
         for (auto& k : kf) k.reset();
         hopSum.assign ((size_t) channels, 0.0); hopFill = 0;
-        hops.clear(); blocks.clear();
+        hops.clear(); blocks.clear(); hopPow.clear();
         peak = 0.0;
         for (auto& h : history) h.assign (kTaps, 0.0);
     }
@@ -48,10 +48,13 @@ public:
     void process (const juce::AudioBuffer<float>& b) { process (b.getArrayOfReadPointers(), b.getNumChannels(), b.getNumSamples()); }
 
     /** The integrated (gated) loudness in LUFS; -inf (-100) for silence or less than 400 ms of sound. */
-    double integratedLufs() const
+    double integratedLufs() const { return integratedOf (blocks); }
+    /** 4.8.0: the same sum for any set of 400 ms blocks' weighted mean squares (the two gates, then the mean of what is left): the
+        loudness of several programmes as one, or of one with a gain on it (every block times the gain squared). */
+    static double integratedOf (const std::vector<double>& blockPowers)
     {
         std::vector<double> all;
-        for (double p : blocks) if (toLufs (p) > kAbsoluteGateLufs) all.push_back (p);
+        for (double p : blockPowers) if (toLufs (p) > kAbsoluteGateLufs) all.push_back (p);
         if (all.empty()) return -100.0;
         double mean = 0.0; for (double p : all) mean += p; mean /= (double) all.size();
         const double gate = toLufs (mean) + kRelativeGateLu;
@@ -59,6 +62,13 @@ public:
         for (double p : all) if (toLufs (p) > gate) { sum += p; ++n; }
         return n > 0 ? toLufs (sum / (double) n) : -100.0;
     }
+    /** 4.8.0: every 100 ms hop's weighted mean square, in order - a 400 ms block is the mean of four of them in a row, the short-term
+        loudness (3 s) the mean of thirty. What the Mastering window's Levels page keeps of a piece (MasterLevels.h). */
+    const std::vector<double>& hopPowers() const noexcept { return hopPow; }
+    /** 4.8.0: every 400 ms block's weighted mean square, in order (what integratedLufs gates and averages). */
+    const std::vector<double>& blockPowers() const noexcept { return blocks; }
+    /** A weighted mean square as LUFS. */
+    static double toLufs (double power) { return -0.691 + 10.0 * std::log10 (juce::jmax (1.0e-20, power)); }
     /** The true peak (4 x oversampled) in dBTP; -100 for silence. */
     double truePeakDb() const { return peak > 1.0e-10 ? 20.0 * std::log10 (peak) : -100.0; }
     /** How many 400 ms blocks have been measured. */
@@ -68,7 +78,6 @@ public:
     static double gainToTarget (double lufs, double targetLufs) { return targetLufs - lufs; }
 
 private:
-    static double toLufs (double power) { return -0.691 + 10.0 * std::log10 (juce::jmax (1.0e-20, power)); }
     static double weightOf (int channel, int numChannels)              // BS.1770: L R C 1.0, LFE 0, Ls Rs 1.41 (5.1 order L R C LFE Ls Rs)
     {
         if (numChannels < 4) return 1.0;
@@ -80,6 +89,11 @@ private:
         std::vector<double> h (hopSum);
         hopSum.assign ((size_t) channels, 0.0); hopFill = 0;
         hops.push_back (h);
+        {
+            double p = 0.0;
+            for (int c = 0; c < channels; ++c) p += weightOf (c, channels) * h[(size_t) c] / (double) hopSamples;
+            hopPow.push_back (p);
+        }
         if (hops.size() >= 4)                                              // a 400 ms block = the last four hops
         {
             double p = 0.0;
@@ -162,6 +176,7 @@ private:
     std::vector<double> hopSum;
     std::vector<std::vector<double>> hops;                               // the last four hops' sums of squares, per channel
     std::vector<double> blocks;                                          // every 400 ms block's weighted mean square
+    std::vector<double> hopPow;                                          // 4.8.0: every 100 ms hop's (hopPowers)
     double phase[4][kTaps] = {};
     std::vector<std::vector<double>> history;
     double peak = 0.0;

@@ -12,6 +12,7 @@ namespace td
 class MasterListPanel;
 class MasterTimeline;
 class MasterPqTable;
+class MasterLevelsPanel;
 
 /** The LEVEL box of the Virtual Master tab and of the Listening copy tab (each has its own settings): Set the level - the peak at a figure (as
     always), EBU R 128 (-23 LUFS, true peak no higher than -1 dBTP), or your own loudness target with a true-peak ceiling - and per album (one
@@ -125,6 +126,13 @@ private:
     int view = 0;
     juce::TextButton vmTab { "Virtual Master" }, ddpTab { "DDP" }, formTab { "Listening copy" }, atmosTab { "Atmos" };
     juce::TextButton sessionTab { "Full Session Export" };     // 4.2.0: view 4 - every take of a take window, for someone to audition (SessionExportPanel.h)
+    /** 4.8.0: view 5, the Levels page (MasterLevelsPanel.h) - every piece's loudness and true peak side by side, each piece's own level
+        (MasterItem::levelDb), and the previews played back to back with no gap, from piece to piece without stopping. Like view 4 it is
+        not what the window opens on next time. It needs the previews, so the render row is shown and kept up to date as on the DDP page. */
+    juce::TextButton levelsTab { "Levels" };
+    std::unique_ptr<MasterLevelsPanel> levelsPanel;
+    void refreshLevelsPage();                                  // gives the panel the pieces of the kind of file it shows, as the renders stand
+    bool needsPreviews() const { return view == 1 || view == 5; }
     std::unique_ptr<SessionExportPanel> sessionPanel;          // (it covers everything under the tabs while its page is shown; the view is not saved as the window's)
     juce::Label renderCaption, tailCaption, renderNote;
     juce::ComboBox mixerBox, sourceBox, tailBox;

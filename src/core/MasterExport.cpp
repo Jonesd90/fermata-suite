@@ -207,6 +207,7 @@ juce::String makeFilesSpec (const Project& p, const MasteringDef& def, MasterJob
         j.editOffsetSeconds = edits[i]->sampleRate > 0.0 ? (double) edits[i]->audibleStart() / edits[i]->sampleRate : 0.0;     // (where the render starts on the edit's timeline)
         if (! listeningCopies) { j.padBeforeSeconds = its[i]->padBeforeSeconds; j.padAfterSeconds = its[i]->padAfterSeconds; }      // 4.5.0: the piece's silence before / after
         j.atmosGainDb = its[i]->atmosGainDb;
+        j.levelDb = its[i]->levelDb;                                          // 4.8.0: the piece's own level (the listening copies' too)
         auto base = its[i]->fileName.trim().isNotEmpty() ? its[i]->fileName.trim() : edits[i]->name;
         auto title = its[i]->tags.title.isNotEmpty() ? its[i]->tags.title : base;
         if (listeningCopies)
@@ -281,7 +282,12 @@ juce::String makeDiscSpec (const Project& p, const MasteringDef& def, MasterJobS
     auto err = commonChecks (p, def, spec, edits);
     if (err.isNotEmpty()) return err;
     int n = 0;
-    for (auto* e : edits) { MasterJobItem j; j.editId = e->id; j.trackNo = ++n; j.baseName = "clip-" + juce::String (n).paddedLeft ('0', 2); spec.items.push_back (j); }
+    for (auto* e : edits)
+    {
+        MasterJobItem j; j.editId = e->id; j.trackNo = ++n; j.baseName = "clip-" + juce::String (n).paddedLeft ('0', 2);
+        for (auto& it : def.items) if (it.editId == e->id) j.levelDb = it.levelDb;       // 4.8.0: the piece's own level is the disc's too
+        spec.items.push_back (j);
+    }
     return {};
 }
 
@@ -374,14 +380,15 @@ void MasterExportJob::run()
 
 // ============================================================================ the loudness check
 LoudnessCheck planLoudness (const std::vector<juce::String>& names, const std::vector<double>& lufs, const std::vector<double>& truePeakDb, double albumLufs,
-                            double targetLufs, double ceilingDbTp, bool perAlbum)
+                            double targetLufs, double ceilingDbTp, bool perAlbum, const std::vector<double>* levelDb)
 {
     LoudnessCheck c; c.targetLufs = targetLufs; c.ceilingDbTp = ceilingDbTp; c.perAlbum = perAlbum; c.albumLufs = albumLufs;
     const double albumGain = albumLufs > -99.0 ? targetLufs - albumLufs : 0.0;
     for (size_t i = 0; i < names.size(); ++i)
     {
         LoudnessCheck::Piece p; p.name = names[i]; p.lufs = i < lufs.size() ? lufs[i] : -100.0; p.truePeakDb = i < truePeakDb.size() ? truePeakDb[i] : -100.0;
-        p.gainDb = perAlbum ? albumGain : (p.lufs > -99.0 ? targetLufs - p.lufs : 0.0);
+        p.levelDb = levelDb != nullptr && i < levelDb->size() && std::isfinite ((*levelDb)[i]) ? (*levelDb)[i] : 0.0;      // (4.8.0)
+        p.gainDb = (perAlbum ? albumGain : (p.lufs > -99.0 ? targetLufs - p.lufs : 0.0)) + p.levelDb;
         p.peakAtTargetDb = p.truePeakDb > -99.0 ? p.truePeakDb + p.gainDb : -100.0;
         p.excessDb = juce::jmax (0.0, p.peakAtTargetDb - ceilingDbTp);
         c.pieces.push_back (p);
@@ -409,7 +416,8 @@ juce::String LoudnessCheck::text() const
     auto db = [] (double v, int places = 1) { return v <= -99.0 ? juce::String ("-inf") : (v >= 0.0 ? "+" : "") + juce::String (v, places); };
     lines.add ("Target " + juce::String (targetLufs, 1) + " LUFS, true peak no higher than " + db (ceilingDbTp) + " dBTP, " + (perAlbum ? "one gain for the album (measured as one programme: " + juce::String (albumLufs, 1) + " LUFS)" : "each piece on its own") + ".");
     for (auto& p : pieces)
-        lines.add (p.name + ": " + db (p.lufs) + " LUFS, true peak " + db (p.truePeakDb) + " dBTP; gain " + db (p.gainDb) + " dB -> peak " + db (p.peakAtTargetDb) + " dBTP"
+        lines.add (p.name + ": " + db (p.lufs) + " LUFS, true peak " + db (p.truePeakDb) + " dBTP; gain " + db (p.gainDb) + " dB"
+                   + (p.levelDb != 0.0 ? " (its own level " + db (p.levelDb) + " dB is in that)" : juce::String()) + " -> peak " + db (p.peakAtTargetDb) + " dBTP"
                    + (p.excessDb > 0.0 ? "  **  " + juce::String (p.excessDb, 1) + " dB over the ceiling: needs that much limiting or compression to reach the target" : juce::String()));
     return lines.joinIntoString ("\n");
 }
@@ -723,10 +731,14 @@ MasterExportResult MasterExportJob::executeInner()
     std::vector<double> loudGains;
     if (byLoudness)
     {
-        std::vector<double> lufs ((size_t) n, -100.0), tps ((size_t) n, -100.0); std::vector<juce::String> names;
-        bool oneRate = true; for (int i = 1; i < n; ++i) oneRate = oneRate && std::abs (rates[(size_t) i] - rates[0]) < 0.5;
-        LoudnessMeter album; if (n > 0) album.prepare (rates[0], 2);
-        double wsum = 0.0, wpow = 0.0;                                   // (pieces at different rates: the album as the length-weighted mean of their loudness)
+        std::vector<double> lufs ((size_t) n, -100.0), tps ((size_t) n, -100.0), levels ((size_t) n, 0.0); std::vector<juce::String> names;
+        for (int i = 0; i < n; ++i) levels[(size_t) i] = (double) juce::jlimit (MasterItem::kMinLevelDb, MasterItem::kMaxLevelDb, spec.items[(size_t) i].levelDb);      // 4.8.0
+        // 4.8.0: the album as one programme is every piece's own 400 ms blocks taken together, each piece with its own level on it - the
+        // pieces as they will stand to each other. (Until 4.8.0 one meter was fed the pieces end to end: a few of its blocks were made of
+        // the end of one piece and the start of the next, a join no file has. On an album the figure differs by hundredths of a LU at the
+        // most; pieces at different sample rates, which used to be a length-weighted mean, are now measured the same way as any.) The
+        // Levels page works the same sum out from the previews (MasterLevels.h: albumLufsOf), so what it shows is what happens here.
+        std::vector<double> albumBlocks;
         for (int i = 0; i < n; ++i)
         {
             if (cancelFlag.load()) { R.cancelled = true; return R; }
@@ -741,15 +753,15 @@ MasterExportResult MasterExportJob::executeInner()
                 const int m = (int) juce::jmin ((juce::int64) 65536, r->lengthInSamples - pos);
                 r->read (&buf, 0, m, pos, true, true);
                 juce::AudioBuffer<float> v (buf.getArrayOfWritePointers(), 2, m);
-                one.process (v); if (oneRate) album.process (v);
+                one.process (v);                                         // (the piece as rendered)
                 sub = (float) (((double) i + (double) (pos + m) / (double) juce::jmax ((juce::int64) 1, r->lengthInSamples)) / n);
             }
             lufs[(size_t) i] = one.integratedLufs(); tps[(size_t) i] = one.truePeakDb();
-            if (lufs[(size_t) i] > -99.0) { const double w = (double) r->lengthInSamples; wsum += w; wpow += w * std::pow (10.0, (lufs[(size_t) i] + 0.691) / 10.0); }
+            { const double f = std::pow (10.0, levels[(size_t) i] / 10.0); for (double p : one.blockPowers()) albumBlocks.push_back (p * f); }
             names.push_back (spec.items[(size_t) i].baseName);
         }
-        const double albumLufs = oneRate ? album.integratedLufs() : (wsum > 0.0 ? -0.691 + 10.0 * std::log10 (wpow / wsum) : -100.0);
-        auto check = planLoudness (names, lufs, tps, albumLufs, (double) o.wantedLufs(), (double) o.wantedCeiling(), o.peakTogether);
+        const double albumLufs = LoudnessMeter::integratedOf (albumBlocks);
+        auto check = planLoudness (names, lufs, tps, albumLufs, (double) o.wantedLufs(), (double) o.wantedCeiling(), o.peakTogether, &levels);
         int decision = spec.loudnessDecision;
         if (check.problems() > 0 && decision == 0)
         {
@@ -780,7 +792,11 @@ MasterExportResult MasterExportJob::executeInner()
 
     // ---- 3. levels, dither, encoding, tags
     stage = 2; sub = 0.0f;
-    float loudest = 0.0f; for (auto pk : peaks) loudest = juce::jmax (loudest, pk);
+    // 4.8.0: each piece's own level (MasterItem::levelDb) - on top of what the level setting gives. Per album / per disc the loudest file is
+    // the loudest WITH its level on it, so the pieces keep the balance the levels give them and the loudest of them reaches the peak.
+    std::vector<float> own ((size_t) n, 1.0f);
+    for (int i = 0; i < n; ++i) own[(size_t) i] = juce::Decibels::decibelsToGain (juce::jlimit (MasterItem::kMinLevelDb, MasterItem::kMaxLevelDb, spec.items[(size_t) i].levelDb));
+    float loudest = 0.0f; for (int i = 0; i < n; ++i) loudest = juce::jmax (loudest, peaks[(size_t) i] * own[(size_t) i]);
     std::vector<juce::File> finals;
     std::vector<reviewpage::Spec> onePage;                   // all the pieces in one listening copy: their audio waits in the work folder until the page is written
     auto dropOnePage = [&onePage] { for (auto& s : onePage) s.audio.deleteFile(); onePage.clear(); };
@@ -789,11 +805,15 @@ MasterExportResult MasterExportJob::executeInner()
     {
         if (cancelFlag.load()) { R.cancelled = true; for (auto& f : finals) if (spec.kind == MasterJobSpec::Kind::Files) f.deleteFile(); return R; }
         float gain = 1.0f;
-        if (byLoudness) gain = juce::Decibels::decibelsToGain ((float) loudGains[(size_t) i]);
-        else if (o.normalise)
+        if (byLoudness) gain = juce::Decibels::decibelsToGain ((float) loudGains[(size_t) i]);       // (the piece's own level is in it: planLoudness)
+        else
         {
-            const float ref = o.peakTogether ? loudest : peaks[(size_t) i];
-            if (ref > 1.0e-9f) gain = juce::Decibels::decibelsToGain (o.peakDb) / ref;
+            if (o.normalise)
+            {
+                const float ref = o.peakTogether ? loudest : peaks[(size_t) i];
+                if (ref > 1.0e-9f) gain = juce::Decibels::decibelsToGain (o.peakDb) / ref;
+            }
+            gain *= own[(size_t) i];
         }
         const auto& item = spec.items[(size_t) i];
         std::vector<MasterFormat> fmts;

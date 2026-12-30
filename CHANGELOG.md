@@ -6,6 +6,140 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.8.0
+Built 30 December 2026 (the conversation for both programs; built with Claude Fable). **The Exports window's Levels page: every piece's
+loudness side by side, a level of its own for each piece, and the previews played with no gap - from piece to piece without stopping.**
+
+Asked for on 29 December 2026: "I am using the mastering section in earnest now and seeing the pitfalls ... I basically need a way of
+being able to see all the tracks at once with their relative levels and being able to play them with no gaps between so I can hear the
+loudness and A/B the differences to make the clear decisions about loudness. At the moment switching between them is a bit long. I think
+also there should be a 'render all pieces now' button that does all of them instead of waiting till each one is selected."
+
+**How it was.** One piece against another could be heard only by playing the disc on the DDP page - a click in its timeline stopped the
+play and started it again - or by exporting and listening to the files. A piece's loudness and true peak were shown only in the report
+after an export with a loudness target (and one piece at a time in Spectrogram Editing). And a piece had no level of its own in the
+stereo files: its level was what its mixer gave and what "Set the level" made of that.
+
+### The Levels page
+A new tab in the Exports window, between DDP and Atmos. One row per piece:
+- **As rendered**: its loudness (LUFS, the whole piece), its loudest three seconds and its true peak - measured once from the piece's
+  preview and kept beside it, so the page is full at once the next time.
+- **Own level**: a level for this piece alone, -24 to +12 dB in tenths. Drag it, type it, the - and + keys beside it, or Left / Right
+  for the chosen piece (with Shift: half a dB). Double-click: back to 0.
+- **In the files**: the gain the file gets in all, and the loudness, loudest three seconds and true peak it will have. The true peak
+  turns orange when it is over the ceiling of a loudness setting (the export will ask what to do), red when it is over full scale.
+- **A bar for every file on one scale**: its loudness, its loudest three seconds paler behind it, its true peak as a mark; the loudness
+  of the whole album as a dotted line through all of them, and the loudness target as a green line when there is one.
+- Under the rows: the files as one programme - loudness and highest true peak.
+
+**"Shown and heard as"** (top of the page): the Virtual Master's files, the DDP, the listening copies - each has its own level setting,
+on its own page - or no level setting at all. The page shows, and plays, the pieces as that kind of file will have them, and says the
+setting in words.
+
+### A piece's own level
+It is in every stereo file of the piece - the Virtual Master's, the DDP's, the listening copies' - on top of what "Set the level" gives:
+- **no level set**: the file is the render with its own level;
+- **each file on its own** (per track): the file reaches the target, and then its own level is added - a piece at -2 ends 2 dB under the
+  target. Above 0 it passes the target: the page shows that in orange or red;
+- **one gain** (per album, the whole disc): the one gain is worked out with the levels in place - the pieces keep the balance you gave
+  them and the album as a whole meets the target.
+
+Changing it renders nothing again: it is a gain on the finished render. It is saved with the project and is part of Undo. It is not in
+the Atmos file, which has its own level on the Atmos page.
+
+### Play: no gap, and no stop between pieces
+**Play** (Space) plays the previews one after another with no gap, each at the gain its file gets (never louder than full scale).
+While it plays:
+- **click a piece, or Up / Down**: the sound goes there **without stopping**. It crosses over in a fiftieth of a second, a few
+  hundredths of a second after the click - no silence between, no click;
+- **F** goes back to the piece you were on before: press it again and again to flip between two pieces;
+- where a visit lands is chosen at the top: the piece's **loudest three seconds** (for comparing loudness), **the same time into
+  it**, or its start;
+- a level you change is **heard at once**.
+The row being heard has a mark, the time into the piece and a line along its foot. Double-click a piece to play from it.
+
+### The previews, and "render all pieces now"
+The page uses the previews the DDP page uses, with the same light and the same keys at the top right: **Render previews** renders
+every ticked piece that is out of date, in one go; **Render again** renders them all. (That is the "render all pieces now" key: it was
+there, but only on the DDP page.) A piece whose preview is out of date is still shown and played from its last render, marked "out of
+date" in orange - a change in a mixer does not stop you comparing.
+
+### Also changed
+- **The DDP page's Play** plays each track at its own level, as the disc will have it.
+- **A loudness target with one gain for the album**: the album's loudness is now every piece's own 400 ms blocks taken together, each
+  piece with its own level on it. Until now one meter was fed the pieces end to end, so a few of its blocks were made of the end of one
+  piece and the start of the next - a join no file has. On an album the figure moves by hundredths of a LU at the most. Pieces at
+  different sample rates are measured the same way (that was a length-weighted mean of their loudness).
+- The loudness report says when a piece's own level is in its gain.
+- HotKeys and the F12 help page of the Exports window have the page's keys.
+
+### How it is built
+- `src/core/Playback.h` / `.cpp`: `AbPlan` and the session's A/B mode (`setAb`, `runAb`, `pullAb`, `abRead`) - two rings; the reader
+  fills the second from the place asked for while the first is heard, and the audio thread crosses over when it is ready. A mode of its
+  own beside the ordinary play and the shuttle: no other play goes through any of it.
+- `src/core/MasterLevels.h` (new): `PieceLevels`, `measurePieceLevels`, `shortTermMaxLufs`, `albumLufsOf`, the figures kept beside a
+  render, `planLevels` (what every file comes to), `levelSettingOf`.
+- `src/core/Loudness.h`: `hopPowers`, `blockPowers`, `integratedOf`. `src/core/MasterDef.h` / `.cpp`: `MasterItem::levelDb`, saved as
+  "levelDb" only when it is not 0. `src/core/MasterExport.h` / `.cpp`: `MasterJobItem::levelDb`; the level in the peak gains and in
+  `planLoudness`; the album from the pieces' blocks. `src/core/MasterRender.cpp`: a deleted edit's kept figures go with its renders.
+- `src/ui/MasterLevelsPanel.h` (new): the page. `src/ui/MasteringWindow.h` / `.cpp`: the tab, view 5, the previews looked after on it
+  as on the DDP page, an out-of-date render's file kept for it. `src/ui/AppContext.h` / `.cpp`: `playAb`; `RenderPlayItem::gain`.
+- `src/ui/HotKeysLines.h`, `src/ui/HelpPages.h`: the page's keys and a line about it.
+
+### The tests
+Two new sections in the core tests, and a part in the engine's own section:
+- **The Levels page**: a piece measured (the standard's own check: a tone at full scale on both sides reads 0.0 LUFS; the loudest three
+  seconds found where they are; a piece shorter than that; silence); the album from the pieces' own blocks, with levels on them; the
+  figures kept beside a render, and refused once the render is made again; what the files come to under every level setting with own
+  levels of -2 and +1.5; **an export of three pieces under five level settings, each file measured and compared with what the page
+  says** (peak, loudness and true peak within 0.03 to 0.05 dB, the album within 0.05 LU); the report names the level; the disc's and
+  the listening copies' files carry it; saved only when set and kept inside its limits when read; a level does not make a preview
+  out of date.
+- **Gapless A/B**: from the start a 20 ms fade-in, then on into the next piece exact to the sample with no gap; a jump heard 21 ms
+  after it was asked for (blocks of 512), the crossing exactly 20 ms with never a silent sample and equal power at its middle, the
+  place right to the sample; a level changed gliding with no step bigger than the glide's own; a piece at its new level from its
+  first sample; two jumps at once; to the end, and finished only then; begun in the middle of a piece; a jump before the first
+  sound; an ordinary play untouched. Then **hammered from three threads** - one pulling as the driver does, one jumping and
+  changing levels as the page does, the reader - with blocks of 1024 and of 64, the second with jumps asked for faster than they can
+  be made ready: no gap, no sample out of range, no ring run dry.
+- **Through the engine**: two files on an output pair, a jump from one into the other, a level changed - inside the device's
+  callback, where the realtime check watches.
+
+### Checked here
+- The core tests: **all pass** (the plain build), the new parts among them.
+- **The address and undefined-behaviour checker** over the core tests and the stress test: 0 reports.
+- **The thread checker** over the A/B player hammered from three threads (blocks of 64, 256 and 1024; 764 jumps): 0 reports, no gap,
+  no ring run dry. (A program on the bench; the same hammer is in the core tests.)
+- **The realtime check** (nothing in the audio device's callback may allocate, lock, sleep or touch a file), with the A/B player
+  inside the callback: 0 reports.
+- The compatibility check, fermata:Live's check, the check for Windows and the key map's check: pass.
+- The whole of fermata compiled for the off-screen check: 0 errors.
+- **The Levels page looked at off-screen** at 1920 x 1080 and at 1360 wide, with three measured pieces and own levels on two of
+  them: the figures add up (a peak brought to -1.0, then -1.5 of its own: -2.5), the piece pushed over full scale is red with its
+  plus sign, the bars and the album's line are where the figures say.
+- **The complete off-screen run**: 221 windows, 0 problems.
+
+Two things the checks found, put right before this was sent:
+- With jumps asked for faster than they could be made ready (the hammer does that on purpose) the reader never got back to the ring
+  being heard, and it ran dry. It now tops that ring up first whenever it runs low - which also covers a drive that takes seconds
+  to wake at the place jumped to.
+- The page's figure for the album and the export's differed by 0.1 LU on three short test pieces (the joins, above): the export now
+  measures the album the way the page does, and the test holds the two together.
+
+**Not checked here, and why:**
+- **By ear.** There is no sound here: that there is no gap, that the crossing is 20 ms and that a level glides are proven on the
+  samples, not listened to. Whether 20 ms is the right crossing on music, and whether the loudest three seconds are where you want
+  to land, is yours to judge.
+- **On Windows, with your driver.** Worked out, not measured: with a 1024-sample buffer at 96 kHz a jump should be heard one or
+  two buffers after the click (10 to 25 ms), then the 20 ms crossing.
+- **A real album.** The test pieces are tones and steady values; the rules are the same for music, the figures are not proven on it.
+- **The mouse and the Play key of the page.** The off-screen check draws the page with data but presses nothing and has no audio
+  device. The player, the plan, the figures and the export are tested; the page's own clicks, drags and keys are not.
+- Of the six pre-delivery checks, `sandbox-check` and `tool-checks live` were not run (asked on 30 December 2026 whether to run
+  them; no answer yet). The fuzzer and the long session were not run. The full thread checker over all the core tests was not run
+  (only over the A/B player).
+- Nothing could be run on Windows.
+
 ## 4.7.0
 Built 30 December 2026 (the conversation for both programs; built with Claude Fable). **A whole session recorded in another program,
 brought in from the Project menu and sorted into pieces.**

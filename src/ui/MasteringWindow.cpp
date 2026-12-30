@@ -3,6 +3,7 @@
 #include "../core/AudioFormats.h"
 #include "../core/EditVersions.h"
 #include "KeyMap.h"
+#include "MasterLevelsPanel.h"
 
 #ifndef FERMATA_VERSION_STRING
  #define FERMATA_VERSION_STRING "dev"
@@ -581,6 +582,14 @@ MasteringComponent::MasteringComponent (AppContext& a)
     ddpTab.onClick = [this] { setView (1); };
     formTab.onClick = [this] { setView (2); };
     atmosTab.onClick = [this] { setView (3); };
+    // 4.8.0: the Levels page (MasterLevelsPanel.h)
+    levelsTab.setClickingTogglesState (false); levelsTab.setColour (juce::TextButton::buttonOnColourId, theme::accent); addAndMakeVisible (levelsTab);
+    levelsTab.setTooltip ("Every piece's loudness and true peak side by side, each piece's own level, and the previews played with no gap between them - "
+                          "from piece to piece without stopping - to set the levels by ear.");
+    levelsTab.onClick = [this] { setView (5); };
+    levelsPanel = std::make_unique<MasterLevelsPanel> (app, [this] { touched(); }, [this] { return previewOutFirst(); });
+    levelsPanel->onKind = [this] { refreshLevelsPage(); };
+    addChildComponent (*levelsPanel);
     // 4.2.0: the Full Session Export page (a panel of its own over everything under the tabs)
     sessionTab.setClickingTogglesState (false); sessionTab.setColour (juce::TextButton::buttonOnColourId, theme::accent); addAndMakeVisible (sessionTab);
     sessionTab.setTooltip ("A copy of every take of a take window, for someone to audition: each take's music (fermata finds where it starts and ends), through a mixer, all at one level.");
@@ -905,6 +914,7 @@ MasteringComponent::MasteringComponent (AppContext& a)
 MasteringComponent::~MasteringComponent()
 {
     stopPlay();
+    levelsPanel.reset();                                     // (4.8.0: its play and its measuring thread stop here)
     app.project.removeChangeListener (this);
     job.reset();
     renderJob.reset();
@@ -1019,7 +1029,11 @@ juce::String MasteringComponent::signature() const
     return s;
 }
 
-void MasteringComponent::changeListenerCallback (juce::ChangeBroadcaster*) { projectDirty = true; refreshAll (false); }
+void MasteringComponent::changeListenerCallback (juce::ChangeBroadcaster*)
+{
+    projectDirty = true; refreshAll (false);
+    if (view == 5 && levelsPanel != nullptr) levelsPanel->refreshLevels();      // (4.8.0: an undo, or a level setting changed: its rows show the project again)
+}
 void MasteringComponent::timerCallback()
 {
     if (app.sessionExportWanted && sessionPanel != nullptr)          // 4.2.0: a take window's Session button asked for its page
@@ -1033,8 +1047,8 @@ void MasteringComponent::timerCallback()
     // really changed (an edit, a file, its mixer) while this window is open. Coming to the front, or a render finishing, does not start another look.
     {
         const auto now = juce::Time::getMillisecondCounter();
-        if (view != 1) recheckDue = 0;                       // the renders are only needed (and only made) while the DDP builder is the open tab
-        if (view == 1 && projectDirty && recheckDue == 0 && isShowing() && job == nullptr && renderJob == nullptr && ! app.engine.isRecording() && now - lastGateCheck > 700)
+        if (! needsPreviews()) recheckDue = 0;               // the renders are only needed (and only made) while the DDP builder - or (4.8.0) the Levels page - is the open tab
+        if (needsPreviews() && projectDirty && recheckDue == 0 && isShowing() && job == nullptr && renderJob == nullptr && ! app.engine.isRecording() && now - lastGateCheck > 700)
         {
             projectDirty = false; lastGateCheck = now;
             if (currentFps() != lastFps) scheduleRecheck (500);
@@ -1123,6 +1137,39 @@ void MasteringComponent::refreshVm()
     vmList->setEntries (es, def().selectedItem);
     refreshFormatControls();
     refreshFields();
+    refreshLevelsPage();                                     // (4.8.0: wherever the list of pieces or their renders changed, this is called)
+}
+
+void MasteringComponent::refreshLevelsPage()
+{
+    if (levelsPanel == nullptr || view != 5) return;
+    std::vector<MasterLevelsPanel::Piece> v;
+    auto add = [&] (const juce::Uuid& id)
+    {
+        auto* e = editOf (id);
+        if (e == nullptr || e->isEmpty()) return;
+        for (auto& p : v) if (p.id == id) return;
+        MasterLevelsPanel::Piece p; p.id = id; p.name = e->name;
+        if (auto r = renders.find (id.toString()); r != renders.end())
+        {
+            const auto& rv = r->second;
+            const bool current = ! rv.bad && (rv.text == "rendered" || rv.text == "previous version");
+            p.rendered = rv.file.existsAsFile() && rv.frames > 0 && rv.rate > 0.0;      // (a render that is out of date is still shown and played: 'state' says what it is)
+            p.file = rv.file; p.rate = rv.rate; p.frames = rv.frames; p.state = current ? juce::String (rv.previous ? "previous render" : "") : rv.text;
+        }
+        else p.state = "not rendered";
+        v.push_back (p);
+    };
+    // the pieces of the kind of file shown, in its own order: the disc's tracks, or the list of the Virtual Master (with no level setting:
+    // every ticked piece of either)
+    const int kind = levelsPanel->kind();
+    if (kind == 1) { for (auto& c : def().ddp.clips) if (c.include) add (c.editId); }
+    else
+    {
+        for (auto& it : def().items) if (it.include) add (it.editId);
+        if (kind == 3) for (auto& c : def().ddp.clips) if (c.include) add (c.editId);
+    }
+    levelsPanel->setPieces (std::move (v));
 }
 
 void MasteringComponent::rebuildQualityBox()
@@ -1820,7 +1867,11 @@ void MasteringComponent::refreshStemsButton()
 void MasteringComponent::setView (int v)
 {
     if (v != 1) stopPlay();
-    view = v; if (v != 4) def().view = v;                     // (4.2.0: the Full Session Export page is not what the window opens on next time)
+    if (v != 5 && levelsPanel != nullptr) levelsPanel->stop();
+    view = v; if (v != 4 && v != 5) def().view = v;           // (4.2.0: the Full Session Export page is not what the window opens on next time; 4.8.0: nor the Levels page)
+    levelsTab.setToggleState (v == 5, juce::dontSendNotification);
+    levelsTab.setColour (juce::TextButton::buttonColourId, v == 5 ? theme::accent : theme::button);
+    if (levelsPanel != nullptr) levelsPanel->setVisible (v == 5);
     sessionTab.setToggleState (v == 4, juce::dontSendNotification);
     sessionTab.setColour (juce::TextButton::buttonColourId, v == 4 ? theme::accent : theme::button);
     if (sessionPanel != nullptr) { const bool was = sessionPanel->isVisible(); sessionPanel->setVisible (v == 4); if (v == 4) { sessionPanel->toFront (false); if (! was) sessionPanel->pageShown(); } }
@@ -1864,9 +1915,14 @@ void MasteringComponent::setView (int v)
     ddpShow.setVisible (dd && ddpShow.isVisible());
     for (auto* f : discFields) { f->caption.setVisible (dd); f->editor.setVisible (dd); }
     for (auto* f : clipFields) { f->caption.setVisible (dd); f->editor.setVisible (dd); }
-    for (juce::Component* c : std::initializer_list<juce::Component*> { &renderStatus, &renderProgress, &prevRenderBtn, &renderAgainBtn, &renderNowBtn, &renderLight }) c->setVisible (dd);      // the renders belong to the DDP builder
-    if (! dd && renderJob != nullptr) renderJob->cancel();                       // (leaving the DDP builder stops any rendering for it)
-    if (dd) { projectDirty = false; scheduleRecheck (300); }                     // (opening it: look at the renders now)
+    const bool lv = v == 5;
+    for (juce::Component* c : std::initializer_list<juce::Component*> { &renderStatus, &renderProgress, &renderAgainBtn, &renderNowBtn, &renderLight }) c->setVisible (dd || lv);      // the renders belong to the DDP builder (4.8.0: and to the Levels page)
+    prevRenderBtn.setVisible (dd);                                               // ("Use previous render" is for the DDP page's chosen track)
+    if (! (dd || lv) && renderJob != nullptr) renderJob->cancel();               // (leaving those pages stops any rendering for them)
+    if (dd || lv) { projectDirty = false; scheduleRecheck (300); }               // (opening one: look at the renders now)
+    // (the page gets its pieces now unless the previews have never been looked at: then the look that is about to happen gives them -
+    // so the rows do not say "not rendered" for a moment before it)
+    if (lv && ! (renders.empty() && lookKey.isEmpty())) refreshLevelsPage();
     refreshFormatControls();
     updateRenderButtons();
     resized();
@@ -1888,6 +1944,7 @@ void MasteringComponent::resized()
         formTab.setBounds (bar.removeFromLeft (150).withSizeKeepingCentre (146, grid::btnH + 4));
         vmTab.setBounds (bar.removeFromLeft (150).withSizeKeepingCentre (146, grid::btnH + 4));
         ddpTab.setBounds (bar.removeFromLeft (110).withSizeKeepingCentre (106, grid::btnH + 4));
+        levelsTab.setBounds (bar.removeFromLeft (100).withSizeKeepingCentre (96, grid::btnH + 4));       // (4.8.0)
         atmosTab.setBounds (bar.removeFromLeft (110).withSizeKeepingCentre (106, grid::btnH + 4));
         sessionTab.setBounds (bar.removeFromLeft (164).withSizeKeepingCentre (160, grid::btnH + 4));       // (4.2.0)
         if (sessionPanel != nullptr) sessionPanel->setBounds (getLocalBounds().withTrimmedTop (46));
@@ -1913,7 +1970,8 @@ void MasteringComponent::resized()
         renderStatus.setBounds (strip);
     }
     all.reduce (10, 10);
-    if (view == 0) layoutVm (all); else if (view == 2) layoutForms (all); else if (view == 3) layoutAtmos (all); else layoutDdp (all);
+    if (levelsPanel != nullptr) levelsPanel->setBounds (all);
+    if (view == 0) layoutVm (all); else if (view == 2) layoutForms (all); else if (view == 3) layoutAtmos (all); else if (view != 5) layoutDdp (all);
 }
 
 // ----------------------------------------------------------------------------- 3.40.0: the Atmos tab
@@ -2486,7 +2544,9 @@ void MasteringComponent::startPlay (double fromSec, double toSec)
     {
         auto r = renders.find (di.editId.toString());
         if (r == renders.end() || ! r->second.file.existsAsFile()) continue;
-        items.push_back ({ r->second.file, di.startSeconds, r->second.rate, r->second.frames });
+        float own = 1.0f;                                                       // 4.8.0: each piece at its own level (MasterItem::levelDb), as on the disc
+        if (auto* it = def().findItem (di.editId)) own = juce::Decibels::decibelsToGain (juce::jlimit (MasterItem::kMinLevelDb, MasterItem::kMaxLevelDb, it->levelDb));
+        items.push_back ({ r->second.file, di.startSeconds, r->second.rate, r->second.frames, own });
     }
     const auto err = app.playRenders (items, fromSec, toSec, playToken, previewOutFirst());
     if (err.isNotEmpty()) { ddpStatus.setColour (juce::Label::textColourId, theme::warn); ddpStatus.setText (err, juce::dontSendNotification); return; }
@@ -2626,6 +2686,7 @@ void MasteringComponent::zoomKey (bool in)
 
 bool MasteringComponent::keyPressed (const juce::KeyPress& k)
 {
+    if (view == 5 && levelsPanel != nullptr) return levelsPanel->keyPressed (k);      // (4.8.0: the Levels page's own keys, wherever in the window the keyboard is)
     if (view != 1) return false;
     if (k.getModifiers().isAnyModifierKeyDown()) return false;
     if (k == juce::KeyPress::rightKey) { zoomKey (true); return true; }                 // Right: zoom in on the playhead
@@ -2685,6 +2746,8 @@ void MasteringComponent::lookAtRenders()
             else
             {
                 v.bad = true; v.text = info.state == MasterRenders::State::None ? "not rendered" : "out of date";
+                // 4.8.0: the last render of a piece that is out of date is still there - the Levels page shows and plays it, and says it is out of date
+                if (info.state == MasterRenders::State::Stale && info.file.existsAsFile()) { v.file = info.file; v.rate = info.rate > 0.0 ? info.rate : e->sampleRate; v.frames = info.frames; }
                 (info.state == MasterRenders::State::None ? missing : outOfDate).add (e->name);
             }
             found[id.toString()] = v;

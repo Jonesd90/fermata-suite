@@ -8,6 +8,18 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.76
+Built 30 December 2026 (the conversation for both programs), with fermata 4.8.0. Nothing of fermata:Live's own changed.
+
+- **Shared:** a playback session can be an A/B player - finished files back to back, sent from one to another without stopping
+  (`src/core/Playback.h` / `.cpp`). Only fermata's Levels page starts one; a session of fermata:Live's plays exactly as before (the
+  new code is a branch of its own).
+- **Shared:** a piece of the Exports list has a level of its own (`levelDb`, in a project file's `"mastering"`). fermata:Live does not
+  use it and keeps it when it saves a project.
+- **Shared:** the loudness meter keeps its 100 ms figures (`src/core/Loudness.h`); the HotKeys list has the Levels page's keys.
+- The tests: the compatibility check and fermata:Live's own check pass. The core tests (shared code) all pass, also under the
+  address checker (0 reports) and the realtime check (0 reports). `tool-checks live` was not run.
+
 ## 0.10.75
 Built 30 December 2026 (the conversation for both programs), with fermata 4.7.0. Nothing of fermata:Live's own changed.
 

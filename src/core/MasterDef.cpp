@@ -75,6 +75,7 @@ var MasteringDef::toVar() const
         if (i.padBeforeSeconds > 0.0) put (o, "padBefore", i.padBeforeSeconds);        // 4.5.0 (only when set)
         if (i.padAfterSeconds > 0.0)  put (o, "padAfter", i.padAfterSeconds);
         if (i.atmosGainDb != 0.0f)    put (o, "atmosGainDb", (double) i.atmosGainDb);
+        if (i.levelDb != 0.0f)        put (o, "levelDb", (double) i.levelDb);          // 4.8.0 (only when set: a project without one reads, and hashes, as before)
         its.add (o);
     }
     put (root, "items", its);
@@ -156,6 +157,8 @@ void MasteringDef::fromVar (const var& root)
             i.padBeforeSeconds = secs ("padBefore"); i.padAfterSeconds = secs ("padAfter");                      // 4.5.0
             { const double g = v.hasProperty ("atmosGainDb") ? (double) v["atmosGainDb"] : 0.0;
               i.atmosGainDb = std::isfinite (g) ? juce::jlimit (AtmosExportSettings::kMinGainDb, AtmosExportSettings::kMaxGainDb, (float) g) : 0.0f; }
+            { const double g = v.hasProperty ("levelDb") ? (double) v["levelDb"] : 0.0;                           // 4.8.0
+              i.levelDb = std::isfinite (g) ? juce::jlimit (MasterItem::kMinLevelDb, MasterItem::kMaxLevelDb, (float) g) : 0.0f; }
             if (! i.editId.isNull()) items.push_back (i);
         }
     if (const auto a = root["atmos"]; a.isObject())                             // 3.40.0
