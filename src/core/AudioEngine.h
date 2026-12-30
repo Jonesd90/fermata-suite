@@ -12,6 +12,8 @@
 #include "RateBridge.h"
 #include "PlayBand.h"
 #include <mutex>
+#include <map>
+#include <memory>
 
 namespace td
 {
@@ -92,6 +94,9 @@ public:
     void setOfflineFeeds (bool on) noexcept { offlineFeeds = on; }
     /** The channels of that capture for the mixer being rendered (0: it holds no immersive mix, or the feeds were not asked for). */
     int offlineFeedChannels() const;
+    /** 4.9.0, a render with feeds: what was done about the plug-ins on the encoder bus of the mixer being rendered (setOfflineTarget) - one
+        line for each ("... is in the file: a copy of it works on every bed channel and object", or why it is not). Empty: there are none. */
+    juce::StringArray offlinePrintNotes() const;
 
     // --- recording ---
     /** Starts recording every armed track into a new take group of the given window.
@@ -623,6 +628,20 @@ private:
         /** After the post slot: the output of an Ext Bus, its post-fader tap and meters. */
         int postOutLat() const noexcept { return outLat + postLat; }
     };
+    /** 4.9.0: the copies of ONE plug-in of an encoder bus, for a render with feeds (MixerPlan::PrintSlot). They are made in prepare() - on
+        the thread that starts a render copy's plug-ins, the message thread - and NEVER where a plan is built: a render builds plans on its
+        own thread (each piece's automation, its alignment), and a plug-in must not be started there. A plan only picks them up. */
+    struct PrintSet
+    {
+        std::vector<std::unique_ptr<InsertProcessor>> copies;      // as many as the mixer's feeds need (printLayout)
+        std::vector<float> last;                                   // the plug-in's parameters as the copies last had them
+        bool whole = true;                                         // false: the plug-in does not work on every channel of the bus - no copies
+    };
+    std::map<const InsertSlot*, std::shared_ptr<PrintSet>> printSets;
+    void makeOfflinePrints();
+    /** Which copy and which channel of the bus each of F feed channels rides on, for a bus W wide: every channel but the LFE carries one;
+        the bed's own LFE (feed 3) is on the LFE of copy 0. Returns how many copies that takes. */
+    static int printLayout (int W, int F, std::vector<std::pair<int, int>>& map);
     struct MixerPlan
     {
         MixerState* mixer = nullptr;
@@ -632,6 +651,32 @@ private:
         int tapLatency = 0;                     // offline render: the captured signals are this late
         int feedIdx = -1, feedChannels = 0;     // 4.5.0, offline render: the capture that takes the encoder bus's feeds (-1: none), and its width
         juce::AudioBuffer<float> capTmp;        // ... and where one send's share of it is made
+        /** 4.9.0, THE PRINT (asked for on 30 December 2026: "a plugin (such as an EQ, or similar) ... applied to all speakers? Or one
+            attached to all objects and busses somehow?"): in an offline render that captures the encoder bus's feeds, the plug-ins ON the
+            encoder bus are run on the feeds as well - copies of each (made by the project's insertFactory from the plug-in's own state),
+            every copy in the bus's own layout, with the feeds' channels riding on its channels (printMap: which copy, which channel; the
+            bed's LFE on the LFE) and the bus's own sound at that slot as the KEY on its side-chain input (InsertProcessor::processKeyed).
+            An equaliser is then in the file exactly as on the bus (the same filter on every channel, and placing a sound is only gain);
+            a compressor or limiter set to its external side chain turns every feed down by what the whole mix asks for - as it did the
+            bus, which is fed its own sound as key all the time (Vst3Insert). The copies are as late as the plug-ins, so the feeds are
+            held back that much less (printLat) and stay in step with every other capture. Audio thread of the offline render only. */
+        struct PrintSlot
+        {
+            InsertSlot* slot = nullptr;                             // the slot of the encoder bus it copies
+            std::shared_ptr<PrintSet> set;                          // its copies, one for every printPasses (made in prepare)
+            PathDelay keyDelay;                                     // the key, held back as the feeds are
+            bool post = false;                                      // it is the post-fader slot
+        };
+        std::vector<PrintSlot> print;
+        std::vector<std::pair<int, int>> printMap;                  // feed channel -> (copy, channel of the bus)
+        int printPasses = 0, printLat = 0;
+        juce::StringArray printNotes;                               // see offlinePrintNotes
+        juce::AudioBuffer<float> printBuf, printKey;
+        // 4.9.0: the LFE's low-pass, heard - the encoder bus's LFE speaker gets the low-pass the Dolby Atmos file's LFE gets on export
+        // (the Atmos tab's tick box: AtmosExportSettings::lfeLowPass / lfeHz; the file's own filter is put on by the export, after the feeds
+        // are rendered - here it is the bus's speaker only, in playback and in every render alike).
+        bool lfeOn = false;
+        immersive::LowPass4 lfeRoom;
         bool wasPlaying = false;                // audio thread
         bool resumeClear = false;               // audio thread: it rested (a cue mixer following the processing mixer): empty its delay lines when it runs again
         // the tail: after playback stops, the mixer that was playing goes on running (with silence going in) until its reverbs have died away,
@@ -778,6 +823,7 @@ private:
     juce::Uuid offlineMixerId = juce::Uuid::null();  // offline rendering (see setOfflineTarget); null = none
     std::vector<juce::Uuid> offlineTaps, offlinePreTaps;
     bool offlineFeeds = false;                       // 4.5.0: see setOfflineFeeds
+    void printSlot (MixerPlan&, MixerPlan::PrintSlot&, juce::AudioBuffer<float>& busView, int n) noexcept;
     std::vector<juce::AudioBuffer<float>>* captureBufs = nullptr;  // only while renderOffline() runs
     std::unique_ptr<PlaybackSession> playSession;   // owned by the message thread
     struct ReplacedPlan { std::shared_ptr<const AutomationPlan> plan; juce::uint64 block0 = 0; };

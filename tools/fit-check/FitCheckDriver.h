@@ -986,6 +986,12 @@ public:
                                           + "; in the saved project as \"binaural\": " + (juce::JSON::toString (app.project.toVar(), true).removeCharacters (" ").contains ("\"monitor\":\"binaural\"") ? "yes" : "NO"));
                 if (app.showMixer) app.showMixer (m->id);
             });
+            // 4.9.0: the Atmos tab's pre-flight list, of a project with an immersive mix (an object given a size, so the list has a note of it)
+            add ("atmos-preflight", [this, edit]
+            {
+                if (auto* m = app.project.mixerOfEdit (edit)) if (! app.project.tracks.empty()) m->stripFor (app.project.tracks.front().id)->outSend.panSpread.set (0.5f);
+                if (app.showMastering) app.showMastering();
+            }, { "Atmos", "Pre-flight list..." });
             add ("immersive-back", [this, edit]
             {
                 bool ok = false;

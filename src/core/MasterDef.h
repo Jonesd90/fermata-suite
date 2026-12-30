@@ -124,11 +124,11 @@ struct DdpDisc
 struct AtmosExportSettings
 {
     std::vector<juce::Uuid> busIds;   // the surround buses written into every file, each as its own bed + objects, in this order
-    bool         lfeLowPass = true;   // the LFE channels low-passed on export (the delivery spec: between 100 and 150 Hz)
-    float        lfeHz = 120.0f;
+    bool         lfeLowPass = true;   // the LFE channels low-passed on export (the delivery spec: between 100 and 150 Hz). 4.9.0: and HEARD - the
+    float        lfeHz = 120.0f;      // engine puts the same filter on the LFE speaker of an immersive mix's encoder bus (AudioEngine: lfeRoom)
     bool         dither = true;       // TPDF dither when the 32-bit float render is cut to 24 bits
     juce::String folder;              // where the files go (empty = the project's Mastered Audio / Atmos folder)
-    static constexpr float kMinLfeHz = 100.0f, kMaxLfeHz = 150.0f;
+    static constexpr float kMinLfeHz = 40.0f, kMaxLfeHz = 250.0f;      // (4.9.0: was 100 .. 150 - the user's to change; 120 in every new project)
     /** 4.5.0 (the immersive mix, build 3). source: kFromMix - each piece's IMMERSIVE MIX, as one 7.1.2 bed and its objects (what feeds the
         mix's encoder bus: Project::atmosLayout); kFromBuses - the ticked surround buses, each as its own bed + fixed objects, as 3.40.0
         (a project saved by 3.40.0 with buses ticked opens so).

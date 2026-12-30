@@ -558,9 +558,10 @@ BounceResult Bouncer::render (std::atomic<float>* progress, const std::atomic<bo
                 bf.dolby = feedMixer->dolby;
                 if (auto* enc = shadow->encoderBus (*feedMixer))
                 {
-                    bool plugs = false;
-                    for (int i = 0; i < kChanSlots; ++i) plugs = plugs || (enc->slots[i].isLoaded() && ! enc->slots[i].bypass.get());
-                    if (plugs) bf.notes.add ("\"" + it.name + "\": the plug-ins on " + shadow->nodeName (enc->busId) + " (the encoder bus) are not in the file - it is made from what feeds that bus.");
+                    // 4.9.0: the plug-ins on the encoder bus are in the file - as copies on every bed channel and object (AudioEngine: the print);
+                    // what was done about each is said here
+                    juce::ignoreUnused (enc);
+                    for (auto& t : engine->offlinePrintNotes()) bf.notes.add ("\"" + it.name + "\": " + t);
                 }
                 for (auto& f : feedLayout.feeds)
                     if (f.send != nullptr)

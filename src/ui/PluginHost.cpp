@@ -63,6 +63,33 @@ public:
             surroundMode = true;
             juce::Logger::writeToLog ("Plug-in " + description.name + " on a " + surround::name (format) + " bus: " + (note.isEmpty() ? "runs in " + surround::name (format) : note));
         }
+        // 4.9.0: the key - the plug-in's side-chain input (its second input bus), when the slot asks for one (the slots of an immersive mix's
+        // encoder bus: InsertProcessor::setKeyed). It is switched on in the main input's own layout if the plug-in will have that, else stereo,
+        // else mono; a plug-in that has none, or refuses, runs as it always did.
+        keyAt = -1; keyCh = 0; keySame = false;
+        if (keyed && plugin->getBusCount (true) >= 2)
+            if (auto* sc = plugin->getBus (true, 1))
+            {
+                if (! sc->isEnabled())
+                {
+                    const auto mainIn = plugin->getMainBusNumInputChannels() > 0 ? plugin->getChannelLayoutOfBus (true, 0) : juce::AudioChannelSet::stereo();
+                    const juce::AudioChannelSet tries[3] = { mainIn, juce::AudioChannelSet::stereo(), juce::AudioChannelSet::mono() };
+                    for (const auto& set : tries)
+                    {
+                        auto t = plugin->getBusesLayout();
+                        if (t.inputBuses.size() < 2) break;
+                        t.inputBuses.getReference (1) = set;
+                        if (plugin->setBusesLayout (t) && sc->isEnabled()) break;
+                    }
+                }
+                if (sc->isEnabled() && sc->getNumberOfChannels() > 0)
+                {
+                    keyCh = sc->getNumberOfChannels();
+                    keyAt = plugin->getChannelIndexInProcessBlockBuffer (true, 1, 0);
+                    keySame = surroundMode ? sc->getCurrentLayout() == plugin->getChannelLayoutOfBus (true, 0) : keyCh == 2;
+                    juce::Logger::writeToLog ("Plug-in " + description.name + ": its side-chain input (" + sc->getCurrentLayout().getDescription() + ") is fed the bus's own sound, and the whole mix in a Dolby Atmos file");
+                }
+            }
         plugin->setRateAndBufferSizeDetails (sr, maxBlock);
         plugin->prepareToPlay (sr, maxBlock);
         // the buffer handed to the plug-in has as many channels as it uses (at least 2); the ones not fed by the bus (a side-chain) are silent
@@ -96,7 +123,28 @@ public:
 
     int getLatencySamples() const override { return plugin != nullptr ? plugin->getLatencySamples() : 0; }
 
-    void process (juce::AudioBuffer<float>& b) override
+    void process (juce::AudioBuffer<float>& b) override { run (b, nullptr); }
+    // 4.9.0: the key (see prepare)
+    void setKeyed (bool on) override { keyed = on; }
+    bool hasKey() const override { return keyAt >= 0; }
+    void processKeyed (juce::AudioBuffer<float>& b, const juce::AudioBuffer<float>& key) override { run (b, key.getNumSamples() >= b.getNumSamples() ? &key : nullptr); }
+    bool processesChannel (int c) const override { return surroundMode ? (c >= 0 && c < busCh && inMap[c] >= 0 && outMap[c] >= 0) : (c >= 0 && c < 2); }
+
+    /** The key onto the plug-in's side-chain channels: 'src' is in the bus's layout, as the buffer the plug-in is given (that buffer itself
+        unless a key was handed over). In the main input's layout: channel for channel. In another width: every channel of the bus onto the
+        key's channels in turn, turned down by how many share one - the same sum for the bus's plug-in and for its copies in a file. */
+    void fillKey (const juce::AudioBuffer<float>& src, int off, int n)
+    {
+        if (keyAt < 0 || keyCh < 1 || keyAt + keyCh > chans) return;
+        const int sc = juce::jmin (src.getNumChannels(), surroundMode ? busCh : 2);
+        for (int j = 0; j < keyCh; ++j) work.clear (keyAt + j, 0, n);
+        if (keySame && surroundMode) { for (int c = 0; c < sc; ++c) if (inMap[c] >= 0 && inMap[c] < keyCh) work.copyFrom (keyAt + inMap[c], 0, src, c, off, n); return; }
+        if (keySame) { work.copyFrom (keyAt, 0, src, 0, off, n); work.copyFrom (keyAt + 1, 0, src, sc > 1 ? 1 : 0, off, n); return; }
+        const float g = 1.0f / std::sqrt ((float) juce::jmax (1, (sc + keyCh - 1) / keyCh));
+        for (int c = 0; c < sc; ++c) work.addFrom (keyAt + (c % keyCh), 0, src, c, off, n, g);
+    }
+
+    void run (juce::AudioBuffer<float>& b, const juce::AudioBuffer<float>* key)
     {
         const juce::SpinLock::ScopedTryLockType running (runLock);            // (3.77.0: giveWaitingEdits has it for a moment: this block passes the plug-in by)
         if (! running.isLocked()) return;
@@ -114,6 +162,7 @@ public:
                 work.copyFrom (0, 0, b, 0, off, n);
                 work.copyFrom (1, 0, b, nc > 1 ? 1 : 0, off, n);
                 for (int c = 2; c < chans; ++c) work.clear (c, 0, n);
+                if (keyAt >= 0) fillKey (key != nullptr ? *key : b, off, n);       // (4.9.0)
                 juce::AudioBuffer<float> view (work.getArrayOfWritePointers(), chans, n);
                 midi.clear();
                 plugin->processBlock (view, midi);
@@ -126,6 +175,7 @@ public:
                 for (int c = 0; c < chans; ++c) work.clear (c, 0, n);
                 const int bc = juce::jmin (nc, busCh);
                 for (int c = 0; c < bc; ++c) if (inMap[c] >= 0 && inMap[c] < chans) work.copyFrom (inMap[c], 0, b, c, off, n);
+                if (keyAt >= 0) fillKey (key != nullptr ? *key : b, off, n);       // (4.9.0)
                 juce::AudioBuffer<float> view (work.getArrayOfWritePointers(), chans, n);
                 midi.clear();
                 plugin->processBlock (view, midi);
@@ -297,6 +347,8 @@ private:
     // 3.39.0: the surround bus the plug-in sits on
     BusFormat format = BusFormat::Stereo;
     bool surroundMode = false;
+    bool keyed = false, keySame = false;                                      // 4.9.0: the side-chain input (see prepare, fillKey)
+    int keyAt = -1, keyCh = 0;
     int busCh = 2;
     int inMap[kMaxBusChannels], outMap[kMaxBusChannels];                      // the bus's channel c -> the plug-in's buffer channel (-1: none)
     juce::String note;                                                        // see layoutNote

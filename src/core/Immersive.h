@@ -116,6 +116,43 @@ inline const char* downmix20Name (int i) noexcept   { static const char* k[] = {
 inline int parseDownmix51 (const juce::String& k) noexcept { for (int i = 0; i < kDownmix51Count; ++i) if (k == downmix51Key (i)) return i; return Down51LoRo; }
 inline int parseDownmix20 (const juce::String& k) noexcept { for (int i = 0; i < kDownmix20Count; ++i) if (k == downmix20Key (i)) return i; return Down20LoRo; }
 
+/** 4.9.0: a fourth-order Butterworth low-pass (24 dB an octave; two biquads) for one channel - the LFE speaker of an immersive mix's
+    encoder bus, so that the low-pass the Dolby Atmos file's LFE gets on export (AtmosExportSettings::lfeLowPass, adm::LfeLowPass: the same
+    order and frequency) is HEARD as well. design() on the message thread, process() on the audio thread; nothing is allocated. */
+struct LowPass4
+{
+    void design (double hz, double sampleRate) noexcept
+    {
+        const double qs[2] = { 0.54119610014619698, 1.3065629648763766 };
+        const double w0 = 2.0 * 3.14159265358979323846 * juce::jlimit (1.0, 0.45 * sampleRate, hz) / sampleRate;
+        const double cs = std::cos (w0), sn = std::sin (w0);
+        for (int k = 0; k < 2; ++k)
+        {
+            const double alpha = sn / (2.0 * qs[k]), a0 = 1.0 + alpha;
+            b0[k] = (1.0 - cs) * 0.5 / a0; b1[k] = (1.0 - cs) / a0; b2[k] = b0[k];
+            a1[k] = -2.0 * cs / a0; a2[k] = (1.0 - alpha) / a0;
+        }
+        reset();
+    }
+    void reset() noexcept { for (int k = 0; k < 2; ++k) z1[k] = z2[k] = 0.0; }
+    void process (float* x, int n) noexcept
+    {
+        for (int k = 0; k < 2; ++k)
+        {
+            double s1 = z1[k], s2 = z2[k];
+            for (int i = 0; i < n; ++i)
+            {
+                const double in = (double) x[i], out = b0[k] * in + s1;
+                s1 = b1[k] * in - a1[k] * out + s2;
+                s2 = b2[k] * in - a2[k] * out;
+                x[i] = (float) out;
+            }
+            z1[k] = std::abs (s1) < 1.0e-30 ? 0.0 : s1; z2[k] = std::abs (s2) < 1.0e-30 ? 0.0 : s2;      // (no denormals left ringing)
+        }
+    }
+    double b0[2] = { 1.0, 1.0 }, b1[2] = {}, b2[2] = {}, a1[2] = {}, a2[2] = {}, z1[2] = {}, z2[2] = {};
+};
+
 /** Everything of Dolby's that belongs to an immersive mix as a whole (MixerState::dolby): the downmixes, the trims, and the binaural render
     mode of each channel of the BED (the 7.1.2 bed of kBedFormat: L R C LFE Lss Rss Lrs Rrs Ltm Rtm). An object's mode is its own
     (SendState::binMode). Dolby's defaults: Lo/Ro twice, every trim automatic, every mode Mid; the LFE has none (always Off).

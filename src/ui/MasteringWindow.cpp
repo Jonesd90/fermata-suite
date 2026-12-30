@@ -1669,6 +1669,22 @@ void MasteringComponent::showReport()
     td::fit::launchAsync (o);
 }
 
+void MasteringComponent::showAtmosPreflight()
+{
+    juce::DialogWindow::LaunchOptions o;
+    o.dialogTitle = "Before the Dolby Atmos export";
+    auto* ed = new juce::TextEditor();
+    ed->setMultiLine (true); ed->setReadOnly (true); ed->setScrollbarsShown (true);
+    ed->setFont (juce::Font (juce::FontOptions (13.5f)));
+    ed->setText (atmosPreflightText (atmosPreflight (app.project, def()))
+                 + "\nLoudness and true peak need the sound itself: they are measured when the files are made and shown in the box at the end.", false);
+    ed->setSize (980, 520);
+    o.content.setOwned (ed);
+    o.dialogBackgroundColour = theme::window;
+    o.escapeKeyTriggersCloseButton = true; o.useNativeTitleBar = true; o.resizable = true;
+    td::fit::launchAsync (o);
+}
+
 void MasteringComponent::jobFinished (const MasterExportResult& r, int kind)
 {
     const bool disc = kind == 1;
@@ -1890,6 +1906,7 @@ void MasteringComponent::setView (int v)
         c->setVisible (at);
     for (auto* c : atmosMore()) c->setVisible (at);
     atmosShow.setVisible (at && atmosShow.isVisible());
+    atmosPreflightBtn.setVisible (at);
     if (at) refreshAtmosControls();
     for (juce::Component* c : std::initializer_list<juce::Component*> { &vmSettings, &vmProgress, &vmStatus, &exportButton })
         c->setVisible (vm);
@@ -2031,13 +2048,19 @@ void MasteringComponent::buildAtmosTab()
     atmosBusesButton.setTooltip ("Which surround buses are written into every file, each as its own bed and objects. The file's channels follow the order of the buses in the project.");
     atmosBusesButton.onClick = [this] { chooseAtmosBuses(); };
     atmosLfeToggle.setButtonText ("Low-pass the LFE at");
-    atmosLfeToggle.setTooltip ("The delivery spec: audio in the LFE channel should be low-passed between 100 and 150 Hz. A 4th-order filter (24 dB per octave) on every LFE channel of the file; the buses themselves are not changed.");
-    atmosLfeToggle.onClick = [this] { def().atmos.lfeLowPass = atmosLfeToggle.getToggleState(); touched(); refreshAtmosControls(); };
+    atmosLfeToggle.setTooltip ("The delivery spec: audio in the LFE channel should be low-passed between 100 and 150 Hz (Dolby's own encoders cut it off at 120 Hz, which is what a new project "
+                               "starts with). A 4th-order filter (24 dB per octave) on every LFE channel of the file. In an immersive mix you hear it too: the same filter is on the LFE "
+                               "speaker while you listen, so the file's LFE is the one you heard. The frequency can be set from 40 to 250 Hz.");
+    // (4.9.0: heard as well - the engine puts the same low-pass on an encoder bus's LFE speaker when its plan is made; never rebuilt while recording)
+    auto lfeHeard = [this] { if (! app.engine.isRecording()) app.engine.rebuildPlan(); };
+    atmosLfeToggle.onClick = [this, lfeHeard] { def().atmos.lfeLowPass = atmosLfeToggle.getToggleState(); touched(); refreshAtmosControls(); lfeHeard(); };
+    atmosLfeSlider.onDragEnd = lfeHeard;
     atmosLfeSlider.setSliderStyle (juce::Slider::LinearHorizontal);
     atmosLfeSlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 48, grid::btnH);
     atmosLfeSlider.setRange (AtmosExportSettings::kMinLfeHz, AtmosExportSettings::kMaxLfeHz, 1.0);
-    atmosLfeSlider.setTooltip ("Anywhere from 100 to 150 Hz (the delivery spec's range)");
-    atmosLfeSlider.onValueChange = [this] { if (updating) return; def().atmos.lfeHz = (float) atmosLfeSlider.getValue(); touched(); };
+    atmosLfeSlider.setTooltip ("Where the LFE is cut off: 120 Hz in every new project (the delivery spec's range is 100 to 150 Hz); anywhere from 40 to 250 Hz. Double-click for 120 Hz.");
+    atmosLfeSlider.setDoubleClickReturnValue (true, 120.0);
+    atmosLfeSlider.onValueChange = [this, lfeHeard] { if (updating) return; def().atmos.lfeHz = (float) atmosLfeSlider.getValue(); touched(); if (! atmosLfeSlider.isMouseButtonDown()) lfeHeard(); };
     atmosDitherToggle.setButtonText ("Dither (TPDF) when cutting the render to 24 bits");
     atmosDitherToggle.onClick = [this] { def().atmos.dither = atmosDitherToggle.getToggleState(); touched(); };
     atmosFolderEditor.onTextChange = [this] { def().atmos.folder = atmosFolderEditor.getText(); touched(); };
@@ -2046,6 +2069,10 @@ void MasteringComponent::buildAtmosTab()
     atmosExport.setColour (juce::TextButton::buttonColourId, theme::accent);
     atmosExport.onClick = [this] { startAtmosExport(); };
     atmosShow.onClick = [this] { if (lastAtmosOutput.exists()) lastAtmosOutput.revealToUser(); };
+    atmosPreflightBtn.setTooltip ("What can be said of the ticked pieces before their files are made: the objects, plug-ins that are or are not in the file, the LFE, the trims, the lengths. "
+                                  "Nothing is rendered for it.");
+    atmosPreflightBtn.onClick = [this] { showAtmosPreflight(); };
+    addChildComponent (atmosPreflightBtn);
     for (juce::Component* c : std::initializer_list<juce::Component*> { &atmosCaption, &atmosIntro, &atmosBusesCaption, &atmosBusesButton, &atmosLfeToggle, &atmosLfeSlider, &atmosLfeUnit, &atmosDitherToggle,
                                                                          &atmosNotes, &atmosFolderCaption, &atmosFolderEditor, &atmosChoose, &atmosStatus, &atmosProgress, &atmosExport, &atmosShow })
         addChildComponent (c);
@@ -2230,6 +2257,8 @@ void MasteringComponent::layoutAtmos (juce::Rectangle<int> area)
         atmosExport.setBounds (buttons.removeFromRight (190).reduced (2));
         atmosShow.setBounds (buttons.removeFromRight (150).reduced (2));
         buttons.removeFromRight (8);
+        atmosPreflightBtn.setBounds (buttons.removeFromLeft (150).reduced (2));       // (4.9.0)
+        buttons.removeFromLeft (8);
         atmosProgress.setBounds (buttons.withSizeKeepingCentre (buttons.getWidth(), 18));
     }
     // 3.71.0: a stack whose gaps close up on a short screen (FitLayout.h), as the Listening copy page

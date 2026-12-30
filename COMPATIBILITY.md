@@ -569,3 +569,15 @@ copies it like everything else, which is fine.
     missing. Shared files touched: `src/core/Playback.h` / `.cpp`, `Loudness.h` (`hopPowers`, `blockPowers`, `integratedOf`),
     `MasterDef.h` / `.cpp`, `MasterExport.h` / `.cpp`, `MasterRender.cpp`, new `src/core/MasterLevels.h`; `src/ui/HotKeysLines.h` (the
     Levels page's keys, in the "Mastering" list - fermata:Live knows them and keeps a change to them); `tests/core_test.cpp`.
+  - Still contract 3 (fermata 4.9.0, fermata:Live 0.10.77): no new key in a project file, none changed. `"lfeHz"` in a project's
+    `"mastering"` / `"atmos"` may now be 40 to 250 (it was 100 to 150): a program from before reads a value outside its own range as
+    the nearest it knows (100 or 150), and writes that back if it saves. That setting, with `"lfeLowPass"` beside it, is now HEARD
+    as well as written: the engine low-passes the LFE speaker of an immersive mix's encoder bus when it builds its plan
+    (`immersive::LowPass4`), in both programs - a project with an immersive mix opened in fermata:Live plays its LFE through the
+    same filter. An insert has a "key" (`InsertProcessor::setKeyed / hasKey / processKeyed / processesChannel`; `InsertSlot::setKeyed`):
+    the plug-ins on an immersive mix's encoder bus are asked for their side-chain input and fed their own input on it (in both
+    programs: a plug-in set to "external side chain" there now reacts to the bus instead of to silence); in a render with feeds the
+    engine runs copies of them over the feeds ("the print" - fermata's Atmos export only; the copies are made in `prepare`).
+    Shared files touched: `src/core/Mixer.h`, `Immersive.h`, `Project.cpp` (`applySlotLayouts`), `AudioEngine.h` / `.cpp`,
+    `Bounce.cpp`, `MasterDef.h`, `MasterExport.h` / `.cpp` (`atmosPreflight`; a note of the Atmos export names its piece),
+    `src/ui/PluginHost.cpp` (`Vst3Insert`); `tests/core_test.cpp`.

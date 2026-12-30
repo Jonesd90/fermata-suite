@@ -6,6 +6,149 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.9.0
+Built 30 December 2026 (the conversation for both programs; built with Claude Fable). **Dolby Atmos: the plug-ins on the encoder bus
+now go into the file - an equaliser, a compressor or a limiter on that one bus works on every bed channel and every object; the LFE's
+low-pass is heard as well as written; and a pre-flight list on the Atmos tab.**
+
+Asked for on 30 December 2026: "The current workflow is to [put] 'nothing' on the master bus at all, as [you] say it wouldn't [affect]
+the output ... Is there a way we could look into how [that] might be done so that a plugin (such as an EQ, or similar) might be
+applied to all speakers? Or one attached to all objects and busses somehow?" - and: "We should definitely have a tick box and a user
+changeable low pass filter on the LFE channel. It should be set to default at what Dolby asks for and load to the point by default
+each time, but be changeable by the user if they like."
+
+**How it was.** A Dolby Atmos file holds the 7.1.2 bed and each object's own sound; a player puts them into the room. The encoder bus
+is the room: its plug-ins work on the speaker channels, which the file does not hold. So whatever was put on the encoder bus was heard
+in fermata and was NOT in the file - the export said so, and the only safe advice was to leave that bus empty. The LFE's low-pass (the
+Atmos tab's tick box) was put on the file only: what was heard in fermata had the LFE at full range.
+
+### The encoder bus's plug-ins are in the file
+Put a plug-in on the encoder bus of an immersive mix and export: the file's bed channels and objects have all been through it.
+- **How.** While the file is rendered, fermata makes copies of each plug-in on the encoder bus (its own settings, and its
+  automation as it moves) and sends the bed's channels and every object's own sound through them, at the same moment the bus itself
+  goes through the plug-in you put there. A 7.1.4 bus carries eleven sounds at a time, so a mix of one bed and 32 objects uses four
+  copies of each plug-in.
+- **An equaliser** is in the file exactly as you hear it - as long as its bands are on all channels alike (a band on "the top
+  speakers only" has no meaning for an object, which is not a speaker).
+- **A compressor or a limiter** has to act on what the WHOLE mix does, not on each object alone. For that every copy is given the
+  encoder bus's own sound on its **side-chain input**. So: **set the compressor or limiter on the encoder bus to its external side
+  chain, with all its channels linked.** On the bus itself fermata feeds that side-chain input the bus's own sound, so "external"
+  sounds exactly as "internal" would while you work - and in the file every bed channel and object is turned down by what the whole
+  mix asked for, at the same moments. A plug-in left on its internal side chain (or one that has none) would treat each part of the
+  file alone: the export's notes say which of your plug-ins has a side-chain input and which has not.
+- **A look-ahead limiter or a linear-phase equaliser** (anything that reports a delay): the file stays as long as before and lines up
+  to the sample; the copies' delay is made up as the bus's own is.
+- **Not a reverb**, nor anything else that makes sound of its own: every copy would make it again. Reverb belongs on a surround
+  Int Bus feeding the encoder bus, as now.
+- **A plug-in that does not work on every channel of the bus** (a stereo-only one on a 7.1.4 bus) is heard but is NOT in the file;
+  the export's box and the pre-flight list name it.
+- Still not in the file, as before: a plug-in on an output or send INTO the encoder bus, and an object's Centre setting.
+
+### The LFE's low-pass is heard
+"Low-pass the LFE at ... Hz" on the Atmos tab is one setting for the project, ticked and at **120 Hz in every new project** (where
+Dolby's own encoders cut the LFE off). It can now be set anywhere from **40 to 250 Hz** (it was 100 to 150); double-click the slider
+for 120.
+- **New: you hear it.** The same filter (fourth order, 24 dB an octave) is on the LFE speaker of every immersive mix while you
+  listen and in every bounce, so the file's LFE is the one you heard. Untick it and both are full-range.
+- A change is heard at once; while recording it waits (the mixer is never rebuilt during a recording).
+
+### The pre-flight list
+A new key at the bottom of the Atmos tab, **"Pre-flight list..."**: everything that can be said about the ticked pieces before
+anything is rendered, marked ok / note / CHECK.
+- For the export: the LFE's low-pass, the limiter, whether Dolby's settings go into the file.
+- For each piece: whether it has an immersive mix; its sample rate; how many objects and channels against what a file holds (118
+  objects, 128 channels); a note when there are more objects than a streaming service keeps apart (it merges everything into 12 to 16
+  groups); an object whose size goes above 20 (by its panner or its automation); an object's Centre setting; a plug-in on an output
+  into the encoder bus; **each plug-in on the encoder bus - in the file with a side-chain input, in the file without one, or not in
+  the file**; trims automatic or set by hand; its length against its Virtual Master file.
+- The CHECK lines are also shown in the notes on the tab itself, the piece named.
+- Loudness and true peak need the sound: they are still measured by the export and shown in its box at the end.
+
+### How it is built
+- `src/core/Mixer.h`: `InsertProcessor::setKeyed / hasKey / processKeyed / processesChannel`; `InsertSlot::setKeyed / isKeyed`.
+  `src/core/Project.cpp`: `applySlotLayouts` asks the plug-ins of an immersive mix's encoder bus for their side-chain inputs.
+- `src/ui/PluginHost.cpp` (`Vst3Insert`): the side-chain input (the plug-in's second input bus) switched on when asked for, in the
+  main input's layout, in stereo or in mono, whichever the plug-in takes; fed the plug-in's own input in playback and the key in a
+  render.
+- `src/core/AudioEngine.h` / `.cpp`: "the print" (`MixerPlan::PrintSlot`, `printSlot`, `offlinePrintNotes`) - the copies, the
+  carriers, the key and its delay; the feeds' captures held back by the copies' delay; `lfeRoom`, the low-pass on the encoder bus's
+  LFE. `src/core/Immersive.h`: `LowPass4`. `src/core/Bounce.cpp`: the notes about the encoder bus's plug-ins come from the engine.
+- `src/core/MasterExport.h` / `.cpp`: `atmosPreflight`, `atmosPreflightText`; `atmosExportNotes` gives the list's Check lines for a
+  file made from the immersive mix. `src/core/MasterDef.h`: the LFE frequency's limits.
+- `src/ui/MasteringWindow.h` / `.cpp`: the key and its window; the LFE controls rebuild the engine's plan.
+- `docs/IMMERSIVE.md`: "Built in 4.9.0", and the table of what is in the file.
+
+### The tests
+New parts at the end of the core tests' section on the Dolby Atmos file (test plug-ins made for it: one that halves everything, with
+or without a delay; one that turns everything down by what the loudest channel of its side-chain input does; one that works on two
+channels only; one that puts a tone into the LFE):
+- **In the file:** with the halving plug-in on the encoder bus the bed's channels, the object and the surround bus's speaker in the
+  file are all at half; the notes say it is in the file and has no side-chain input.
+- **Aligned:** the same plug-in 480 samples late gives the same file, sample for sample (every channel, at the start, in the middle
+  and at the end).
+- **The key is the whole mix:** with the side-chain plug-in every part of the file gets ONE gain, and it is the gain the bus's
+  loudest speaker asks for (x 0.5 or less), not what a part alone would get (x 0.67).
+- **Two plug-ins:** the second one's key is the bus after the first; with the first one late, the file is again the same to the
+  sample - the key is held back exactly as the feeds are.
+- **Not every channel:** such a plug-in leaves the file as it was, and the notes say it is NOT in the file.
+- **The low-pass:** the filter's own response (-3 dB at the corner, -24 dB an octave above, nothing at 1 kHz, all of 30 Hz), the same
+  as the file's filter within 0.002 at four frequencies. Then a 1 kHz tone in the LFE of a surround bus: in a bounce of the encoder
+  bus (the room) and in the file's LFE it is gone with the box ticked and at full level with it unticked; 30 Hz passes in both; at
+  the corner the room and the file agree; the room follows the frequency set.
+- **The pre-flight list:** the lines for objects and channels, a plug-in in the file with and without a side-chain input, one not in
+  the file, the LFE on and off, Dolby's settings, the limiter, trims by hand, an object's Centre and its size (by its panner and by
+  an automation lane), the ticked-buses source; the tab's notes are its Check lines with the piece named.
+
+- **Two pieces in one export**, each through its own mixer, a plug-in on the second piece's encoder bus only: the first file is as
+  it was, every channel of the second is through the plug-in, and the note names the right piece.
+- **Two keyed plug-ins, one after the other:** the second is keyed by the bus as the first left it (a third of the level, not a half).
+
+### Also put right
+- **The notes in the box at the end of an Atmos export named a piece by its working file** ("mrtmp-" and a long number) since 4.5.0.
+  They name the piece.
+
+### Checked here
+- The core tests: **all pass** (the plain build), the new parts among them.
+- **The address and undefined-behaviour checker** over the core tests and the stress test: 0 reports.
+- **The realtime check** (nothing in the audio device's callback may allocate, lock, sleep or touch a file), with the LFE's filter
+  inside the callback: 0 reports.
+- The compatibility check, fermata:Live's check, the check for Windows and the key map's check: pass.
+- The whole of fermata compiled for the off-screen check, the plug-in host with its new side-chain code among it: 0 errors.
+- **The Atmos tab and the pre-flight list looked at off-screen** at 1920 x 1080: the new key sits at the bottom left of the tab, the
+  CHECK lines show in the tab's notes, and the list of a project with an immersive mix reads as it should (its objects and
+  channels, two objects with a size, the trims, the lengths; the pieces without an immersive mix marked CHECK).
+- **The complete off-screen run**: 232 windows, 0 problems.
+
+Two mistakes of mine in the first version of this, found by reading it again and put right before it was sent:
+- The copies of the plug-ins were made where the engine plans a render - which, for every piece after the first, is on the render's
+  own thread. A plug-in must be started on the main thread. They are now made once, when the render is prepared, where the render's
+  other plug-ins are started.
+- For the same reason only the FIRST piece of an export of several would have had its plug-ins in its file. The copies are now made
+  for every piece's mixer, and there is a test with two pieces.
+
+**Not checked here, and why:**
+- **With a real plug-in. This is the important one.** There is no VST3 plug-in on the machine this was built on. The engine's part
+  (the copies, the carriers, the key, the delays) is tested with test plug-ins through the same interface; the part that talks to a
+  real plug-in - switching its side-chain input on beside a 7.1.4 main input, and feeding it - compiles and is read through, and has
+  never run. **So the first thing to do is the test below, with your own equaliser, compressor and limiter**, before any file made
+  this way goes anywhere. If a plug-in will not take its side-chain input, it runs as it always did and the notes say "no
+  side-chain input"; fermata's log has a line for every plug-in whose side-chain input was switched on.
+- **By ear.** Nothing was listened to. That the LFE's filter is the file's filter is proven on tones; how 120 Hz sits under an organ
+  is yours to judge.
+- **Against Dolby's renderer or the Fiedler Mastering Console.** Whether a file made this way measures there as it does here is not
+  known; the measured comparison is still to do.
+- **An export of many pieces with many objects.** Every plug-in on an encoder bus is started several more times when the export
+  begins (four times for a 7.1.4 mix of a bed and 32 objects, for every piece): how long that takes with your plug-ins, and how
+  much memory, is not measured.
+- Of the six pre-delivery checks, `sandbox-check` and `tool-checks live` were not run (they were last run as a set on 4.5.1, four
+  builds ago; asked each time). The fuzzer, the thread checker and the long session were not run.
+- Nothing could be run on Windows.
+
+**The test to make first** (ten minutes): in a piece with an immersive mix, put your equaliser on the encoder bus with one obvious
+band (a 12 dB cut at 1 kHz, on all channels), export the Atmos file and open it in the Mastering Console: every object and the bed
+should have the cut. Then your limiter, set to its external side chain with all channels linked, pushed until it works: it should
+sound in fermata as it does with the side chain internal, and the file's level should come down as the bus's did.
+
 ## 4.8.0
 Built 30 December 2026 (the conversation for both programs; built with Claude Fable). **The Exports window's Levels page: every piece's
 loudness side by side, a level of its own for each piece, and the previews played with no gap - from piece to piece without stopping.**

@@ -1623,9 +1623,13 @@ void Project::applySlotLayouts()
             for (auto& sd : st->sends.pool) all (sd->slots, kSendSlots, codeOf (sd->dest));
             all (st->outSend.slots, kSendSlots, st->outDest.isNull() ? mainCode (*m) : codeOf (st->outDest));
         }
+        const auto* encNow = m->immersive ? encoderBus (*m) : nullptr;
         for (auto& bs : m->busPool)
         {
             all (bs->slots, kChanSlots, codeOf (bs->busId));
+            // 4.9.0: the plug-ins of an immersive mix's encoder bus are asked for their side-chain inputs (they go into the Dolby Atmos file
+            // as copies on every bed channel and object, keyed by the whole mix: AudioEngine, "the print")
+            for (int i = 0; i < kChanSlots; ++i) bs->slots[i].setKeyed (bs.get() == encNow, sr, blk);
             for (auto& sd : bs->sends.pool) all (sd->slots, kSendSlots, codeOf (sd->dest));
             all (bs->outSend.slots, kSendSlots, bs->outDest.isNull() ? mainCode (*m) : codeOf (bs->outDest));
         }

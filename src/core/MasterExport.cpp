@@ -954,6 +954,94 @@ namespace
     juce::String atmosBaseName (const MasterJobItem& j) { return j.baseName + " (Atmos)"; }
 }
 
+std::vector<AtmosPreflightLine> atmosPreflight (const Project& p, const MasteringDef& def)
+{
+    using L = AtmosPreflightLine;
+    std::vector<L> out;
+    auto add = [&out] (L::Level lv, const juce::String& piece, const juce::String& t) { out.push_back ({ lv, piece, t }); };
+    auto db = [] (double v) { return (v > 0.0 ? "+" : "") + juce::String (v, 1); };
+    const auto& a = def.atmos;
+    if (a.source != AtmosExportSettings::kFromMix)
+    {
+        add (L::Note, {}, "The file is made from the ticked surround buses: this list is for files made from each piece's immersive mix.");
+        return out;
+    }
+    // ---- the export as a whole
+    if (a.lfeLowPass) add (L::Fine, {}, "The LFE is low-passed at " + juce::String (juce::roundToInt (a.lfeHz)) + " Hz, in the file and as you hear it.");
+    else              add (L::Check, {}, "The LFE's low-pass is off: a file with full-range sound in its LFE can be turned down by the service (Apple's rule).");
+    if (a.limit) add (L::Fine, {}, "The limiter holds the file's true peak at " + db (a.ceilingDbTp) + " dBTP.");
+    else         add (L::Note, {}, "The limiter is off. Loudness and true peak are measured when the file is made and shown in the box at the end (Apple: no louder than -18 LKFS, no higher than -1 dBTP).");
+    if (a.writeDolby) add (L::Fine, {}, "Dolby's settings (the downmixes, the trims, the binaural modes) go into the file.");
+    else              add (L::Check, {}, "Dolby's settings are not written into the file (unticked): a player uses its own downmixes and binaural modes.");
+    // ---- piece by piece
+    for (auto& it : def.items)
+    {
+        if (! it.include) continue;
+        auto* e = const_cast<Project&> (p).findEdit (it.editId);
+        if (e == nullptr || e->isEmpty()) continue;
+        const auto name = e->name;
+        if (! p.hasImmersiveMix (it.editId)) { add (L::Check, name, "It has no immersive mix: open its mixer and press Generate Immersive Mixer, or untick it."); continue; }
+        if (std::abs (e->sampleRate - 48000.0) > 0.5 && std::abs (e->sampleRate - 96000.0) > 0.5)
+            add (L::Check, name, "It is at " + juce::String (e->sampleRate / 1000.0, 1) + " kHz: a Dolby Atmos file is at 48 or 96 kHz.");
+        auto* m = p.mixerOfEdit (it.editId);
+        if (m == nullptr || ! m->immersive) { add (L::Note, name, "Its immersive mix is not the one open in its mixer just now: switch the mixer to it to see the rest of this list."); continue; }
+        const auto lay = p.atmosLayout (*m);
+        const int objects = (int) lay.objects.size();
+        const bool tooMany = objects > 118 || lay.channels() > 128;
+        add (tooMany ? L::Check : L::Fine, name, juce::String (objects) + (objects == 1 ? " object" : " objects") + " and the 7.1.2 bed: " + juce::String (lay.channels()) + " channels"
+                                                 + (tooMany ? " - more than a Dolby Atmos file holds (118 objects, 128 channels): put some sources in the bed." : juce::String (".")));
+        if (objects > 16)
+            add (L::Note, name, "A streaming service merges the bed and the objects into 12 to 16 groups: with " + juce::String (objects) + " objects, expect their places to change more there than you hear here.");
+        // each source on its way into the encoder bus: its size, its Centre, plug-ins on that output
+        for (auto& f : lay.feeds)
+        {
+            if (f.send == nullptr) continue;
+            const auto who = f.objects > 0 && juce::isPositiveAndBelow (f.firstObject, objects) ? lay.objects[(size_t) f.firstObject].name : juce::String ("a source in the bed");
+            if (f.kind == Project::AtmosFeed::Kind::Object)
+            {
+                float size = f.send->panSpread.get();
+                const auto src = lay.objects[(size_t) juce::jlimit (0, juce::jmax (0, objects - 1), f.firstObject)].source;
+                for (auto& lane : e->lanes) if (lane.trackId == src && lane.param == autoparam::posSize) for (auto& pt : lane.pts) size = juce::jmax (size, pt.value);
+                if (size > 0.2f) add (L::Note, name, who + ": its size goes up to " + juce::String (juce::roundToInt (size * 100.0f)) + ". Above about 20 an object can land in more than one of a streaming service's groups, and Dolby's renderer draws size differently from fermata.");
+                if (f.send->panCentre.get() < 0.995f) add (L::Check, name, who + ": its Centre setting (in its 3D panner) is not in the file - Dolby's objects have none, so a player uses its centre speaker for it.");
+            }
+            bool plugs = false;
+            for (int i = 0; i < kSendSlots; ++i) plugs = plugs || (f.send->slots[i].isLoaded() && ! f.send->slots[i].bypass.get());
+            if (plugs && f.kind != Project::AtmosFeed::Kind::Bus) add (L::Check, name, who + ": a plug-in on its output into the encoder bus is not in the file (it works on the speaker channels). Put it on the source itself, or on the encoder bus.");
+        }
+        // the plug-ins on the encoder bus (4.9.0: in the file, as copies on every bed channel and object)
+        if (auto* enc = p.encoderBus (*m))
+            for (int i = 0; i < kChanSlots; ++i)
+            {
+                if (i == kPostSlot && ! p.postFaderSlots) continue;
+                auto* q = enc->slots[i].getProcessorUnsafe();
+                if (q == nullptr || enc->slots[i].bypass.get()) continue;
+                bool whole = true;
+                const int w = surround::channels (p.busFormat (*m, enc->busId));
+                for (int c = 0; c < w; ++c) if (c != immersive::DolbySettings::kBedLfe) whole = whole && q->processesChannel (c);
+                if (! whole) add (L::Check, name, "\"" + q->getName() + "\" on the encoder bus does not work on every channel of the bus: it is heard, but it is NOT in the file.");
+                else if (q->hasKey()) add (L::Fine, name, "\"" + q->getName() + "\" on the encoder bus goes into the file on every bed channel and object, with the whole mix on its side-chain input. If it is a compressor or limiter, set it to its external side chain (and link all its channels): then it treats the file as it treats the bus.");
+                else add (L::Note, name, "\"" + q->getName() + "\" on the encoder bus goes into the file on every bed channel and object. It has no side-chain input: right for an equaliser (keep its bands on all channels alike); a plug-in that reacts to level would act on each part alone.");
+            }
+        bool manual = false; for (auto& t : m->dolby.trims) manual = manual || t.manual;
+        add (L::Fine, name, manual ? "Trims: set by hand for at least one layout - you hear them in fermata's fold-downs."
+                                   : "Trims: automatic (Dolby's own values, which a player applies; fermata's fold-downs play none).");
+        add (L::Fine, name, "Its file is as long as its Virtual Master file, to the sample (silence before " + juce::String (it.padBeforeSeconds, 2) + " s, after " + juce::String (it.padAfterSeconds, 2) + " s).");
+    }
+    return out;
+}
+
+juce::String atmosPreflightText (const std::vector<AtmosPreflightLine>& lines)
+{
+    juce::String t, last = "?";
+    for (auto& l : lines)
+    {
+        if (l.piece != last) { if (t.isNotEmpty()) t << "\n"; t << (l.piece.isEmpty() ? juce::String ("The export") : l.piece) << "\n"; last = l.piece; }
+        t << (l.level == AtmosPreflightLine::Check ? "  CHECK  " : l.level == AtmosPreflightLine::Note ? "  note   " : "  ok     ") << l.text << "\n";
+    }
+    return t;
+}
+
 juce::String makeAtmosSpec (const Project& p, const MasteringDef& def, AtmosJobSpec& spec)
 {
     spec = AtmosJobSpec();
@@ -1015,7 +1103,11 @@ juce::String makeAtmosSpec (const Project& p, const MasteringDef& def, AtmosJobS
 juce::StringArray atmosExportNotes (const Project& p, const MasteringDef& def)
 {
     juce::StringArray notes;
-    if (def.atmos.source == AtmosExportSettings::kFromMix) return notes;      // (4.5.0: what of an immersive mix is not in its file is said after the render, piece by piece)
+    if (def.atmos.source == AtmosExportSettings::kFromMix)                    // (4.5.0: what of an immersive mix is not in its file is said after the render, piece by piece;
+    {                                                                         //  4.9.0: and what can be seen beforehand - the pre-flight list's Check lines - here)
+        for (auto& l : atmosPreflight (p, def)) if (l.level == AtmosPreflightLine::Check) notes.add ((l.piece.isNotEmpty() ? "\"" + l.piece + "\": " : juce::String()) + l.text);
+        return notes;
+    }
     std::vector<const BusDef*> ticked;
     for (auto& b : p.buses) if (surround::isSurround (b.format) && std::find (def.atmos.busIds.begin(), def.atmos.busIds.end(), b.id) != def.atmos.busIds.end()) ticked.push_back (&b);
     if (ticked.empty()) return notes;
@@ -1380,7 +1472,13 @@ AtmosExportResult AtmosExportJob::executeFromMix()
         R.limitedDb.push_back (least < 1.0f ? (double) juce::Decibels::gainToDecibels (least) : 0.0);
         R.peakDb = juce::jmax (R.peakDb, peak > 0.0f ? juce::Decibels::gainToDecibels (peak) : -100.0f);
         if (peak >= 1.0f) R.clipped = true;
-        R.notes.addArray (feeds.notes);
+        // (4.9.0: a note names its piece - the render names it by the name of its own working file, "mrtmp-...", and that is what the box
+        // at the end of the export showed since 4.5.0)
+        for (auto n : feeds.notes)
+        {
+            if (n.startsWith ("\"mrtmp-") && n.contains ("\": ")) n = "\"" + (item.editName.isNotEmpty() ? item.editName : item.baseName) + "\": " + n.fromFirstOccurrenceOf ("\": ", false, false);
+            R.notes.add (n);
+        }
     }
     R.notes.removeDuplicates (false);
     sub = 1.0f;

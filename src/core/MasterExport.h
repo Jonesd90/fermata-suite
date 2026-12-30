@@ -225,6 +225,14 @@ juce::String makeAtmosSpec (const Project&, const MasteringDef&, AtmosJobSpec& s
     file twice), the bus the ticked buses go to (its fader, its plug-ins) not being in the file, Spacelab left out of the render while a Composer is
     in the project. One line each; empty when there is nothing to say. */
 juce::StringArray atmosExportNotes (const Project&, const MasteringDef&);
+/** 4.9.0, THE PRE-FLIGHT LIST of a Dolby Atmos export made from the pieces' immersive mixes - what can be said before anything is rendered,
+    for the export as a whole (piece empty) and for each ticked piece: Fine (as it should be), Note (worth knowing), Check (look at this
+    before you send the file). What needs the sound itself - loudness, true peak - is measured by the export and shown in its box at the end.
+    Message thread; changes nothing. atmosExportNotes gives its Check lines on the Atmos tab; the Pre-flight key shows all of it. */
+struct AtmosPreflightLine { enum Level { Fine, Note, Check } level = Fine; juce::String piece, text; };
+std::vector<AtmosPreflightLine> atmosPreflight (const Project&, const MasteringDef&);
+/** That list as text, piece by piece ("  ok   ...", "  note ...", "  CHECK ..."). */
+juce::String atmosPreflightText (const std::vector<AtmosPreflightLine>&);
 struct AtmosExportResult
 {
     juce::String error;                     // empty = fine

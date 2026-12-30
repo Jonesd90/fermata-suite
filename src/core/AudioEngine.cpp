@@ -431,7 +431,66 @@ void AudioEngine::prepare (double sr, int block)
                                         for (auto& sd : f->sends.pool) for (auto& slot : sd->slots) slot.reprepare (sampleRate, maxBlock, 2);
                                         f->lowCut.prepare (sampleRate, maxBlock, surround::channels (project.busFormat (*m, f->busId))); }      // (3.39.0: a surround bus: a filter per channel)
     }
+    makeOfflinePrints();                           // (4.9.0: a render with feeds - the copies of the encoder buses' plug-ins, before the plan that uses them)
     rebuildPlan();
+}
+
+int AudioEngine::printLayout (int W, int F, std::vector<std::pair<int, int>>& map)
+{
+    const int lfe = immersive::DolbySettings::kBedLfe;
+    std::vector<int> carriers;
+    for (int c = 0; c < W; ++c) if (W <= lfe || c != lfe) carriers.push_back (c);
+    const int C = juce::jmax (1, (int) carriers.size());
+    map.clear();
+    if (carriers.empty()) return 0;
+    int k = 0;
+    for (int f = 0; f < F; ++f)
+    {
+        if (f == lfe && W > lfe) { map.push_back ({ 0, lfe }); continue; }
+        map.push_back ({ k / C, carriers[(size_t) (k % C)] }); ++k;
+    }
+    return juce::jmax (1, (k + C - 1) / C);
+}
+
+/** 4.9.0 (see PrintSet): message thread, from prepare(). Nothing unless this engine renders a mix's feeds (setOfflineFeeds). */
+void AudioEngine::makeOfflinePrints()
+{
+    printSets.clear();
+    if (! offlineFeeds || ! project.insertFactory) return;
+    for (auto& m : project.mixers)
+    {
+        if (! m->immersive) continue;
+        auto* enc = project.encoderBus (*m);
+        if (enc == nullptr) continue;
+        const int W = surround::channels (project.busFormat (*m, enc->busId)), lfe = immersive::DolbySettings::kBedLfe;
+        std::vector<std::pair<int, int>> map;
+        const int passes = printLayout (W, project.atmosLayout (*m).channels(), map);
+        for (int i = 0; i < kChanSlots; ++i)
+        {
+            if (i == kPostSlot && ! project.postFaderSlots) continue;
+            auto& sl = enc->slots[i];
+            auto* real = sl.getProcessorUnsafe();
+            if (real == nullptr || sl.bypass.get()) continue;         // (a render copy starts the plug-ins of the mixers it goes through only)
+            auto set = std::make_shared<PrintSet>();
+            for (int c = 0; c < W; ++c) if (W <= lfe || c != lfe) set->whole = set->whole && real->processesChannel (c);
+            if (set->whole)
+            {
+                const auto desc = real->getDescription(), state = real->getStateBase64();
+                for (int p = 0; p < passes; ++p)
+                {
+                    auto cp = project.insertFactory (desc, state);
+                    if (cp == nullptr) break;
+                    cp->setNonRealtime (true); cp->setKeyed (true);
+                    cp->prepare (sampleRate, maxBlock, sl.layout());
+                    set->copies.push_back (std::move (cp));
+                }
+                if ((int) set->copies.size() < passes) set->copies.clear();
+                set->last.resize ((size_t) juce::jmax (0, real->numParams()));
+                for (size_t j = 0; j < set->last.size(); ++j) set->last[j] = real->getParamNorm ((int) j);
+            }
+            printSets[&sl] = std::move (set);
+        }
+    }
 }
 
 // ------------------------------------------------------------------ plan
@@ -636,6 +695,14 @@ std::unique_ptr<AudioEngine::Plan> AudioEngine::buildPlan() const
             }
             // 4.5.0 (the Dolby Atmos file): the feeds of an immersive mix's encoder bus, as the file holds them (Project::atmosLayout) - one
             // more capture after the taps. Every send into the encoder bus is told what it is there.
+            // 4.9.0: the LFE's low-pass of the Dolby Atmos file (the Atmos tab's tick box), heard: on the encoder bus's LFE speaker
+            if (m->immersive && project.mastering.atmos.lfeLowPass)
+                for (auto& nd : mp->order)
+                    if (nd->encoder && nd->width > immersive::DolbySettings::kBedLfe)
+                    {
+                        mp->lfeOn = true;
+                        mp->lfeRoom.design ((double) juce::jlimit (AtmosExportSettings::kMinLfeHz, AtmosExportSettings::kMaxLfeHz, project.mastering.atmos.lfeHz), sampleRate);
+                    }
             if (offlineFeeds && m->immersive)
             {
                 Node* enc = nullptr;
@@ -656,6 +723,35 @@ std::unique_ptr<AudioEngine::Plan> AudioEngine::buildPlan() const
                             else if (f->kind == Project::AtmosFeed::Kind::Bed && sp.kind == SendPlan::Kind::Pan) sp.capKind = 2;
                             else if (f->kind == Project::AtmosFeed::Kind::Bus && (sp.kind == SendPlan::Kind::Fold || sp.kind == SendPlan::Kind::Across)) { sp.capKind = 3; sp.capMap = f->channelMap; }
                         }
+                    // 4.9.0: the print - the copies of the encoder bus's plug-ins for the feeds (MixerPlan::PrintSlot; made in prepare)
+                    if (enc->bus != nullptr)
+                    {
+                        const int W = enc->width, lfe = immersive::DolbySettings::kBedLfe;
+                        mp->printPasses = printLayout (W, mp->feedChannels, mp->printMap);
+                        for (int i = 0; i < kChanSlots; ++i)
+                        {
+                            if (i == kPostSlot && ! project.postFaderSlots) continue;
+                            auto* sl = &enc->bus->slots[i];
+                            auto* real = sl->getProcessorUnsafe();
+                            if (real == nullptr || sl->bypass.get()) continue;
+                            const auto name = "\"" + real->getName() + "\" on the encoder bus";
+                            const auto found = printSets.find (sl);
+                            auto set = found != printSets.end() ? found->second : nullptr;
+                            bool whole = set != nullptr ? set->whole : true;
+                            if (set == nullptr) for (int c = 0; c < W; ++c) if (W <= lfe || c != lfe) whole = whole && real->processesChannel (c);
+                            if (! whole) { mp->printNotes.add (name + " is NOT in the file: it does not work on every channel of the bus" + (real->layoutNote().isNotEmpty() ? " (" + real->layoutNote() + ")." : juce::String ("."))); continue; }
+                            if (set == nullptr || (int) set->copies.size() < mp->printPasses) { mp->printNotes.add (name + " is NOT in the file: a copy of it could not be made."); continue; }
+                            MixerPlan::PrintSlot ps; ps.slot = sl; ps.post = i == kPostSlot; ps.set = set;
+                            const int lat = juce::jmax (0, set->copies.front()->getLatencySamples());
+                            mp->printNotes.add (name + " is in the file: a copy of it works on every bed channel and object"
+                                                + (set->copies.front()->hasKey() ? juce::String (", with the whole mix on its side-chain input (a compressor or limiter set to its external side chain treats the file as it treats the bus).")
+                                                                                 : juce::String (". It has no side-chain input: an equaliser is in the file exactly as you hear it; a plug-in that reacts to level would act on each part alone."))
+                                                + (lat != sl->latencySamples() ? " (Its copies report another delay than it does: check the file against the stereo master.)" : ""));
+                            mp->printLat += lat;
+                            mp->print.push_back (std::move (ps));
+                        }
+                        if (! mp->print.empty()) { mp->printBuf.setSize (kMaxBusChannels, maxBlock); mp->printKey.setSize (kMaxBusChannels, maxBlock); }
+                    }
                 }
             }
         }
@@ -743,13 +839,27 @@ std::unique_ptr<AudioEngine::Plan> AudioEngine::buildPlan() const
                 if (nd->tapIdx >= 0)    tapLongest = juce::jmax (tapLongest, nd->postOutLat());
                 if (nd->tapPreIdx >= 0) tapLongest = juce::jmax (tapLongest, nd->outLat);
             }
-            if (mp->feedIdx >= 0) for (auto& nd : mp->order) if (nd->encoder) tapLongest = juce::jmax (tapLongest, nd->inLat);       // (4.5.0: the feeds are taken where they arrive at the encoder bus)
+            if (mp->feedIdx >= 0) for (auto& nd : mp->order) if (nd->encoder) tapLongest = juce::jmax (tapLongest, nd->inLat + mp->printLat);       // (4.5.0: the feeds are taken where they arrive at the encoder bus; 4.9.0: and then go through the print)
             for (auto& nd : mp->order)
             {
                 if (nd->tapIdx >= 0)    nd->tapDelay.init (tapLongest - nd->postOutLat(), nd->width);
                 if (nd->tapPreIdx >= 0) nd->tapDelayPre.init (tapLongest - nd->outLat, nd->width);
                 for (auto& sp : nd->sends)
-                    if (sp.capKind != 0) sp.capDelay.init (sp.delay.len + tapLongest - sp.dest->inLat, sp.capKind == 2 ? Project::AtmosLayout::kBedChannels : sp.srcCh);
+                    if (sp.capKind != 0) sp.capDelay.init (sp.delay.len + tapLongest - sp.dest->inLat - mp->printLat, sp.capKind == 2 ? Project::AtmosLayout::kBedChannels : sp.srcCh);       // (4.9.0: the print's copies are as late as the plug-ins they copy)
+                if (nd->encoder && ! mp->print.empty())
+                {
+                    // the key of each copied slot is held back as the feeds are - less what the bus's plug-ins before it that are NOT copied hold the bus back
+                    int notCopied = 0;
+                    auto copied = [&] (const InsertSlot* sl) { for (auto& ps : mp->print) if (ps.slot == sl) return true; return false; };
+                    const int hold = tapLongest - nd->inLat - mp->printLat;
+                    for (int i = 0; i < kChanSlots; ++i)
+                    {
+                        if (i == kPostSlot && ! project.postFaderSlots) continue;
+                        auto* sl = &nd->bus->slots[i];
+                        if (copied (sl)) { for (auto& ps : mp->print) if (ps.slot == sl) ps.keyDelay.init (juce::jmax (0, hold - notCopied), nd->width); }
+                        else notCopied += sl->latencySamples();
+                    }
+                }
             }
             mp->tapLatency = tapLongest;
         }
@@ -858,6 +968,13 @@ int AudioEngine::offlineFeedChannels() const
     if (auto* pl = plan.load (std::memory_order_acquire))
         for (auto& mp : pl->mixers) if (mp->mixer->id == offlineMixerId) return mp->feedIdx >= 0 ? mp->feedChannels : 0;
     return 0;
+}
+
+juce::StringArray AudioEngine::offlinePrintNotes() const
+{
+    if (auto* pl = plan.load (std::memory_order_acquire))
+        for (auto& mp : pl->mixers) if (mp->mixer->id == offlineMixerId) return mp->printNotes;
+    return {};
 }
 
 int AudioEngine::offlineLatency() const
@@ -991,6 +1108,38 @@ bool AudioEngine::waitForAudioThread()
     const bool ok = blockCounter.load() >= c0 + 2 || ! running.load();
     if (! ok) neverStalled.store (false, std::memory_order_relaxed);       // whatever the caller was taking away is leaked now, and may still be in use: see audioThreadNeverStalled
     return ok;
+}
+
+/** 4.9.0, the print (MixerPlan::PrintSlot): the feeds of this block through the copies of one plug-in of the encoder bus, keyed by the bus's
+    own sound as that plug-in is about to get it. Audio thread of an offline render. */
+void AudioEngine::printSlot (MixerPlan& mp, MixerPlan::PrintSlot& ps, juce::AudioBuffer<float>& busView, int n) noexcept
+{
+    auto& cap = (*captureBufs)[(size_t) mp.feedIdx];
+    const int W = juce::jmin (busView.getNumChannels(), mp.printBuf.getNumChannels(), mp.printKey.getNumChannels());
+    if (W < 1 || n > mp.printBuf.getNumSamples() || n > cap.getNumSamples() || ps.set == nullptr || ps.set->copies.empty()) return;
+    auto& copies = ps.set->copies; auto& last = ps.set->last;
+    for (int c = 0; c < W; ++c) mp.printKey.copyFrom (c, 0, busView, c, 0, n);
+    if (ps.keyDelay.len > 0) ps.keyDelay.run (mp.printKey.getArrayOfWritePointers(), W, n);
+    const juce::AudioBuffer<float> key (mp.printKey.getArrayOfWritePointers(), W, n);
+    if (auto* real = ps.slot->getProcessorUnsafe())                        // the copies follow the plug-in's own settings (an automated one moves)
+    {
+        const int np = juce::jmin ((int) last.size(), real->numParams());
+        for (int j = 0; j < np; ++j)
+            if (const float v = real->getParamNorm (j); v != last[(size_t) j]) { last[(size_t) j] = v; for (auto& cp : copies) cp->setParamNorm (j, v); }
+    }
+    const int F = juce::jmin ((int) mp.printMap.size(), cap.getNumChannels());
+    for (int p = 0; p < (int) copies.size(); ++p)
+    {
+        juce::AudioBuffer<float> buf (mp.printBuf.getArrayOfWritePointers(), W, n);
+        buf.clear();
+        bool any = false;
+        for (int f = 0; f < F; ++f)
+            if (mp.printMap[(size_t) f].first == p && mp.printMap[(size_t) f].second < W) { buf.copyFrom (mp.printMap[(size_t) f].second, 0, cap, f, 0, n); any = true; }
+        if (! any) continue;
+        copies[(size_t) p]->processKeyed (buf, key);
+        for (int f = 0; f < F; ++f)
+            if (mp.printMap[(size_t) f].first == p && mp.printMap[(size_t) f].second < W) cap.copyFrom (f, 0, buf, mp.printMap[(size_t) f].second, 0, n);
+    }
 }
 
 void AudioEngine::setOfflineTarget (const juce::Uuid& mixerId, std::vector<juce::Uuid> tapIds, std::vector<juce::Uuid> preFaderIds)
@@ -1835,7 +1984,14 @@ void AudioEngine::processMixer (const Plan& pl, MixerPlan& mp, const float* cons
                 const float pol = b->polarity.get() ? -1.0f : 1.0f;     // 3.31.0: the polarity key, after it (a change ramped over this block)
                 if (pol != 1.0f || b->lastPol != 1.0f) { view.applyGainRamp (0, n, b->lastPol, pol); b->lastPol = pol; }
             }
-            for (int i = 0; i < kNumSlots; ++i) b->slots[i].process (view);       // (3.40.0: the post-fader slot runs after the fader)
+            const bool feedsHere = nd.encoder && captureBufs != nullptr && mp.feedIdx >= 0 && mp.feedIdx < (int) captureBufs->size();
+            if (nd.encoder && mp.lfeOn && W > immersive::DolbySettings::kBedLfe)        // 4.9.0: the LFE's low-pass, heard (the file's own is put on by the export)
+                mp.lfeRoom.process (view.getWritePointer (immersive::DolbySettings::kBedLfe), n);
+            for (int i = 0; i < kNumSlots; ++i)                                         // (3.40.0: the post-fader slot runs after the fader)
+            {
+                if (feedsHere) for (auto& ps : mp.print) if (ps.slot == &b->slots[i]) printSlot (mp, ps, view, n);       // (4.9.0: the print - the feeds through a copy of this plug-in)
+                b->slots[i].process (view);
+            }
             if (W == 2)                                                 // (a surround bus has no balance: its sends' panners place the sound)
                 if (const float pn = juce::jlimit (-1.0f, 1.0f, b->pan.get()); pn != 0.0f)          // balance: the side away from the pan is turned down (cos), the other stays
                 {
@@ -1890,6 +2046,8 @@ void AudioEngine::processMixer (const Plan& pl, MixerPlan& mp, const float* cons
         if (nd.post != nullptr)
         {
             juce::AudioBuffer<float> pv (mp.post.getArrayOfWritePointers(), W, n);
+            if (nd.encoder && captureBufs != nullptr && mp.feedIdx >= 0 && mp.feedIdx < (int) captureBufs->size())
+                for (auto& ps : mp.print) if (ps.post && ps.slot == nd.post) printSlot (mp, ps, pv, n);               // (4.9.0: the print)
             nd.post->process (pv);
         }
 

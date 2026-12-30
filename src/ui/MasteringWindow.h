@@ -187,6 +187,10 @@ private:
     juce::ToggleButton atmosDolbyToggle, atmosLimitToggle, atmosPreviewToggle;
     juce::Slider atmosCeilingSlider, atmosGainSlider, atmosBeforeSlider, atmosAfterSlider;
     std::vector<juce::Component*> atmosMore();
+    /** 4.9.0: the pre-flight list (MasterExport.h: atmosPreflight) - everything that can be said of the ticked pieces before the files are
+        made, in a window of its own; its Check lines are also in the notes on the tab. */
+    juce::TextButton atmosPreflightBtn { "Pre-flight list..." };
+    void showAtmosPreflight();
     double atmosProgressValue = 0.0;
     juce::ProgressBar atmosProgress { atmosProgressValue };
     std::unique_ptr<AtmosExportJob> atmosJob;

@@ -22746,6 +22746,358 @@ int main()
                 MasteringDef fresh; CHECK (fresh.atmos.source == AtmosExportSettings::kFromMix && fresh.atmos.writeDolby && ! fresh.atmos.limit);
             }
         }
+        // ---- 4.9.0: the plug-ins of the encoder bus in the file (the print); the LFE's low-pass heard as it is written; the pre-flight list
+        {
+            struct Scale : InsertProcessor            // x 0.5 on every channel, 'lat' samples late
+            {
+                explicit Scale (int n) : lat (n) {}
+                void prepare (double, int, int) override { line.assign ((size_t) 16 * (size_t) (lat + 1), 0.0f); pos = 0; }
+                void process (juce::AudioBuffer<float>& b) override
+                {
+                    const int n = b.getNumSamples();
+                    for (int c = 0; c < b.getNumChannels() && c < 16; ++c)
+                    {
+                        auto* x = b.getWritePointer (c); auto* d = line.data() + (size_t) c * (size_t) (lat + 1);
+                        int at = pos;
+                        for (int i = 0; i < n; ++i) { float o = x[i]; if (lat > 0) { o = d[at]; d[at] = x[i]; if (++at == lat) at = 0; } x[i] = 0.5f * o; }
+                    }
+                    if (lat > 0) pos = (pos + n) % lat;
+                }
+                int getLatencySamples() const override { return lat; }
+                juce::String getName() const override { return "Scale"; }
+                juce::String getDescription() const override { return "scale:" + juce::String (lat); }
+                int lat, pos = 0; std::vector<float> line;
+            };
+            struct Duck : InsertProcessor             // turns everything down by what the loudest channel of its KEY does (sample by sample)
+            {
+                void setKeyed (bool on) override { keyed = on; }
+                bool hasKey() const override { return keyed; }
+                void prepare (double, int, int) override {}
+                // (on a bus its key is the bus itself - when the slot asked for the key. One that was NOT asked gives silence, so a render copy
+                // whose encoder bus forgot to ask shows in what the next plug-in is keyed by)
+                void process (juce::AudioBuffer<float>& b) override { if (! keyed) { b.clear(); return; } processKeyed (b, b); }
+                void processKeyed (juce::AudioBuffer<float>& b, const juce::AudioBuffer<float>& key) override
+                {
+                    for (int i = 0; i < b.getNumSamples(); ++i)
+                    {
+                        float k = 0.0f;
+                        for (int c = 0; c < key.getNumChannels(); ++c) k = juce::jmax (k, std::abs (key.getSample (c, i)));
+                        const float g = 1.0f / (1.0f + 4.0f * k);
+                        for (int c = 0; c < b.getNumChannels(); ++c) b.setSample (c, i, b.getSample (c, i) * g);
+                    }
+                }
+                juce::String getName() const override { return "Duck"; }
+                juce::String getDescription() const override { return "duck"; }
+                bool keyed = false;
+            };
+            struct Narrow : InsertProcessor           // works on the first two channels only, and says so
+            {
+                void prepare (double, int, int) override {}
+                void process (juce::AudioBuffer<float>& b) override { for (int c = 0; c < b.getNumChannels() && c < 2; ++c) b.applyGain (c, 0, b.getNumSamples(), 0.5f); }
+                bool processesChannel (int c) const override { return c < 2; }
+                juce::String getName() const override { return "Narrow"; }
+                juce::String getDescription() const override { return "narrow"; }
+            };
+            struct Tone : InsertProcessor             // adds a sine of 0.5 to the LFE (channel 3) of what it is given
+            {
+                explicit Tone (double f) : hz (f) {}
+                void prepare (double sr, int, int) override { rate = sr; at = 0; }
+                void process (juce::AudioBuffer<float>& b) override
+                {
+                    if (b.getNumChannels() > 3) for (int i = 0; i < b.getNumSamples(); ++i) b.addSample (3, i, 0.5f * (float) std::sin (2.0 * 3.14159265358979 * hz * (double) (at + i) / rate));
+                    at += b.getNumSamples();
+                }
+                juce::String getName() const override { return "Tone"; }
+                juce::String getDescription() const override { return "tone:" + juce::String (hz, 1); }
+                double hz, rate = 48000.0; juce::int64 at = 0;
+            };
+            q.insertFactory = [] (const juce::String& desc, const juce::String&) -> std::unique_ptr<InsertProcessor>
+            {
+                if (desc.startsWith ("scale:")) return std::make_unique<Scale> (desc.fromFirstOccurrenceOf (":", false, false).getIntValue());
+                if (desc == "duck") return std::make_unique<Duck>();
+                if (desc == "narrow") return std::make_unique<Narrow>();
+                if (desc.startsWith ("tone:")) return std::make_unique<Tone> (desc.fromFirstOccurrenceOf (":", false, false).getDoubleValue());
+                return nullptr;
+            };
+            if (auto* it = q.mastering.findItem (eid)) { it->atmosGainDb = 0.0f; it->padBeforeSeconds = 0.0; it->padAfterSeconds = 0.0; }
+            q.mastering.atmos.limit = false; q.mastering.atmos.stereoPreview = false; q.mastering.atmos.writeDolby = true; q.mastering.atmos.dither = false;
+            auto* enc = m->busFor (out); auto* vb = m->busFor (verb);
+            q.applySlotLayouts();
+            CHECK (enc->slots[0].isKeyed() && enc->slots[kPostSlot].isKeyed() && ! vb->slots[0].isKeyed());      // the encoder bus's plug-ins are asked for their side-chain inputs, no others
+            struct Got { bool ok = false; juce::MemoryBlock mb; size_t dataAt = 0; int ch = 0; juce::StringArray notes; };
+            auto exportNow = [&] (Got& g)
+            {
+                AtmosJobSpec spec;
+                const auto err = makeAtmosSpec (q, q.mastering, spec);
+                if (err.isNotEmpty()) { std::printf ("  4.9.0: the Atmos spec said: %s\n", err.toRawUTF8()); return; }
+                spec.toolVersion = "4.9.0";
+                AtmosExportJob job (q, spec, nullptr, false);
+                auto res = job.execute();
+                if (res.error.isNotEmpty()) { std::printf ("  4.9.0: the Atmos export said: %s\n", res.error.toRawUTF8()); return; }
+                g.notes = res.notes;
+                juce::String axml; juce::MemoryBlock dolby;
+                g.ok = res.files.size() == 1 && readFile (juce::File (res.files[0]), g.mb, g.dataAt, g.ch, axml, dolby) && g.ch == 15;
+            };
+            auto at = [&] (const Got& g, int track, juce::int64 frame) { return sampleOf (g.mb, g.dataAt, g.ch, track, frame); };
+            auto noteWith = [] (const Got& g, const juce::String& a, const juce::String& b) { for (auto& n : g.notes) if (n.contains (a) && n.contains (b)) return true; return false; };
+            auto same = [&] (const Got& a, const Got& b)          // every channel, at the start, in the middle and at the end
+            {
+                float worst = 0.0f;
+                for (int c = 0; c < 15; ++c)
+                    for (juce::int64 f : { (juce::int64) 0, (juce::int64) 1, (juce::int64) 7, (juce::int64) 100, (juce::int64) 239, (juce::int64) 240, (juce::int64) 241, (juce::int64) 479, (juce::int64) 480, (juce::int64) 481, (juce::int64) 2000,
+                                           frames / 8, frames / 2, frames - 2000, frames - 481, frames - 2, frames - 1 })
+                        worst = juce::jmax (worst, std::abs (at (a, c, f) - at (b, c, f)));
+                return worst;
+            };
+            const juce::int64 mid = frames / 2;
+            const int L = 0, spotCh = 10, topCh = 11;
+            // nothing on the encoder bus: the file as before (the bed's L 0.125, the spot 0.125, the bus's top 0.0625), and no line about plug-ins
+            Got plain; exportNow (plain);
+            CHECK (plain.ok);
+            if (plain.ok)
+            {
+                CHECK (std::abs (at (plain, L, mid) - 0.125f) < 0.002f && std::abs (at (plain, spotCh, mid) - 0.125f) < 0.002f && std::abs (at (plain, topCh, mid) - 0.0625f) < 0.002f);
+                CHECK (! noteWith (plain, "on the encoder bus", "file"));
+            }
+            // a plug-in without a key (an equaliser's case): it is in the file, on the bed, the object and the bus's speaker alike
+            CHECK (enc->slots[0].set (std::make_unique<Scale> (0), 48000.0, 512));
+            Got half; exportNow (half);
+            CHECK (half.ok);
+            if (half.ok)
+            {
+                CHECK (std::abs (at (half, L, mid) - 0.0625f) < 0.001f && std::abs (at (half, 1, mid) - 0.0625f) < 0.001f && std::abs (at (half, spotCh, mid) - 0.0625f) < 0.001f && std::abs (at (half, topCh, mid) - 0.03125f) < 0.001f);
+                for (int c = 2; c < 10; ++c) CHECK (std::abs (at (half, c, mid)) < 0.001f);
+                CHECK (noteWith (half, "\"Scale\" on the encoder bus is in the file", "no side-chain input"));
+                CHECK (noteWith (half, "\"Kyrie\": \"Scale\"", "in the file") && ! noteWith (half, "mrtmp", ""));      // the note names its piece (not the render's working file, as since 4.5.0)
+                CHECK (! noteWith (half, "NOT in the file", "Scale"));
+            }
+            // the same plug-in 480 samples late: the file is the same, sample for sample - the copies' delay is made up as the bus's own is
+            CHECK (enc->slots[0].set (std::make_unique<Scale> (480), 48000.0, 512));
+            Got late; exportNow (late);
+            CHECK (late.ok);
+            if (late.ok && half.ok) { const float w = same (late, half); if (w >= 2.0e-4f) std::printf ("  4.9.0: a late plug-in's file differs by %g\n", (double) w); CHECK (w < 2.0e-4f); }
+            // a plug-in WITH a key: every part of the file gets the one gain the whole mix asks for - not what each part alone would
+            // (alone, the loudest thing a copy is given is 0.125: x 0.667; the bus's loudest speaker is at 0.25 or more: x 0.5 or less)
+            CHECK (enc->slots[0].set (std::make_unique<Duck>(), 48000.0, 512));
+            CHECK (enc->slots[0].getProcessorUnsafe() != nullptr && enc->slots[0].getProcessorUnsafe()->hasKey());
+            Got duck; exportNow (duck);
+            CHECK (duck.ok);
+            float duckGain = 0.0f;
+            if (duck.ok)
+            {
+                for (juce::int64 f : { mid, frames / 8 })
+                {
+                    const float a = at (duck, L, f) / 0.125f, b = at (duck, spotCh, f) / 0.125f, c = at (duck, topCh, f) / 0.0625f;
+                    if (! (std::abs (a - b) < 0.004f && std::abs (a - c) < 0.008f && a > 0.3f && a < 0.505f)) std::printf ("  4.9.0: the keyed gains: %g %g %g\n", (double) a, (double) b, (double) c);
+                    CHECK (std::abs (a - b) < 0.004f && std::abs (a - c) < 0.008f);
+                    CHECK (a > 0.3f && a < 0.505f);
+                    duckGain = a;
+                }
+                CHECK (noteWith (duck, "\"Duck\" on the encoder bus is in the file", "side-chain input (a compressor"));
+            }
+            // two plug-ins: the key of the second is the bus AFTER the first (half as loud: it turns down less), and with the first one late
+            // the file is the same as with it on time - the key is held back exactly as the feeds are
+            CHECK (enc->slots[0].set (std::make_unique<Scale> (0), 48000.0, 512));
+            CHECK (enc->slots[2].set (std::make_unique<Duck>(), 48000.0, 512));
+            Got two; exportNow (two);
+            CHECK (enc->slots[0].set (std::make_unique<Scale> (240), 48000.0, 512));
+            Got twoLate; exportNow (twoLate);
+            CHECK (two.ok && twoLate.ok);
+            if (two.ok && twoLate.ok && duck.ok)
+            {
+                const float a = at (two, L, mid) / 0.0625f, b = at (two, spotCh, mid) / 0.0625f, c = at (two, topCh, mid) / 0.03125f;
+                CHECK (std::abs (a - b) < 0.006f && std::abs (a - c) < 0.012f);
+                CHECK (a > duckGain + 0.05f && a < 0.95f);
+                const float w = same (two, twoLate);
+                if (w >= 2.0e-4f) std::printf ("  4.9.0: the keyed file with a late plug-in before differs by %g\n", (double) w);
+                CHECK (w < 2.0e-4f);
+            }
+            // two keyed plug-ins: the second is keyed by the bus as the FIRST left it - which it only is if the render copy's own plug-ins
+            // on the encoder bus were asked for their keys too (x 0.5, then x 0.667 for a bus at half: a third; x 0.5 if the bus were silent)
+            CHECK (enc->slots[0].set (std::make_unique<Duck>(), 48000.0, 512));
+            Got twice; exportNow (twice);
+            CHECK (twice.ok);
+            if (twice.ok && duck.ok)
+            {
+                const float a = at (twice, L, mid) / 0.125f, b = at (twice, spotCh, mid) / 0.125f;
+                if (! (std::abs (a - b) < 0.004f && a < duckGain - 0.05f && a > 0.1f)) std::printf ("  4.9.0: two keyed plug-ins: %g %g after %g\n", (double) a, (double) b, (double) duckGain);
+                CHECK (std::abs (a - b) < 0.004f && a < duckGain - 0.05f && a > 0.1f);
+            }
+            // a plug-in that does not work on every channel of the bus is heard, but is not in the file - and the file's notes say so
+            CHECK (enc->slots[0].set (std::make_unique<Narrow>(), 48000.0, 512));
+            CHECK (enc->slots[2].clear (48000.0, 512));
+            Got narrow; exportNow (narrow);
+            CHECK (narrow.ok);
+            if (narrow.ok)
+            {
+                CHECK (std::abs (at (narrow, L, mid) - 0.125f) < 0.002f && std::abs (at (narrow, spotCh, mid) - 0.125f) < 0.002f);
+                CHECK (noteWith (narrow, "\"Narrow\" on the encoder bus is NOT in the file", "every channel"));
+            }
+            // ---- the pre-flight list
+            {
+                auto has = [] (const std::vector<AtmosPreflightLine>& l, AtmosPreflightLine::Level lv, const juce::String& t) { for (auto& x : l) if (x.level == lv && x.text.contains (t)) return true; return false; };
+                auto pf = atmosPreflight (q, q.mastering);
+                CHECK (has (pf, AtmosPreflightLine::Fine, "5 objects and the 7.1.2 bed: 15 channels"));
+                CHECK (has (pf, AtmosPreflightLine::Check, "\"Narrow\" on the encoder bus does not work on every channel"));
+                CHECK (has (pf, AtmosPreflightLine::Fine, "The LFE is low-passed at 120 Hz") && has (pf, AtmosPreflightLine::Fine, "Dolby's settings") && has (pf, AtmosPreflightLine::Note, "The limiter is off"));
+                CHECK (has (pf, AtmosPreflightLine::Fine, "Trims: set by hand") && has (pf, AtmosPreflightLine::Fine, "as long as its Virtual Master file"));
+                CHECK (! has (pf, AtmosPreflightLine::Check, "Centre") && ! has (pf, AtmosPreflightLine::Note, "its size"));
+                { bool named = false; for (auto& x : pf) named = named || x.piece == "Kyrie"; CHECK (named); }
+                // the tab's own notes are the list's Check lines, the piece named
+                { const auto notes = atmosExportNotes (q, q.mastering); CHECK (notes.size() == 1 && notes[0].startsWith ("\"Kyrie\": ") && notes[0].contains ("Narrow")); }
+                CHECK (enc->slots[0].set (std::make_unique<Duck>(), 48000.0, 512));
+                sSpot->outSend.panCentre.set (0.5f); sSpot->outSend.panSpread.set (0.5f);
+                q.mastering.atmos.lfeLowPass = false; q.mastering.atmos.writeDolby = false; q.mastering.atmos.limit = true;
+                pf = atmosPreflight (q, q.mastering);
+                CHECK (has (pf, AtmosPreflightLine::Fine, "\"Duck\" on the encoder bus goes into the file") && has (pf, AtmosPreflightLine::Fine, "external side chain"));
+                CHECK (has (pf, AtmosPreflightLine::Check, "Spot: its Centre setting") && has (pf, AtmosPreflightLine::Note, "Spot: its size goes up to 50"));
+                CHECK (has (pf, AtmosPreflightLine::Check, "The LFE's low-pass is off") && has (pf, AtmosPreflightLine::Check, "Dolby's settings are not written") && has (pf, AtmosPreflightLine::Fine, "The limiter holds"));
+                const auto text = atmosPreflightText (pf);
+                CHECK (text.startsWith ("The export\n") && text.contains ("\nKyrie\n") && text.contains ("  CHECK  ") && text.contains ("  ok     ") && text.contains ("  note   "));
+                // a size that an automation lane reaches counts too
+                sSpot->outSend.panSpread.set (0.0f);
+                { auto& lane = q.findEdit (eid)->addLane (spot, autoparam::posSize, juce::Uuid::null()); AutoPoint a; a.time = ed.audibleStart(); a.value = 0.0f; AutoPoint b; b.time = ed.audibleEnd(); b.value = 0.8f; lane.pts = { a, b }; }
+                pf = atmosPreflight (q, q.mastering);
+                CHECK (has (pf, AtmosPreflightLine::Note, "Spot: its size goes up to 80"));
+                { auto& lanes = q.findEdit (eid)->lanes; lanes.erase (std::remove_if (lanes.begin(), lanes.end(), [] (const AutoLane& l) { return l.param == autoparam::posSize; }), lanes.end()); }
+                sSpot->outSend.panCentre.set (1.0f);
+                // a piece without an immersive mix; the ticked surround buses
+                { auto was = q.mastering.atmos.source; q.mastering.atmos.source = AtmosExportSettings::kFromBuses; const auto l2 = atmosPreflight (q, q.mastering); CHECK (l2.size() == 1 && l2[0].level == AtmosPreflightLine::Note); q.mastering.atmos.source = was; }
+                q.mastering.atmos.lfeLowPass = true; q.mastering.atmos.writeDolby = true; q.mastering.atmos.limit = false;
+                CHECK (enc->slots[0].clear (48000.0, 512));
+                CHECK (atmosExportNotes (q, q.mastering).isEmpty());
+            }
+            // ---- the LFE's low-pass: the filter itself, and that it is the one the file gets
+            {
+                auto gainAt = [] (double hz, bool adm)
+                {
+                    std::vector<float> x (96000);
+                    for (size_t i = 0; i < x.size(); ++i) x[i] = (float) std::sin (2.0 * 3.14159265358979 * hz * (double) i / 48000.0);
+                    if (adm) { td::adm::LfeLowPass f; f.design (120.0, 48000.0); f.process (x.data(), (int) x.size()); }
+                    else     { immersive::LowPass4 f; f.design (120.0, 48000.0); f.process (x.data(), (int) x.size()); }
+                    double s = 0.0; for (size_t i = 48000; i < x.size(); ++i) s += (double) x[i] * x[i];
+                    return std::sqrt (s / 48000.0) * std::sqrt (2.0);
+                };
+                CHECK (std::abs (gainAt (30.0, false) - 1.0) < 0.01 && std::abs (gainAt (120.0, false) - 0.7071) < 0.01 && std::abs (gainAt (240.0, false) - 0.0623) < 0.004 && gainAt (1000.0, false) < 0.001);
+                for (double hz : { 60.0, 120.0, 180.0, 400.0 }) CHECK (std::abs (gainAt (hz, false) - gainAt (hz, true)) < 0.002);
+                immersive::LowPass4 f; f.design (120.0, 48000.0);
+                std::vector<float> one (48000, 1.0f); f.process (one.data(), 48000);
+                CHECK (one[0] < 0.01f && std::abs (one[47999] - 1.0f) < 1.0e-4f);
+            }
+            // ---- the LFE's low-pass heard: a 1 kHz tone put into the LFE of the surround bus. In the room (a bounce of the encoder bus) and in
+            // the file's LFE it is gone with the tick box on and there with it off; a 30 Hz tone passes
+            {
+                const int kLfe = immersive::DolbySettings::kBedLfe;
+                juce::AudioFormatManager fm; fm.registerBasicFormats();
+                int nRoom = 0;
+                auto roomLfe = [&] () -> double
+                {
+                    PlaySegment seg; seg.trackIndex = 2; seg.file = srcAmb; seg.rate = 48000.0; seg.begin = 0; seg.end = 48000;
+                    BounceSettings bs;
+                    bs.segments = { seg }; bs.sampleRate = 48000.0; bs.mixerId = m->id; bs.sources = { out }; bs.folder = tmp.getChildFile ("lfe-room-" + juce::String (++nRoom));
+                    bs.items.push_back ({ "Room", 0, 48000 });
+                    Bouncer b (q, bs);
+                    if (b.getPrepareError().isNotEmpty()) return -1.0;
+                    auto r = b.render();
+                    if (r.error.isNotEmpty() || r.files.size() != 1) return -1.0;
+                    std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (juce::File (r.files[0])));
+                    if (rd == nullptr || (int) rd->numChannels != 12) return -1.0;
+                    juce::AudioBuffer<float> all (12, 48000); rd->read (&all, 0, 48000, 0, true, true);
+                    return (double) all.getRMSLevel (kLfe, 24000, 9600);
+                };
+                auto fileLfe = [&] () -> double
+                {
+                    Got g; exportNow (g);
+                    if (! g.ok) return -1.0;
+                    double s = 0.0; for (juce::int64 i = 0; i < 9600; ++i) { const double v = at (g, kLfe, mid + i); s += v * v; }
+                    return std::sqrt (s / 9600.0);
+                };
+                const double full = 0.5 * 0.5 / std::sqrt (2.0);              // the tone (0.5) at the encoder bus's fader (-6 dB)
+                CHECK (vb->slots[0].set (std::make_unique<Tone> (1000.0), 48000.0, 512));
+                q.mastering.atmos.lfeLowPass = true; q.mastering.atmos.lfeHz = 120.0f;
+                const double roomOn = roomLfe(), fileOn = fileLfe();
+                q.mastering.atmos.lfeLowPass = false;
+                const double roomOff = roomLfe(), fileOff = fileLfe();
+                if (! (roomOn >= 0.0 && roomOn < 0.001 && fileOn >= 0.0 && fileOn < 0.001 && std::abs (roomOff - full) < 0.01 && std::abs (fileOff - full) < 0.01))
+                    std::printf ("  4.9.0: the LFE at 1 kHz: room %g (on) %g (off), file %g (on) %g (off), full %g\n", roomOn, roomOff, fileOn, fileOff, full);
+                CHECK (roomOn >= 0.0 && roomOn < 0.001 && fileOn >= 0.0 && fileOn < 0.001);
+                CHECK (std::abs (roomOff - full) < 0.01 && std::abs (fileOff - full) < 0.01);
+                CHECK (vb->slots[0].set (std::make_unique<Tone> (30.0), 48000.0, 512));
+                q.mastering.atmos.lfeLowPass = true;
+                const double roomLow = roomLfe(), fileLow = fileLfe();
+                if (! (std::abs (roomLow - full) < 0.01 && std::abs (fileLow - full) < 0.01)) std::printf ("  4.9.0: the LFE at 30 Hz: room %g, file %g, full %g\n", roomLow, fileLow, full);
+                CHECK (std::abs (roomLow - full) < 0.01 && std::abs (fileLow - full) < 0.01);
+                // the room and the file agree at the corner too (the same filter), and the frequency box is followed
+                CHECK (vb->slots[0].set (std::make_unique<Tone> (120.0), 48000.0, 512));
+                const double roomC = roomLfe(), fileC = fileLfe();
+                CHECK (std::abs (roomC - full * 0.7071) < 0.01 && std::abs (roomC - fileC) < 0.005);
+                q.mastering.atmos.lfeHz = 150.0f;
+                const double room150 = roomLfe();
+                CHECK (room150 > roomC + 0.02 && room150 < full);
+                q.mastering.atmos.lfeHz = 120.0f;
+                CHECK (vb->slots[0].clear (48000.0, 512));
+            }
+            // ---- two pieces, each through its own mixer, in ONE export: the second piece's plug-in is in the second piece's file - the copies
+            // are made for every mixer the render goes through, when the render is prepared (never where a plan is built: a render builds
+            // plans on its own thread, and a plug-in must not be started there)
+            {
+                auto& ed2 = q.addEdit ("Gloria", juce::Uuid::null());
+                const auto eid2 = ed2.id;
+                {
+                    EditRegion r; r.windowId = juce::Uuid::null(); r.takeId = juce::Uuid(); r.srcIn = 100; r.srcOut = 48100; r.sampleRate = 48000.0; r.takeName = "002 - Gloria"; r.sourceLength = 192000;
+                    RegionFile fa; fa.trackId = spot; fa.trackName = "Spot"; fa.file = srcSpot; r.files.push_back (fa);
+                    RegionFile fb; fb.trackId = pair; fb.trackName = "Pair"; fb.file = srcPair; r.files.push_back (fb);
+                    RegionFile fc; fc.trackId = amb; fc.trackName = "Amb"; fc.file = srcAmb; r.files.push_back (fc);
+                    ed2.insertRegion (r);
+                }
+                auto* m2 = q.mixerOfEdit (eid2);
+                CHECK (m2 != nullptr && m2 != m);
+                if (m2 != nullptr && m2 != m)
+                {
+                    m2->busFor (out)->isMain.set (true); m2->busFor (out)->outFirst.store (0);
+                    for (auto id : { spot, pair, amb }) { auto* st = m2->stripFor (id); st->gainDb.set (0.0f); st->mute.set (false); st->outOn.set (true); }
+                    q.mastering.sync (q.edits);
+                    CHECK (q.generateImmersiveMix (eid2, BusFormat::S714).isEmpty());
+                    auto* enc2 = q.encoderBus (*m2);
+                    CHECK (enc2 != nullptr && enc2 != enc);
+                    auto both = [&] (Got& one, Got& other, juce::StringArray& notes) -> bool
+                    {
+                        AtmosJobSpec spec;
+                        if (makeAtmosSpec (q, q.mastering, spec).isNotEmpty() || spec.items.size() != 2) return false;
+                        spec.toolVersion = "4.9.0";
+                        AtmosExportJob job (q, spec, nullptr, false);
+                        auto res = job.execute();
+                        if (res.error.isNotEmpty() || res.files.size() != 2) { std::printf ("  4.9.0: the export of two pieces said: %s\n", res.error.toRawUTF8()); return false; }
+                        notes = res.notes;
+                        juce::String axml; juce::MemoryBlock dolby;
+                        return readFile (juce::File (res.files[0]), one.mb, one.dataAt, one.ch, axml, dolby) && readFile (juce::File (res.files[1]), other.mb, other.dataAt, other.ch, axml, dolby);
+                    };
+                    if (enc2 != nullptr)
+                    {
+                        Got a1, a2, b1, b2; juce::StringArray na, nb;
+                        const bool okA = both (a1, a2, na);
+                        CHECK (enc2->slots[0].set (std::make_unique<Scale> (0), 48000.0, 512));
+                        const bool okB = both (b1, b2, nb);
+                        CHECK (okA && okB && a1.ch == 15 && b1.ch == 15 && a2.ch == b2.ch && a2.ch > 10);
+                        if (okA && okB && a1.ch == 15 && b1.ch == 15 && a2.ch == b2.ch)
+                        {
+                            float heard = 0.0f, worst1 = 0.0f, worst2 = 0.0f;
+                            for (int c = 0; c < 15; ++c) worst1 = juce::jmax (worst1, std::abs (at (a1, c, mid) - at (b1, c, mid)));
+                            for (int c = 0; c < a2.ch; ++c) { heard = juce::jmax (heard, std::abs (at (a2, c, mid))); worst2 = juce::jmax (worst2, std::abs (at (b2, c, mid) - 0.5f * at (a2, c, mid))); }
+                            if (! (worst1 < 2.0e-4f && heard > 0.05f && worst2 < 5.0e-4f)) std::printf ("  4.9.0: two pieces: the first differs by %g, the second holds %g and is off half by %g\n", (double) worst1, (double) heard, (double) worst2);
+                            CHECK (worst1 < 2.0e-4f);                        // the first piece: nothing on its encoder bus, its file as it was
+                            CHECK (heard > 0.05f && worst2 < 5.0e-4f);       // the second: every channel through its own encoder bus's plug-in
+                            bool said = false; for (auto& n : nb) said = said || (n.contains ("Gloria") && n.contains ("\"Scale\" on the encoder bus is in the file"));
+                            bool wrong = false; for (auto& n : nb) wrong = wrong || (n.contains ("Kyrie") && n.contains ("Scale"));
+                            if (! (said && ! wrong)) for (auto& n : nb) std::printf ("  4.9.0: two pieces, a note: %s\n", n.toRawUTF8());
+                            CHECK (said && ! wrong);
+                        }
+                        CHECK (enc2->slots[0].clear (48000.0, 512));
+                    }
+                }
+            }
+            q.insertFactory = nullptr;
+        }
     } ();
 
     SECTION ("4.5.1 a late block says where its time went: the mixers, the wait for a helper thread, the slowest plug-in; nothing is timed outside the device's callback");

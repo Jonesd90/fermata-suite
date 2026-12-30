@@ -8,6 +8,20 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.77
+Built 30 December 2026 (the conversation for both programs), with fermata 4.9.0. Nothing of fermata:Live's own changed.
+
+- **Shared:** the LFE speaker of an immersive mix is low-passed while it is heard, as its Dolby Atmos file's LFE is when fermata
+  writes it (the tick box and frequency of fermata's Atmos tab, 120 Hz unless changed; `src/core/AudioEngine.*`,
+  `src/core/Immersive.h`). A project with an immersive mix that is opened in fermata:Live plays its LFE through that filter too.
+- **Shared:** the plug-ins on an immersive mix's encoder bus are asked for their side-chain input and given the bus's own sound on
+  it (`src/core/Mixer.h`, `src/ui/PluginHost.cpp`), so that fermata can put them into a Dolby Atmos file. A plug-in on any other
+  bus or track runs exactly as before.
+- **Shared:** in a render that takes an immersive mix's feeds (fermata's Atmos export only) the engine runs copies of the encoder
+  bus's plug-ins over the feeds; fermata:Live makes no such render.
+- The tests: the compatibility check and fermata:Live's own check pass. The core tests (shared code) all pass, also under the
+  address checker (0 reports) and the realtime check (0 reports). `tool-checks live` was not run.
+
 ## 0.10.76
 Built 30 December 2026 (the conversation for both programs), with fermata 4.8.0. Nothing of fermata:Live's own changed.
 

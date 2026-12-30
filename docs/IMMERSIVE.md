@@ -154,11 +154,48 @@ source's panner; HEARD AS on the encoder bus's strip or in the room view; CONVER
 | A source "in the bed" | panned into the 7.1.2 bed |
 | A surround Int Bus into the encoder bus | its bed speakers in the bed; the others fixed objects |
 | The encoder bus's fader and mute | yes |
-| The encoder bus's plug-ins | NO (they work on the room's channels) - the export says so |
+| The encoder bus's plug-ins | 4.9.0: YES - as copies on every bed channel and object, the whole mix on their side-chain inputs (see "Built in 4.9.0"); one that does not work on every channel of the bus: NO - the export and the pre-flight list say which |
 | A plug-in on an output / send into the encoder bus | NO - the export says so |
 | An object's Centre setting | NO (Dolby's objects have none) - the export says so |
 | Dolby's settings and binaural modes | yes (the dbmd chunk), unless unticked |
 | The trims, the balances | as settings only: Dolby's player applies them, the file's sound is untouched |
+
+## Built in 4.9.0 (the encoder bus's plug-ins in the file; the LFE's low-pass heard; the pre-flight list)
+
+Asked for on 30 December 2026: a plug-in "(such as an EQ, or similar) ... applied to all speakers? Or one attached to all objects and
+busses somehow"; "a tick box and a user changeable low pass filter on the LFE channel".
+
+**The print.** A plug-in on the encoder bus works on the room's speaker channels; the file holds the bed and the objects, which never
+pass through it. In a render that takes the encoder bus's feeds (the Atmos export), `AudioEngine` now makes COPIES of every loaded,
+not-bypassed plug-in of the encoder bus (`Project::insertFactory`, from the plug-in's own description and settings) and runs the feeds
+through them, slot by slot, at the moment the bus itself goes through the real one (`MixerPlan::PrintSlot`, `AudioEngine::printSlot`):
+
+- Every copy runs in the bus's own layout. The feeds ride on the bus's channels as carriers - every channel but the LFE; the bed's own
+  LFE rides on the LFE of the first copy (`MixerPlan::printMap`). 10 bed channels and 32 objects on a 7.1.4 bus: 4 copies of each plug-in.
+- **The key.** Each copy is given the bus's own sound, as the real plug-in is about to get it, on its side-chain input
+  (`InsertProcessor::processKeyed`). The real plug-ins of an encoder bus have their side-chain input switched on too and fed their own
+  input (`InsertSlot::setKeyed`, set by `Project::applySlotLayouts`; `Vst3Insert` in `src/ui/PluginHost.cpp`), so a compressor or
+  limiter set to "side chain: external" does on the bus exactly what "internal" would - and its copies, keyed by the same sound, give
+  every bed channel and object the gain the bus got. What is heard is what the file holds.
+- **Exact:** anything linear and the same on every channel (an equaliser with ordinary bands); a fully linked compressor or limiter on
+  its external side chain. **Not exact:** bands or channel groups set differently per speaker (a carrier is not that speaker); dynamic
+  EQ bands; a level-reacting plug-in with no side-chain input, or left on "internal" (each part is then treated alone). A reverb or
+  anything else that makes sound of its own does not belong on the encoder bus: its sound would be in the file once per carrier.
+- **Delay.** The copies are as late as the plug-ins they copy; the feeds' captures and each copy's key are held back to match
+  (`tapLongest`, `capDelay`, `PrintSlot::keyDelay`), so a look-ahead limiter leaves the file as long and as aligned as before.
+- A plug-in that does not work on every channel of the bus (`InsertProcessor::processesChannel`: a stereo-only one on a 7.1.4 bus) or
+  whose copy cannot be made is NOT in the file; the export's box says which (`AudioEngine::offlinePrintNotes` -> `BounceFeeds::notes`).
+- Still not in the file: a plug-in on an output or send INTO the encoder bus, and an object's Centre setting.
+
+**The LFE's low-pass, heard.** The Atmos tab's tick box and frequency (`AtmosExportSettings::lfeLowPass / lfeHz`, 120 Hz in every new
+project, now 40 to 250 Hz) were on the file only. The engine now puts the same fourth-order filter (`immersive::LowPass4`) on the LFE
+speaker of every immersive mix's encoder bus when it makes its plan - in playback and in every render - so the file's LFE is the one
+that was heard. One setting for the project (it is the export's); the tab rebuilds the plan when it changes, never while recording.
+
+**The pre-flight list** (`atmosPreflight`, `atmosPreflightText` in `MasterExport.*`; the "Pre-flight list..." key on the Atmos tab):
+what can be said before anything is rendered - objects and channels against the file's limits, a streaming service's 12 to 16 groups,
+an object's size, the plug-ins that are and are not in the file, the LFE, the trims, the lengths, Dolby's settings, the limiter. Its
+Check lines are the notes on the tab (`atmosExportNotes`).
 
 ## Still to do after 4.5.0
 

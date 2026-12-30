@@ -2620,6 +2620,58 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.9.0 - the encoder bus's plug-ins in the Dolby Atmos file ("the print"), the LFE's low-pass heard, the pre-flight list (30 December 2026, built with Fable)
+
+**Why the plug-ins were not in the file.** The file is the 7.1.2 bed and each object's own channel; the encoder bus is the room they
+are panned into. A plug-in on that bus sees speakers. 4.5.0 said so in the export's notes and left it there.
+
+**The print (`AudioEngine`: `PrintSet`, `MixerPlan::PrintSlot`, `printSlot`, `printLayout`, `makeOfflinePrints`).** In a render with
+feeds, every loaded, not-bypassed plug-in of an encoder bus is copied and the FEEDS are run through the copies, at the place in the
+bus's chain where the real plug-in runs (so two plug-ins act in their order, each on what the one before it left).
+- A copy runs in the bus's own layout - that is the layout the plug-in was set up in, and the only one its state is known to fit. The
+  feeds ride on its channels: every channel but the LFE carries one feed; the bed's own LFE rides on the LFE of copy 0, so an
+  LFE-aware plug-in treats it as an LFE. `printLayout (W, F, map)` gives the map and the number of copies
+  (`ceil ((F - 1) / (W - 1))`).
+- **The key.** `InsertProcessor::processKeyed (buffer, key)`: the copies are given the bus's sound at that slot (after the slots
+  before it) on their side-chain input. For this to equal what is heard, the REAL plug-in must act on the same key: the slots of an
+  encoder bus are "keyed" (`InsertSlot::setKeyed`, from `Project::applySlotLayouts`, which every route to a changed format or a
+  swapped mix already calls), and `Vst3Insert` then switches the plug-in's second input bus on and copies its own input into it
+  before every block. So on the bus "external side chain" = the bus itself, in the copies = the bus itself: the same gain.
+- **Where the copies are made: in `AudioEngine::prepare`, never in `buildPlan`.** The first version made them where the plan is
+  built - wrong twice over, found before any test said so: (1) `Bouncer::render` rebuilds the plan on the RENDER thread for each
+  piece (its automation, its alignment), and a VST3 must be started on the message thread (the factory is not made for anything
+  else); (2) it made them for the mixer the render was aimed at when the plan was built - the first piece's - so in an export of
+  several pieces, each through its own mixer, only the first file would have had its plug-ins. Now `prepare` (called from
+  `Bouncer`'s constructor, where the render copy's own plug-ins are started) makes a `PrintSet` for every slot of every immersive
+  mixer's encoder bus that has a plug-in running (a render copy starts the plug-ins of the mixers it goes through only), and a plan
+  just picks the sets up (`printSets`, by slot). There is a test for the two-piece case.
+- **Delay.** `printLat` = the sum of the copies' delays. `tapLongest` counts `enc.inLat + printLat`; a feed's `capDelay` is shortened
+  by `printLat` (the copies will add it back); each print's `keyDelay` = that same hold, less the delay of any plug-in before it on
+  the bus that is NOT copied (the bus is already that late there). Tested with a 480-sample plug-in alone and a 240-sample one
+  before a keyed one: the files are equal to the sample with and without the delay.
+- **Parameters.** `PrintSet::last` holds what the copies were last given; each block the real plug-in's normalised values are read and
+  only the changed ones passed on (an automated plug-in moves in the file as on the bus).
+- **Not exact, and said so in the history entry:** per-speaker bands or groups; dynamic EQ; anything level-reacting without a
+  side-chain input or left on "internal"; the bed's LFE goes through the copies BEFORE the export's low-pass while on the bus the
+  low-pass comes before the plug-ins (the same for anything linear; a limiter would see a slightly different LFE).
+- **Could not be run here: `Vst3Insert`'s part.** There is no VST3 plug-in on the rig. The side-chain code compiles (the whole program
+  is built for the off-screen check) and the engine's part is tested with test plug-ins through the same interface, but that a real
+  plug-in accepts its second input bus beside a 7.1.4 main bus, and that the three plug-ins the user named behave, is unproven. If a
+  plug-in refuses the side-chain bus it runs as before 4.9.0 (`keyAt` stays -1) and the notes say "no side-chain input"; the log has
+  a line for each plug-in whose side-chain input was switched on.
+
+**The LFE's low-pass.** The setting existed (`AtmosExportSettings::lfeLowPass / lfeHz`, the Atmos tab), applied by the export to the
+file's LFE channels (`adm::LfeLowPass`). A second, per-mix setting was begun and thrown away before it was finished: two tick boxes
+for one filter would sooner or later disagree. Instead the engine reads the export's setting when it builds a plan and puts
+`immersive::LowPass4` (the same Butterworth; the test holds the two within 0.002 at four frequencies) on the LFE of every immersive
+mix's encoder node, before the bus's plug-ins. The render copy carries the setting (it is a copy of the whole project), so a bounce
+of the encoder bus has it too. The tab's controls call `rebuildPlan` (not while recording). The limits went from 100..150 to
+40..250 Hz; an older fermata reading a project with, say, 80 Hz uses 100.
+
+**The pre-flight list** is `atmosPreflight` - a pure function of the project and the mastering settings, no render. It reads the live
+mixers (so a piece whose immersive mix is resting - the stereo mix is the one loaded - gets one line saying so and no more).
+`atmosExportNotes`, which the tab already showed in orange, now returns its Check lines for the from-mix source.
+
 ## 4.8.0 - the Levels page: gapless A/B between the previews, and a piece's own level (30 December 2026, built with Fable)
 
 **Three things, each usable without the others.**

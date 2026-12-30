@@ -43,6 +43,21 @@ public:
     virtual juce::String layoutNote() const                  { return {}; }
     /** 3.39.0: an offline render (a bounce): the plug-in may take its time (most do more when told). Called before prepare. */
     virtual void setNonRealtime (bool)                       {}
+
+    // ---- 4.9.0: the KEY (a plug-in's side-chain input) - for the plug-ins on an immersive mix's encoder bus, which the Dolby Atmos file
+    // gets as copies on every bed channel and object (AudioEngine: "the print"). A compressor or limiter set to its external side chain
+    // then acts on what it is given by what the WHOLE MIX does - in the file as on the bus.
+    /** Before prepare: the plug-in is asked for its side-chain input (when it has one). From then on process() feeds that input what the
+        plug-in is given itself - so "side chain: external" on the bus acts as "internal" would - and processKeyed feeds it the key. */
+    virtual void setKeyed (bool)                             {}
+    /** After prepare: it has a side-chain input and it is fed. */
+    virtual bool hasKey() const                              { return false; }
+    /** Audio thread (an offline render only): as process, with 'key' on the side-chain input in place of the buffer's own sound. The key has
+        the channels the buffer has, in the same layout. A processor without a key simply processes. */
+    virtual void processKeyed (juce::AudioBuffer<float>& b, const juce::AudioBuffer<float>&) { process (b); }
+    /** After prepare: whether channel c of the layout it was prepared for goes through the plug-in (false: that channel passes it by - a
+        stereo-only plug-in on a 7.1.4 bus works on L and R alone). */
+    virtual bool processesChannel (int) const                { return true; }
 };
 
 /** A fixed delay for a block of channels: used to line up the paths of the mixer when plug-ins delay some of them (delay compensation).
@@ -120,7 +135,10 @@ public:
     bool setKeeping (std::unique_ptr<InsertProcessor>& p, double sr, int maxBlock, int = 2)
     {
         if (p != nullptr)
+        {
+            p->setKeyed (keyed);                                      // (4.9.0: a slot of an encoder bus)
             p->prepare (sr, maxBlock, layoutCode);
+        }
         const int lat = p != nullptr ? juce::jmax (0, p->getLatencySamples()) : 0;
         std::unique_ptr<InsertProcessor> old;
         {
@@ -181,6 +199,22 @@ public:
         return true;
     }
     int layout() const noexcept { return layoutCode; }        // message thread
+    /** Message thread (4.9.0): whether this slot's plug-in is asked for its side-chain input (InsertProcessor::setKeyed) - the slots of an
+        immersive mix's encoder bus are (Project::applySlotLayouts). A plug-in already in the slot is prepared again. */
+    bool setKeyed (bool on, double sr, int maxBlock)
+    {
+        if (on == keyed) return true;
+        if (proc == nullptr) { keyed = on; return true; }
+        TimedLock tl (lock);
+        if (! tl.locked) { stuck(); return false; }
+        keyed = on;
+        proc->setKeyed (on);
+        proc->prepare (sr, maxBlock, layoutCode);
+        latency.store (juce::jmax (0, proc->getLatencySamples()), std::memory_order_relaxed);
+        scratchSize (maxBlock);
+        return true;
+    }
+    bool isKeyed() const noexcept { return keyed; }           // message thread
 
     /** Message thread: asks the plug-in again how late it is (some change it while they work). Only the message thread ever changes 'proc', so no lock is needed. */
     void refreshLatency() noexcept
@@ -335,6 +369,7 @@ private:
     std::unique_ptr<InsertProcessor> proc;
     juce::AudioBuffer<float> scratch;             // the copy a bypassed plug-in is run on (sized on the message thread, in set / reprepare)
     int layoutCode = 2;                           // message thread: see setLayout
+    bool keyed = false;                           // message thread: see setKeyed (4.9.0)
     std::atomic<bool> loadedHint { false };
     std::atomic<int> latency { 0 };
 };
