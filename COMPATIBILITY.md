@@ -555,3 +555,6 @@ copies it like everything else, which is fine.
     engine keeps the records too (32 at most) and nothing of fermata:Live reads them.
   - Still contract 3 (fermata 4.6.0, fermata:Live 0.10.74): nothing new is saved or read, and no shared code is touched: three changes
     in fermata's own windows (`src/ui/EditWindow.cpp`, `TrimWindow.cpp`, `VersionsWindow.h`).
+  - Still contract 3 (fermata 4.7.0, fermata:Live 0.10.75): nothing new is saved or read. Shared files touched: `src/core/ImportPlan.h`
+    / `.cpp` (`ImportSource::recorded`, `guessPieces`, `applyPieceGuess`) - built into fermata:Live with the rest of the core; nothing
+    of fermata:Live's calls them (it imports nothing); `tests/core_test.cpp`.

@@ -82,6 +82,11 @@ void gatherAudio (AppContext&, juce::Component* parent);
 
 /** Project menu: reads an AAF (from Pyramix etc.), splits its timeline into pieces and makes one edit window per piece from the audio already imported. */
 void importAaf (AppContext&, juce::Component* parent);
+/** 4.7.0: Project > Import a session recorded in another program: the audio files of a folder (and the folders inside it) into take windows of
+    their own, one per piece. */
+void importSession (AppContext&, juce::Component* parent);
+/** ... the same with the folder already chosen (the folder chooser's own step; tools/fit-check). */
+void importSessionFolder (AppContext&, const juce::File& folder, juce::Component* parent);
 
 bool isAudioFile (const juce::File&);
 

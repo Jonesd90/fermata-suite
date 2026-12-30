@@ -1353,6 +1353,7 @@ void MainComponent::showProjectMenu()
     m.addItem (26, "Audio settings...");                                         // 3.76.0: out of the top row (asked for on 28 November 2026), into this menu
     m.addSeparator();
     const auto workKey = app.lastWorkWindowKey ? app.lastWorkWindowKey() : juce::String();
+    m.addItem (28, "Import a session recorded in another program (all its audio files, into take windows)...", app.hasProject());      // 4.7.0
     m.addItem (9, "Import AAF as edit windows...");
     m.addItem (25, "Import source tracks to project folders...", app.hasProject());           // 3.62.0: audio played from outside the folder, copied in
     m.addItem (15, "Take sheet of every take window (PDF and CSV)...", app.hasProject());
@@ -1427,6 +1428,7 @@ void MainComponent::showProjectMenu()
         if (r == 8) { app.redrawWaveforms (app.audioFilesOfWindow (workKey)); return; }
         if (r == 9) { fixtools::importAaf (app, this); return; }
         if (r == 25) { fixtools::gatherAudio (app, this); return; }
+        if (r == 28) { fixtools::importSession (app, this); return; }                    // 4.7.0
         if (r == 10) { closeProjectDialog(); return; }
         if (r == 1) newProjectDialog();
         else if (r == 2) openProjectDialog();

@@ -22833,6 +22833,112 @@ int main()
         }
     } ();
 
+    SECTION ("4.7.0 an imported session sorted into pieces when the file names do not name them: by the breaks between the takes, by a take longer than its piece, by other tracks; files copied in one go");
+    TEST_PART {
+        // a session of mono files "<mic> <n>.wav", every take two mics; no piece in the names
+        const juce::int64 t0 = juce::Time (2026, 10, 3, 14, 0, 0, 0, true).toMilliseconds();
+        struct Tk { double beganMin, lenSec; const char* micA; const char* micB; };
+        auto plan = [&] (const std::vector<Tk>& tks, bool bext, bool copiedAtOnce)
+        {
+            ImportPlan p; int n = 0;
+            for (auto& k : tks)
+            {
+                ++n;
+                ImportTake t; t.number = 0; t.sampleRate = 48000.0; t.length = (juce::int64) (k.lenSec * 48000.0);
+                for (const char* mic : { k.micA, k.micB })
+                {
+                    ImportSource x; x.file = juce::File ("/s/" + juce::String (mic) + " " + juce::String (n) + ".wav"); x.channels = 1; x.sampleRate = 48000.0; x.length = t.length;
+                    const juce::int64 began = t0 + (juce::int64) (k.beganMin * 60000.0);
+                    if (bext) x.recorded = juce::Time (began);
+                    // (the file was last written when the take stopped - or, copied in one go, all at the same moment a week later)
+                    x.modified = copiedAtOnce ? juce::Time (t0 + 7 * 24 * 3600 * 1000LL) : juce::Time (began + (juce::int64) (k.lenSec * 1000.0));
+                    p.sources.push_back (x);
+                    ImportPart part; part.source = (int) p.sources.size() - 1; part.trackKey = juce::String (mic).toLowerCase(); part.trackName = mic;
+                    t.parts.push_back (part);
+                }
+                t.modified = p.sources.back().modified;
+                p.takes.push_back (t);
+            }
+            return p;
+        };
+        // piece one: a whole take and two patches; ten minutes later piece two: a whole take and a patch; then, with no break, a take three
+        // times as long as anything in it: piece three; then two takes on other microphones: piece four
+        const std::vector<Tk> session = {
+            { 0.0, 240.0, "Main L", "Main R" }, { 5.0, 30.0, "Main L", "Main R" }, { 6.5, 45.0, "Main L", "Main R" },
+            { 18.0, 200.0, "Main L", "Main R" }, { 22.0, 40.0, "Main L", "Main R" },
+            { 23.5, 640.0, "Main L", "Main R" },
+            { 35.0, 300.0, "Organ L", "Organ R" }, { 41.0, 60.0, "Organ L", "Organ R" } };
+        for (int way = 0; way < 2; ++way)                                    // (the files' own date and time; or only when they were last written)
+        {
+            auto p = plan (session, way == 0, false);
+            std::swap (p.takes[1], p.takes[6]); std::swap (p.takes[0], p.takes[4]);      // (the plan's own order is not the order they were recorded in)
+            const auto g = guessPieces (p, 5.0);
+            CHECK (g.timesUsable && g.pieces() == 4 && g.order.size() == 8 && g.pieceOf == std::vector<int> ({ 0, 0, 0, 1, 1, 2, 3, 3 }));
+            CHECK (g.reasons[0].isEmpty() && g.reasons[1] == "after a break of 11 minutes");
+            CHECK (g.reasons[2] == "its first take (10:40) is much longer than any take before it (3:20 at the most)" && g.reasons[3] == "it has other tracks than the takes before it");
+            applyPieceGuess (p, g);
+            juce::StringArray pieces, lens;
+            for (auto& t : p.takes) { pieces.add (t.piece); lens.add (juce::String ((int) (t.length / 48000))); }
+            CHECK (pieces.joinIntoString ("|") == "Piece 1|Piece 1|Piece 1|Piece 2|Piece 2|Piece 3|Piece 4|Piece 4");
+            CHECK (lens.joinIntoString (",") == "240,30,45,200,40,640,300,60");                // in the order they were recorded
+            // a longer break asked for: the ten minutes no longer part the first two; the long take and the other tracks still do
+            const auto g2 = guessPieces (plan (session, way == 0, false), 15.0);
+            CHECK (g2.pieces() == 3 && g2.pieceOf == std::vector<int> ({ 0, 0, 0, 0, 0, 1, 2, 2 }));
+            // breaks not used at all: the same
+            CHECK (guessPieces (plan (session, way == 0, false), 0.0).pieceOf == g2.pieceOf);
+            applyPieceGuess (p, g, "Session");
+            CHECK (p.takes.front().piece == "Session 1" && p.takes.back().piece == "Session 4");
+        }
+        // copied in one go (every file written at the same moment, no date of its own): the times say nothing - the plan's order stays, and only
+        // the long take and the other tracks part the pieces
+        {
+            const auto p = plan (session, false, true);
+            const auto g = guessPieces (p, 5.0);
+            CHECK (! g.timesUsable && g.order == std::vector<int> ({ 0, 1, 2, 3, 4, 5, 6, 7 }) && g.pieceOf == std::vector<int> ({ 0, 0, 0, 0, 0, 1, 2, 2 }));
+        }
+        // one piece: nothing to part; one take; none
+        {
+            const auto g = guessPieces (plan ({ { 0.0, 240.0, "A", "B" }, { 4.5, 250.0, "A", "B" }, { 9.5, 30.0, "A", "B" } }, true, false), 5.0);
+            CHECK (g.pieces() == 1 && g.pieceOf == std::vector<int> ({ 0, 0, 0 }));
+            CHECK (guessPieces (plan ({ { 0.0, 240.0, "A", "B" } }, true, false), 5.0).pieces() == 1);
+            ImportPlan none; const auto g0 = guessPieces (none, 5.0);
+            CHECK (g0.pieces() == 0 && g0.order.empty());
+            auto p = plan (session, true, false); PieceGuess wrong; wrong.order = { 0, 1 }; wrong.pieceOf = { 0, 1 };
+            applyPieceGuess (p, wrong);                                               // (a guess of another plan: left alone)
+            CHECK (p.takes.size() == 8 && p.takes.front().piece.isEmpty());
+        }
+        // a take missing one microphone is still its piece's (half of its tracks or more are the piece's)
+        {
+            auto p = plan ({ { 0.0, 240.0, "A", "B" }, { 4.5, 100.0, "A", "B" } }, true, false);
+            p.takes[1].parts.pop_back();
+            CHECK (guessPieces (p, 5.0).pieces() == 1);
+        }
+        // a Broadcast Wave file's own date and time are read (a file written here with them), and a plain file has none
+        {
+            const auto f = tmp.getChildFile ("bext-time.wav"), plain = tmp.getChildFile ("no-bext-time.wav");
+            for (int k = 0; k < 2; ++k)
+            {
+                juce::WavAudioFormat wav;
+                std::unique_ptr<juce::OutputStream> os ((k == 0 ? f : plain).createOutputStream().release());
+                auto opts = juce::AudioFormatWriterOptions().withSampleRate (48000.0).withNumChannels (1).withBitsPerSample (24);
+                if (k == 0) opts = opts.withMetadataValues ({ { juce::WavAudioFormat::bwavOriginationDate, "2026-10-03" }, { juce::WavAudioFormat::bwavOriginationTime, "19:42:07" } });
+                auto w = wav.createWriterFor (os, opts);
+                juce::AudioBuffer<float> b (1, 4800); b.clear();
+                CHECK (w != nullptr);
+                if (w != nullptr) w->writeFromAudioSampleBuffer (b, 0, 4800);
+            }
+            juce::AudioFormatManager fm; fm.registerBasicFormats();
+            juce::StringArray problems;
+            const auto read = inspectFiles (fm, { f, plain }, problems);
+            CHECK (read.size() == 2 && problems.isEmpty());
+            if (read.size() == 2)
+            {
+                CHECK (read[0].recorded == juce::Time (2026, 9, 3, 19, 42, 7, 0, true));
+                CHECK (read[1].recorded.toMilliseconds() == 0);
+            }
+        }
+    } ();
+
     std::printf (failures == 0 ? "\nALL TESTS PASSED\n" : "\n%d FAILURE(S)\n", failures);
     return failures == 0 ? 0 : 1;
 }

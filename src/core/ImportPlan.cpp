@@ -74,6 +74,19 @@ std::vector<ImportSource> inspectFiles (juce::AudioFormatManager& fm, const juce
         if (r == nullptr || r->numChannels < 1 || r->lengthInSamples < 1) { problems.add (f.getFileName() + " could not be read"); continue; }
         ImportSource s; s.file = f; s.channels = (int) r->numChannels; s.length = r->lengthInSamples; s.sampleRate = r->sampleRate;
         s.floatData = r->usesFloatingPointData; s.modified = f.getLastModificationTime();
+        // 4.7.0: a Broadcast Wave file says when its recording began ("2026-11-03" and "19:42:07", the separators as the recorder wrote them)
+        {
+            auto numbers = [] (const juce::String& text) { juce::StringArray n; n.addTokens (text.retainCharacters ("0123456789-:./ "), "-:./ ", ""); n.removeEmptyStrings(); return n; };
+            const auto d = numbers (r->metadataValues.getValue (juce::WavAudioFormat::bwavOriginationDate, {}));
+            const auto t = numbers (r->metadataValues.getValue (juce::WavAudioFormat::bwavOriginationTime, {}));
+            if (d.size() == 3 && t.size() == 3)
+            {
+                const int y = d[0].getIntValue(), mo = d[1].getIntValue(), day = d[2].getIntValue();
+                const int hh = t[0].getIntValue(), mi = t[1].getIntValue(), ss = t[2].getIntValue();
+                if (y >= 1990 && y < 2200 && mo >= 1 && mo <= 12 && day >= 1 && day <= 31 && hh >= 0 && hh < 24 && mi >= 0 && mi < 60 && ss >= 0 && ss < 62)
+                    s.recorded = juce::Time (y, mo - 1, day, hh, mi, ss, 0, true);
+            }
+        }
         if (s.channels > 2 && f.hasFileExtension ("wav;wave;bwf")) s.channelNames = readIXmlTrackNames (f, s.channels);
         out.push_back (std::move (s));
     }
@@ -920,5 +933,84 @@ juce::String copyImportFiles (juce::AudioFormatManager& fm, const ImportPlan& pl
     // somebody's original and is never in 'made'.
     if (job != nullptr) job->addTidy ([made] { for (auto& f : made) f.deleteFile(); });
     return {};
+}
+// ======================================================================================================= 4.7.0: the takes sorted into pieces
+PieceGuess guessPieces (const ImportPlan& plan, double breakMinutes)
+{
+    PieceGuess g;
+    const int n = (int) plan.takes.size();
+    if (n == 0) return g;
+    // when each take began and how long it is (seconds)
+    std::vector<double> began ((size_t) n, 0.0), len ((size_t) n, 0.0);
+    for (int i = 0; i < n; ++i)
+    {
+        const auto& t = plan.takes[(size_t) i];
+        len[(size_t) i] = t.sampleRate > 0.0 ? (double) t.length / t.sampleRate : 0.0;
+        double first = 0.0; bool any = false;
+        auto look = [&] (int src)
+        {
+            if (! juce::isPositiveAndBelow (src, (int) plan.sources.size())) return;
+            const auto& s = plan.sources[(size_t) src];
+            const double secs = s.sampleRate > 0.0 ? (double) s.length / s.sampleRate : 0.0;
+            const double at = s.recorded.toMilliseconds() != 0 ? (double) s.recorded.toMilliseconds() * 0.001 : (double) s.modified.toMilliseconds() * 0.001 - secs;
+            if (! any || at < first) { first = at; any = true; }
+        };
+        for (auto& p : t.parts) { look (p.source); if (p.source2 >= 0) look (p.source2); }
+        began[(size_t) i] = any ? first : 0.0;
+    }
+    g.order.resize ((size_t) n);
+    for (int i = 0; i < n; ++i) g.order[(size_t) i] = i;
+    // the times make sense as a session when, put in their order, most takes begin after the one before them ended (half of it, at least: a clock
+    // that is a little out, a file closed late)
+    {
+        auto byTime = g.order;
+        std::stable_sort (byTime.begin(), byTime.end(), [&] (int a, int b) { return began[(size_t) a] < began[(size_t) b]; });
+        int good = 0;
+        for (int k = 1; k < n; ++k)
+            if (began[(size_t) byTime[(size_t) k]] >= began[(size_t) byTime[(size_t) k - 1]] + 0.5 * len[(size_t) byTime[(size_t) k - 1]]) ++good;
+        g.timesUsable = n >= 2 && good * 5 >= (n - 1) * 4;
+        if (g.timesUsable) g.order = byTime;
+    }
+    auto keysOf = [&] (int take) { std::set<juce::String> k; for (auto& p : plan.takes[(size_t) take].parts) k.insert (p.trackKey); return k; };
+    auto clock = [] (double secs) { const int s = (int) std::llround (secs); return juce::String (s / 60) + ":" + juce::String (s % 60).paddedLeft ('0', 2); };
+    g.pieceOf.assign ((size_t) n, 0);
+    g.reasons.add ({});
+    double longest = len[(size_t) g.order[0]];
+    auto firstKeys = keysOf (g.order[0]);
+    int piece = 0;
+    for (int k = 1; k < n; ++k)
+    {
+        const int i = g.order[(size_t) k], before = g.order[(size_t) k - 1];
+        juce::String why;
+        const double gap = began[(size_t) i] - (began[(size_t) before] + len[(size_t) before]);
+        if (g.timesUsable && breakMinutes > 0.0 && gap >= breakMinutes * 60.0)
+            why = "after a break of " + (gap >= 5400.0 ? juce::String (gap / 3600.0, 1) + " hours" : juce::String ((int) std::llround (gap / 60.0)) + " minutes");
+        else if (longest >= 20.0 && len[(size_t) i] >= 60.0 && len[(size_t) i] > 1.5 * longest)
+            why = "its first take (" + clock (len[(size_t) i]) + ") is much longer than any take before it (" + clock (longest) + " at the most)";
+        else
+        {
+            const auto keys = keysOf (i);
+            int shared = 0; for (auto& key : keys) if (firstKeys.count (key)) ++shared;
+            if (! keys.empty() && ! firstKeys.empty() && (shared * 2 < (int) keys.size() || shared * 2 < (int) firstKeys.size())) why = "it has other tracks than the takes before it";
+        }
+        if (why.isNotEmpty()) { ++piece; g.reasons.add (why); longest = len[(size_t) i]; firstKeys = keysOf (i); }
+        else longest = juce::jmax (longest, len[(size_t) i]);
+        g.pieceOf[(size_t) k] = piece;
+    }
+    return g;
+}
+
+void applyPieceGuess (ImportPlan& plan, const PieceGuess& g, const juce::String& stem)
+{
+    if (g.order.size() != plan.takes.size() || g.pieceOf.size() != plan.takes.size()) return;
+    std::vector<ImportTake> takes;
+    takes.reserve (plan.takes.size());
+    for (size_t k = 0; k < g.order.size(); ++k)
+    {
+        auto t = plan.takes[(size_t) g.order[k]];
+        t.piece = stem + " " + juce::String (g.pieceOf[k] + 1);
+        takes.push_back (std::move (t));
+    }
+    plan.takes = std::move (takes);
 }
 } // namespace td

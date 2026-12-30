@@ -8,6 +8,14 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.75
+Built 30 December 2026 (the conversation for both programs), with fermata 4.7.0. Nothing of fermata:Live's own changed.
+
+- **Shared:** the import planner can sort a session's takes into pieces (`src/core/ImportPlan.h` / `.cpp`). fermata:Live imports
+  nothing: built in, not used.
+- The tests: the compatibility check passes; the core tests (shared code) all pass. fermata:Live's own check was not run on
+  this build (nothing of its own changed).
+
 ## 0.10.74
 Built 30 December 2026 (the conversation for both programs), with fermata 4.6.0. Nothing of fermata:Live's own changed, and no shared
 code: fermata's build is three changes in its own edit, Trim and Find-other-versions windows.

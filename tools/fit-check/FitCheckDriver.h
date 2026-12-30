@@ -76,6 +76,33 @@ public:
         });
         add ("media", [this] { if (app.showMedia) app.showMedia(); });
         add ("mastering", [this] { if (app.showMastering) app.showMastering(); }, { "Listening copy", "Virtual Master", "DDP", "Atmos", "Full Session Export" });
+        // 4.7.0: a whole session from another program (Project menu): six files in a folder inside the chosen one, two takes close together
+        // and a third a quarter of an hour later - sorted into two pieces by the break
+        add ("import-session", [this]
+        {
+            const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("fermata-fit-session").getChildFile ("Evening session");
+            dir.getParentDirectory().deleteRecursively();
+            const auto audio = dir.getChildFile ("Audio Files");
+            audio.createDirectory();
+            const auto t0 = juce::Time (2026, 9, 3, 14, 0, 0, 0, true);
+            struct Tk { int n; double secs; int minute; };
+            for (const Tk& k : { Tk { 1, 3.0, 0 }, Tk { 2, 1.0, 1 }, Tk { 3, 3.0, 15 } })
+                for (const char* mic : { "Main-L", "Main-R" })
+                {
+                    const auto f = audio.getChildFile ("Evening " + juce::String (k.n).paddedLeft ('0', 3) + "_" + mic + ".wav");      // (as Pyramix names its files)
+                    {
+                        juce::WavAudioFormat wav;
+                        std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+                        if (os == nullptr) continue;
+                        auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (48000.0).withNumChannels (1).withBitsPerSample (24));
+                        if (w == nullptr) continue;
+                        juce::AudioBuffer<float> b (1, (int) (k.secs * 48000.0)); b.clear();
+                        w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+                    }
+                    f.setLastModificationTime (t0 + juce::RelativeTime::minutes (k.minute) + juce::RelativeTime::seconds (k.secs));
+                }
+            fixtools::importSessionFolder (app, dir, nullptr);
+        });
         add ("organiser", [this] { if (app.showOrganiser) app.showOrganiser(); });
         add ("takedisplay", [this] { if (app.showTakeDisplay) app.showTakeDisplay(); });
         add ("pitchpipe", [this] { if (app.showPitchPipe) app.showPitchPipe(); });

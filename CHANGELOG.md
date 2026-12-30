@@ -6,6 +6,78 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.7.0
+Built 30 December 2026 (the conversation for both programs; built with Claude Fable). **A whole session recorded in another program,
+brought in from the Project menu and sorted into pieces.**
+
+Asked for on 29 December 2026: "In an ideal world, there would be an 'Import All Audio Files From 3rd Party Session' in the 'Project'
+menu? It would intelligently see which, based on when they were recorded, naming policy and track lengths, be able to sort them into
+different pieces and create Take Windows automatically for the user".
+
+**How it was.** Takes were imported from a take window's Import key: a take window had to exist first, the folder's own files were
+read but not the folders inside it, and the takes were parted into pieces only when the file names named the pieces.
+
+### What is new
+- **Project > "Import a session recorded in another program (all its audio files, into take windows)..."** Choose the session's
+  folder. Every audio file in it **and in the folders inside it** is read (another program keeps its audio in a folder of the
+  session's), and the import window opens. No take window is needed first: the import makes them.
+- **The takes are sorted into pieces even when the file names do not name them**, by three plain signs:
+  1. **a break**: a take that began 5 minutes or more after the one before it ended starts a new piece (the length of the break is
+     yours to set in the window: 2 to 30 minutes, or never);
+  2. **a take much longer than any take of the piece so far** (more than one and a half times the longest): a take cannot be longer
+     than its piece;
+  3. **other tracks**: fewer than half of its tracks are the piece's.
+  The list in the window says why each piece begins where it does ("begins here: after a break of 14 minutes"), and changing the
+  break shows the pieces again at once.
+- **When a take was recorded** is read from the file itself where it says (a Broadcast Wave file's own date and time), else from
+  when the file was last written. Files copied in one go all carry the copy's time: fermata sees that, says so, leaves the takes in
+  the order of their names and uses only signs 2 and 3.
+- **Each piece gets a take window of its own**, named after what is known: the piece the file names name, else the session's
+  folder ("Evening session - piece 1", "... - piece 2"). Untick the box and every take goes into one take window named after the
+  folder. When the file names do name several pieces, they are used as before.
+- **From a take window's Import key** the same sorting is offered - unticked, since there you chose the window to import into.
+- Everything else in the import window is as it was: how the names are read ("Recorded with"), stereo pairs, the track order,
+  copying or linking the audio.
+
+### What it cannot know
+Two pieces recorded straight after each other, with no break between them, the same microphones and takes of like length, look like
+one piece. Set a shorter break, or part them afterwards. The sorting is a first pass to save typing, not a judgement of the music.
+
+### Also
+- The import window's line about stereo pairs was cut off at its right-hand end: it is shorter.
+
+### How it is built
+- `src/core/ImportPlan.h` / `.cpp`: `ImportSource::recorded` (the bext date and time), `PieceGuess`, `guessPieces`, `applyPieceGuess`.
+- `src/ui/FixTools.cpp` / `.h`: `importSession`, `importSessionFolder`; `ImportDialog`: `sessionName`, the break box, the sorted
+  pieces in `setBase` and their reasons in the summary; folders inside the chosen one for a session.
+- `src/ui/MainWindow.cpp`: the Project menu's line.
+
+### The tests
+One new section in the core tests ("4.7.0 an imported session sorted into pieces"): a session of eight takes in four pieces - parted
+by a break, by a take three times as long as its piece, by other microphones - found the same from the files' own date and time and
+from when they were last written, whatever order the plan had them in; a longer break set, and none; files copied in one go; one
+piece, one take, none; a take missing one microphone stays with its piece; a Broadcast Wave file's date and time read from a file
+written with them.
+
+### Checked here
+- The core tests: **all pass** (the plain build), the new section among them.
+- The compatibility check: passes. The check for Windows: passes.
+- The changed window files compile clean, and **the whole of fermata compiled** for the off-screen check: 0 errors.
+- **The whole route run off-screen** (a new scene): a folder with a folder of six files inside it - two takes close together and a
+  third a quarter of an hour later, named as Pyramix names them - given to the Project menu's import. The window opened with
+  "Evening - piece 1" (takes 1 and 2) and "Evening - piece 2 (begins here: after a break of 14 minutes)", the break box and the
+  tick box in place: 0 problems at 1920 x 1080. Its first run found two lines of the window cut off at the right (the new tick box,
+  and the stereo-pairs line that had always been too long): both shortened.
+
+**Not checked here, and why:**
+- **A real session from another program**: the sorting is tested on made-up sessions. How well it parts YOUR sessions depends on
+  how you record (the breaks you leave); the first real folder will show whether 5 minutes is the right break to start with.
+- The import itself (copying the audio, making the take windows) is the code that has parted named pieces since 3.57: it was not
+  run to the end here for a session, only up to the window.
+- The address checker, fermata:Live's check and the full off-screen run were not run on this build; the six pre-delivery checks
+  were not run as a set (last run two builds ago, on 4.5.1; asked, no answer yet).
+- Nothing could be run on Windows.
+
 ## 4.6.0
 Built 30 December 2026 (the conversation for both programs; built with Claude Fable). **Three things for editing: a stretch of a level
 line lifted as one, the Trim window at the start of an edit, and the status line of Find other versions.**

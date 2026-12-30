@@ -2620,6 +2620,32 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.7.0 - a whole session imported and sorted into pieces (30 December 2026, built with Fable)
+
+**The model did not change**: a take's `piece` already parts an import into take windows (3.57.x: the names name the pieces). 4.7.0
+fills `piece` in when the names do not: `guessPieces` (pure, `ImportPlan.cpp`) and `applyPieceGuess`, called in `ImportDialog::setBase`
+when the names name one piece or none and there are two takes or more. The sorted pieces are named `<stem> N`; the stem is the one
+piece the names name, else the session's folder, else the take window imported into - a take window of the same name is ADDED to
+(`start()`: by name), so the stem must differ between imports.
+- When a take began: `ImportSource::recorded` (bext origination date + time, read in `inspectFiles` from JUCE's `bwav` metadata; the
+  separators are whatever the recorder wrote) else `modified - length`. `timesUsable`: in time order, four in five takes begin after
+  half of the one before them - else the plan's own order stands and breaks are not used.
+- A session (`sessionName` not empty, from `importSession`) has no take window: `start()` goes down the per-piece path always, with
+  every take's piece the folder's name when the pieces are not parted.
+**Leads.**
+- Timecode: a bext `TimeReference` (samples since midnight) is exact where the date and time are whole seconds. Not needed for breaks
+  of minutes; needed if takes are ever lined up against each other.
+- The words between takes: a slate in the room mic ("take four") could name takes; the take matcher (`TakeMatch`) could say which takes
+  are the same music - that would part two pieces recorded without a break. Both are much bigger than this.
+- AAF / AES31 / a Pyramix or Pro Tools session FILE would give the pieces and the edits themselves; `importAaf` reads AAF edits already.
+
+**Checks.** Core tests pass (plain). compat-check and check-windows-code pass. Fit build 0 errors; the new scene `import-session`
+(files written by the driver, their times set with `setLastModificationTime`) 0 problems after two texts were shortened. Not run:
+asan, live-check, the full fit run - due on the next build with the six checks.
+**Seen while here, not changed:** the examples in comments and tests of the import code (`ImportPlan`, `Aaf`, `Takes.h`, the fuzz
+reader's names, CHANGELOG 3.5x) use two real piece titles from the user's first imported session (see the example in the comment on `ImportTake::piece`). The repository is
+public. Raised with the user on 30 December 2026; swap them for made-up titles in one sweep if they say so.
+
 ## 4.6.0 - a stretch lifted as one; the Trim window at the start; the versions status line (30 December 2026, built with Fable)
 
 **The stretch drag.** Two implementations, because the two kinds of line are two models.

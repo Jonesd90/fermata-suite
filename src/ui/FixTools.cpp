@@ -261,8 +261,10 @@ static void rememberMics (Project& p, const std::vector<tracklayout::Built::Mic>
 class ImportDialog : public JobDialogBase
 {
 public:
-    ImportDialog (AppContext& a, const juce::Uuid& wid, const juce::Uuid& eid, std::vector<ImportSource> srcs, juce::StringArray problemNotes)
-        : sources (std::move (srcs)), problems (std::move (problemNotes)), app (a), windowId (wid), editId (eid)
+    /** 'session' (4.7.0), not empty: a whole session brought in from the Project menu - no take window to go into: the takes go into take
+        windows of their own, one per piece, or one named 'session' when they are all one piece. */
+    ImportDialog (AppContext& a, const juce::Uuid& wid, const juce::Uuid& eid, std::vector<ImportSource> srcs, juce::StringArray problemNotes, juce::String session = {})
+        : sources (std::move (srcs)), problems (std::move (problemNotes)), app (a), windowId (wid), editId (eid), sessionName (std::move (session))
     {
         setSize (780, 760);
         for (auto* x : std::initializer_list<juce::Component*> { &summary, &doIt, &cancel }) addAndMakeVisible (x);
@@ -284,10 +286,20 @@ public:
         namingBox.onChange = [this] { setBase(); };
         addAndMakeVisible (namingBox);
         pieceBox.onClick = [this] { refreshSummary(); };
+        // 4.7.0: when the names do not name the pieces, the takes are sorted into pieces by when they were recorded, their lengths and their
+        // tracks (guessPieces); how long a break parts two pieces is the person's to say
+        breakCap.setText ("A new piece after a break of:", juce::dontSendNotification); breakCap.setColour (juce::Label::textColourId, theme::text);
+        addChildComponent (breakCap); addChildComponent (breakBox);
+        { const int mins[] = { 2, 3, 5, 10, 15, 30 }; for (int m : mins) breakBox.addItem (juce::String (m) + " minutes", m); }
+        breakBox.addItem ("Never (only a much longer take or other tracks start a piece)", 1000);
+        breakBox.setSelectedId (5, juce::dontSendNotification);
+        breakBox.setTooltip ("The takes of one piece follow each other closely; between two pieces there is usually a longer break. A take that begins this long, or longer, "
+                             "after the one before it ended starts a new piece. Change it and the list above shows the pieces again at once.");
+        breakBox.onChange = [this] { setBase(); };
         addAndMakeVisible (orderButton);
         orderButton.setTooltip ("Choose the order of the tracks (top to bottom). Fermata remembers it for the next import.");
         orderButton.onClick = [this] { openOrder(); };
-        joinBox.setButtonText ("Join left / right pairs into stereo tracks (one stereo strip and one stereo track each). Tick the ones you want stereo, untick the ones to keep as mono tracks:");
+        joinBox.setButtonText ("Join left / right pairs into stereo tracks. Ticked pairs become one stereo track; unticked stay two mono tracks:");      // (4.7.0: it was cut off)
         joinBox.onClick = [this] { for (auto* b : pairBoxes) b->setToggleState (joinBox.getToggleState(), juce::dontSendNotification); rebuildPlan(); };
         pairView.setViewedComponent (&pairHolder, false); pairView.setScrollBarsShown (true, false);
         // 3.57.0: fixed - these four were never added to the window, so the list of left / right pairs, the "Mic 1 + Mic 2" box and the "one take
@@ -359,15 +371,51 @@ public:
         static const ImportNaming ways[] = { ImportNaming::Auto, ImportNaming::Pyramix, ImportNaming::ProTools, ImportNaming::Sadie, ImportNaming::ByLength };
         basePlan = buildImportPlan (sources, ways[juce::jlimit (0, 4, namingBox.getSelectedId() - 1)]);
         for (auto& pr : problems) basePlan.notes.add (pr);
-        plan = basePlan;
         std::set<juce::String> pieceNames; for (auto& t : basePlan.takes) if (t.piece.isNotEmpty()) pieceNames.insert (t.piece);
-        const bool pieces = editId.isNull() && pieceNames.size() > 1;
+        bool pieces = editId.isNull() && pieceNames.size() > 1;
+        // 4.7.0: the names name one piece or none, and there are several takes - sorted into pieces by when they were recorded, their lengths
+        // and their tracks. Offered ticked for a whole session (the Project menu), unticked when a take window was chosen to import into.
+        const bool couldGuess = editId.isNull() && ! pieces && basePlan.takes.size() >= 2;
+        const bool wasGuessed = guessed;
+        guessed = false; pieceReasons.clear();
+        if (couldGuess)
+        {
+            const int id = breakBox.getSelectedId();
+            const auto g = guessPieces (basePlan, id >= 1000 ? 0.0 : (double) juce::jmax (1, id));
+            guessTimes = g.timesUsable;
+            if (g.pieces() >= 2)
+            {
+                // (named after what is known - the one piece the names name, the session's folder, the take window imported into - so that the
+                // pieces of two imports never share a name: a take window of the same name is added to, not made again)
+                const auto* into = app.project.findTakeWindow (windowId);
+                const juce::String stem = pieceNames.size() == 1 ? *pieceNames.begin() + " - piece"
+                                        : sessionName.isNotEmpty() ? sessionName + " - piece"
+                                        : into != nullptr ? into->name + " - piece" : juce::String ("Piece");
+                applyPieceGuess (basePlan, g, stem);
+                for (int k = 0; k < g.pieces(); ++k) pieceReasons[stem + " " + juce::String (k + 1)] = g.reasons[k];
+                guessed = true; pieces = true;
+            }
+        }
+        breakCap.setVisible (couldGuess); breakBox.setVisible (couldGuess);
+        plan = basePlan;
         pieceBox.setVisible (pieces);
-        if (pieces)
+        if (pieces && guessed)
+        {
+            pieceBox.setButtonText ("Sorted into " + juce::String ((int) pieceReasons.size()) + " pieces by "
+                                    + (guessTimes ? "time, length and tracks" : "length and tracks (the files' times cannot be used)")
+                                    + ": put each piece in its own take window");
+            pieceBox.setTooltip ("The file names do not name the pieces, so fermata has sorted the takes itself: a new piece after a break (set below), at a take much longer than "
+                                 "any before it, or where the tracks change. The list above says why each piece begins where it does. "
+                                 + juce::String (guessTimes ? "" : "The files' own times could not be used - they were probably copied in one go - so the takes are in the order of their names. ")
+                                 + "Unticked, every take goes into one take window.");
+            if (! wasGuessed) pieceBox.setToggleState (sessionName.isNotEmpty(), juce::dontSendNotification);      // (changing the break keeps the person's tick)
+        }
+        else if (pieces)
         {
             pieceBox.setButtonText ("The file names name " + juce::String ((int) pieceNames.size()) + " different pieces: put each piece in its own take window (named after the piece)");
             pieceBox.setToggleState (true, juce::dontSendNotification);
         }
+        resized();
         pairBoxes.clear(); pairCands.clear();
         const bool pairs = hasStereoPairs (basePlan);
         pairsFound = pairs;
@@ -551,7 +599,12 @@ public:
         for (size_t i = 0; i < plan.takes.size(); ++i)
         {
             const auto& tk = plan.takes[i];
-            if (splitting() && tk.piece != lastPiece) { lastPiece = tk.piece; n = 0; t << (i > 0 ? "\n" : "") << "Take window  \"" << tk.piece << "\":\n"; }
+            if (splitting() && tk.piece != lastPiece)
+            {
+                lastPiece = tk.piece; n = 0;
+                const auto why = guessed ? pieceReasons.find (tk.piece) : pieceReasons.end();           // (4.7.0: why a sorted piece begins where it does)
+                t << (i > 0 ? "\n" : "") << "Take window  \"" << tk.piece << "\"" << (why != pieceReasons.end() && why->second.isNotEmpty() ? "   (begins here: " + why->second + ")" : juce::String()) << ":\n";
+            }
             ++n;
             t << "Take " << juce::String (splitting() ? n : (int) i + 1) << (tk.number > 0 ? "  (number " + juce::String (tk.number) + " in the file names)" : juce::String())
               << ":  " << juce::String ((int) tk.parts.size()) << " track(s),  " << formatTimeShort ((double) tk.length / juce::jmax (1.0, tk.sampleRate), 2)
@@ -630,6 +683,7 @@ public:
         cancel.setBounds (bottom.removeFromRight (100)); bottom.removeFromRight (8); doIt.setBounds (bottom.removeFromRight (180));
         linkBox.setBounds (r.removeFromBottom (24)); copyBox.setBounds (r.removeFromBottom (24)); r.removeFromBottom (4);
         { auto row = r.removeFromBottom (26); namingCap.setBounds (row.removeFromLeft (110)); namingBox.setBounds (row.removeFromLeft (juce::jmin (440, row.getWidth())).reduced (0, 1)); r.removeFromBottom (4); }
+        if (breakBox.isVisible()) { auto row = r.removeFromBottom (26); breakCap.setBounds (row.removeFromLeft (200)); breakBox.setBounds (row.removeFromLeft (juce::jmin (430, row.getWidth())).reduced (0, 1)); }
         if (pieceBox.isVisible()) pieceBox.setBounds (r.removeFromBottom (24));
         if (numBox.isVisible()) numBox.setBounds (r.removeFromBottom (24));
         if (joinBox.isVisible())
@@ -671,7 +725,8 @@ private:
     {
         auto* w = app.project.findTakeWindow (windowId);
         auto* ed = app.project.findEdit (editId);
-        if (editId.isNull() ? w == nullptr : ed == nullptr) return;
+        const bool session = editId.isNull() && sessionName.isNotEmpty();      // (4.7.0: a whole session: its take windows are made by this import)
+        if (editId.isNull() ? (w == nullptr && ! session) : ed == nullptr) return;
         if (ed != nullptr && ! ed->isEmpty() && ! plan.takes.empty() && std::abs (ed->sampleRate - plan.takes.front().sampleRate) > 0.5)
         {
             status.setText ("This audio is " + juce::String (plan.takes.front().sampleRate, 0) + " Hz but the edit is " + juce::String (ed->sampleRate, 0) + " Hz.", juce::dontSendNotification);
@@ -691,9 +746,12 @@ private:
         if (named != 3) applyOrder (plan);
         const bool reorder = ! trackOrder.empty() && named != 3;            // (the layout's tracks keep their places)
         if (reorder) if (auto* st = app.props.getUserSettings()) { juce::StringArray ks; for (auto& k : trackOrder) ks.add (k); st->setValue ("importTrackOrder", ks.joinIntoString ("|")); }
-        if (editId.isNull() && splitting())
+        if (editId.isNull() && (splitting() || session))
         {
             // one take window per piece (an existing window of the same name is used), each numbering its own takes
+            // (4.7.0, a whole session that is one piece, or whose pieces are not to be parted: one take window, named after the session's folder)
+            if (! splitting()) for (auto& t : plan.takes) t.piece = sessionName;
+            const juce::String fallback = w != nullptr ? w->name : sessionName;
             struct Part { juce::Uuid wid; ImportPlan plan; juce::File folder; juce::String label; std::vector<int> numbers; std::vector<std::vector<juce::File>> files; bool created = false; };
             auto parts = std::make_shared<std::vector<Part>>();
             std::vector<juce::String> pieces;
@@ -705,8 +763,8 @@ private:
                 for (auto& t : plan.takes) if (t.piece == pc) { part.plan.takes.push_back (t); for (auto& pt : t.parts) keys.insert (pt.trackKey); }
                 for (auto& tr : plan.tracks) if (keys.count (tr.key)) part.plan.tracks.push_back (tr);
                 TakeWindowDef* tw = nullptr;
-                for (auto& x : app.project.takeWindows) if (x->name.equalsIgnoreCase (pc.isEmpty() ? w->name : pc)) { tw = x.get(); break; }
-                if (tw == nullptr) { tw = &app.project.addTakeWindow (pc.isEmpty() ? w->name : pc); part.created = true; }
+                for (auto& x : app.project.takeWindows) if (x->name.equalsIgnoreCase (pc.isEmpty() ? fallback : pc)) { tw = x.get(); break; }
+                if (tw == nullptr) { tw = &app.project.addTakeWindow (pc.isEmpty() ? fallback : pc); part.created = true; }
                 part.wid = tw->id; part.folder = app.project.takeFolder (*tw); part.label = tw->labelFor (TakeGroup());
                 int next = tw->nextNumber;
                 for (size_t i = 0; i < part.plan.takes.size(); ++i) part.numbers.push_back (next++);
@@ -937,15 +995,21 @@ private:
     }
 
     AppContext& app; juce::Uuid windowId, editId; ImportPlan plan;
+    juce::String sessionName;                                           // 4.7.0: a whole session (the Project menu): the name of its folder; empty otherwise
+    juce::Label breakCap; juce::ComboBox breakBox;                      // ... how long a break parts two pieces
+    bool guessed = false, guessTimes = false;                           // the pieces in the plan are fermata's sorting, not the names'; the files' times were usable
+    std::map<juce::String, juce::String> pieceReasons;                  // sorted piece -> why it begins where it does
     juce::TextEditor summary; juce::TextButton doIt { "Import" }, cancel { "Cancel" };
 };
 
-static void openImportDialog (AppContext& app, const juce::Uuid& wid, const juce::Uuid& eid, const juce::Array<juce::File>& chosen, juce::Component* parent)
+static void openImportDialog (AppContext& app, const juce::Uuid& wid, const juce::Uuid& eid, const juce::Array<juce::File>& chosen, juce::Component* parent,
+                              const juce::String& session = {})
 {
     juce::Array<juce::File> files;
     for (auto& f : chosen)
     {
-        if (f.isDirectory()) { for (auto& c : f.findChildFiles (juce::File::findFiles, false)) if (isAudioFile (c)) files.add (c); }
+        // (4.7.0, a whole session: the folders inside it too - another program keeps its audio in a folder of the session's)
+        if (f.isDirectory()) { for (auto& c : f.findChildFiles (juce::File::findFiles, session.isNotEmpty())) if (isAudioFile (c)) files.add (c); }
         else if (isAudioFile (f)) files.add (f);
     }
     if (files.isEmpty()) { say ("Import takes", "No audio files were found. Fermata imports WAV (including polyphonic / multichannel WAV), AIFF and FLAC files."); return; }
@@ -970,7 +1034,7 @@ static void openImportDialog (AppContext& app, const juce::Uuid& wid, const juce
     ticker->startTimer (100);
     juce::Component::SafePointer<juce::Component> safeParent (parent);
     auto* appPtr = &app;
-    const bool launched = juce::Thread::launch ([sh, ticker, appPtr, wid, eid, safeParent]
+    const bool launched = juce::Thread::launch ([sh, ticker, appPtr, wid, eid, safeParent, session]
     {
         // (4.2.32: nothing may leave a thread - and whatever happens in here, the message below is still sent: it is what takes the "reading the
         // files" box off the screen. With no files read it says that none could be.)
@@ -980,14 +1044,15 @@ static void openImportDialog (AppContext& app, const juce::Uuid& wid, const juce
             sh->sources = inspectFiles (fm, sh->files, sh->problems, [sh] (int d, int) { sh->done = d; return ! sh->cancel.load(); });
         }
         catch (...) { sh->sources.clear(); }
-        juce::MessageManager::callAsync ([sh, ticker, appPtr, wid, eid, safeParent]
+        juce::MessageManager::callAsync ([sh, ticker, appPtr, wid, eid, safeParent, session]
         {
             delete ticker;
             busy::setCancel (nullptr);
             busy::end();
             if (sh->cancel.load()) return;
             if (sh->sources.empty()) { say ("Import takes", "None of those files could be read.\n\n" + sh->problems.joinIntoString ("\n")); return; }
-            launchDialog (std::make_unique<ImportDialog> (*appPtr, wid, eid, std::move (sh->sources), sh->problems), eid.isNull() ? "Import takes" : "Import into the edit", safeParent.getComponent());
+            launchDialog (std::make_unique<ImportDialog> (*appPtr, wid, eid, std::move (sh->sources), sh->problems, session),
+                          session.isNotEmpty() ? "Import a session from another program" : eid.isNull() ? "Import takes" : "Import into the edit", safeParent.getComponent());
         });
     });
     if (! launched) { delete ticker; busy::setCancel (nullptr); busy::end(); say ("Import takes", "Could not start reading the files. Please try again."); }
@@ -1003,6 +1068,27 @@ void importTakes (AppContext& app, const juce::Uuid& wid, const juce::Array<juce
     chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectMultipleItems | juce::FileBrowserComponent::canSelectFiles,
                           [chooser, &app, wid, intoEdit, safeParent] (const juce::FileChooser& fc)
                           { if (fc.getResults().size() > 0) openImportDialog (app, wid, intoEdit, fc.getResults(), safeParent.getComponent()); });
+}
+
+/** 4.7.0 (asked for on 29 December 2026: "an 'Import All Audio Files From 3rd Party Session' in the 'Project' menu"): the folder of a session
+    recorded in another program is chosen; every audio file in it and in the folders inside it is read, and the import window opens with no take
+    window to go into - the takes go into take windows of their own, one per piece (named by the file names, or sorted by fermata when the names
+    do not say), or one window named after the folder. */
+void importSession (AppContext& app, juce::Component* parent)
+{
+    if (heldByRec (app, "Importing a session", parent, [ap = &app] (juce::Component* p) { importSession (*ap, p); })) return;
+    auto chooser = std::make_shared<juce::FileChooser> ("Choose the folder of the session recorded in another program (its audio files are found in it and in the folders inside it)");
+    juce::Component::SafePointer<juce::Component> safeParent (parent);
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+                          [chooser, &app, safeParent] (const juce::FileChooser& fc)
+                          {
+                              if (fc.getResult() != juce::File()) importSessionFolder (app, fc.getResult(), safeParent.getComponent());
+                          });
+}
+void importSessionFolder (AppContext& app, const juce::File& folder, juce::Component* parent)
+{
+    const auto name = folder.getFileName().trim().isNotEmpty() ? folder.getFileName().trim() : juce::String ("Imported session");
+    openImportDialog (app, juce::Uuid::null(), juce::Uuid::null(), { folder }, parent, name);
 }
 
 void showImportMenu (AppContext& app, const juce::Uuid& wid, juce::Component* source, const juce::Uuid& intoEdit)

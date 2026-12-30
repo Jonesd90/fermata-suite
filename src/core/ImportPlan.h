@@ -15,6 +15,7 @@ struct ImportSource
     double       sampleRate = 0.0;
     bool         floatData = false;
     juce::Time   modified;
+    juce::Time   recorded;                   // 4.7.0: when the recording began, from a Broadcast Wave file's own date and time (0 = it does not say)
     juce::StringArray channelNames;          // from the iXML chunk of a polyphonic WAV (may be empty)
 };
 
@@ -83,6 +84,29 @@ ImportPlan buildImportPlan (std::vector<ImportSource> sources, ImportNaming nami
 /** True when some mono files are the left / right halves of a pair ('Piano-L' and 'Piano-R', 'Piano L' and 'Piano R', 'Piano4099L' and 'Piano4099R', 'L' and 'R' ...) in the same take.
     With numbers = true, names ending in 1 and 2 ('Mic 1' and 'Mic 2') count as a pair too. */
 bool hasStereoPairs (const ImportPlan&, bool numbers = false);
+
+/** 4.7.0 (asked for on 29 December 2026: "intelligently see which, based on when they were recorded, naming policy and track lengths, be able to
+    sort them into different pieces and create Take Windows automatically"): the takes of a plan sorted into pieces when the file names do not
+    name them. Three plain signs, in this order, each said in 'reasons' so that the person can see why a piece begins where it does:
+      1. a break - the next take began 'breakMinutes' or more after the one before it ended (0: breaks are not used);
+      2. a take much longer than any take of the piece so far (more than one and a half times the longest, which is 20 s or more, and itself a
+         minute or more): a take cannot be longer than its piece;
+      3. other tracks - fewer than half of the take's tracks are tracks of the piece's first take, or the other way round.
+    When a take began: its Broadcast Wave date and time when the file has one, else when the file was last written less its own length. The
+    times are used only when they make sense as a session (timesUsable): most takes begin after the one before them ended - files copied in
+    one go all carry the copy's time, and then the takes stay in the plan's own order and only signs 2 and 3 are used.
+    What it cannot see: two pieces recorded straight after each other with takes of like length. The break is the person's to set. Pure. */
+struct PieceGuess
+{
+    std::vector<int> order;                  // the plan's takes in the order they were recorded (indices into ImportPlan::takes)
+    std::vector<int> pieceOf;                // for each of those, in that order: its piece (0, 1, 2 ...)
+    juce::StringArray reasons;               // one per piece: why it begins there ("" for the first)
+    bool timesUsable = false;
+    int pieces() const noexcept { return reasons.size(); }
+};
+PieceGuess guessPieces (const ImportPlan&, double breakMinutes = 5.0);
+/** Gives the plan's takes those pieces - named 'stem' + " 1", " 2" ... - and puts them in that order (each piece's takes together). */
+void applyPieceGuess (ImportPlan&, const PieceGuess&, const juce::String& stem = "Piece");
 
 /** One left / right pair that could become a stereo track: 'key' (lower case base name, "" for a bare L / R) identifies it in joinStereoPairs. */
 struct StereoPairCandidate { juce::String key, name, leftName, rightName; };
