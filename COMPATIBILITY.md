@@ -553,3 +553,5 @@ copies it like everything else, which is fine.
     (`SlotTiming`, `InsertSlot::process` times its plug-in while a mixer is being timed), `src/core/MixerWorkers.h` (`lastWaitTicks`),
     `src/core/AudioEngine.h` / `.cpp` (`LateBlock`, `takeLateBlocks`, `describeLateBlock`); `tests/core_test.cpp`. fermata:Live's
     engine keeps the records too (32 at most) and nothing of fermata:Live reads them.
+  - Still contract 3 (fermata 4.6.0, fermata:Live 0.10.74): nothing new is saved or read, and no shared code is touched: three changes
+    in fermata's own windows (`src/ui/EditWindow.cpp`, `TrimWindow.cpp`, `VersionsWindow.h`).

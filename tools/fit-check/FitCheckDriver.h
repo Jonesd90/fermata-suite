@@ -196,6 +196,12 @@ public:
             add ("bounce-edit", [this, edit] { if (app.showBounce) { BounceContext b; b.kind = BounceContext::Kind::Edit; b.id = edit; b.defaultName = "Fit check"; app.showBounce (b); } });
             add ("volume-area", [this, edit] { showNewVolumeArea (app, edit, 0, 48000 * 4, false); });
             if (! region.isNull()) add ("trim", [this, edit, region] { if (app.showTrim) app.showTrim (edit, region, false); });
+            // 4.6.0: the Trim window at the START of the edit (the take slides under the start; the fade's two halves)
+            add ("trim-start", [this, edit]
+            {
+                auto* e = app.project.findEdit (edit);
+                if (e != nullptr && ! e->regions.empty() && app.showTrim) app.showTrim (edit, e->regions.front().id, false);
+            });
             // 4.2.19, made again for 4.2.24: ... and its own copy of the edit (TrimComponent::checkStep): what is adjusted in it is in the window only -
             // the edit, its history and its saved state untouched; Ctrl+Z / Ctrl+Y in the window step through it; Write Back To Clip is one step.
             // What happened is in the log. (On the join between the first two of the pieces fxJoins makes: it needs a piece each side.)

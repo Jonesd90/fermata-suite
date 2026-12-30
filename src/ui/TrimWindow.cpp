@@ -55,10 +55,10 @@ public:
         }
 
         // ---- lanes
-        if (hasA) drawLane (g, lanes.a, cacheA, A, centre, viewSamples, juce::Colour (0xffc4511a), "A  (out)   " + A.takeName);
-        else      drawEmptyLane (g, lanes.a, "Nothing comes before this: it is the START of the edit (only the fade-in below can be trimmed)");
-        if (hasB) drawLane (g, lanes.b, cacheB, B, centre, viewSamples, juce::Colour (0xff1f6f8b), "B  (in)   " + B.takeName);
-        else      drawEmptyLane (g, lanes.b, "Nothing comes after this: it is the END of the edit (only the fade-out above can be trimmed)");
+        if (hasA) drawLane (g, lanes.a, cacheA, A, centre, viewSamples, juce::Colour (0xffc4511a), "A  (out)   " + A.takeName, ! hasB);
+        else      drawEmptyLane (g, lanes.a, "Nothing comes before this: it is the START of the edit. Below: drag the take to slide it under the start; the fade's lower half is where it begins, its upper half where it ends");
+        if (hasB) drawLane (g, lanes.b, cacheB, B, centre, viewSamples, juce::Colour (0xff1f6f8b), "B  (in)   " + B.takeName, ! hasA);
+        else      drawEmptyLane (g, lanes.b, "Nothing comes after this: it is the END of the edit. Above: the fade's lower half is where it begins, its upper half where it ends");
 
         // ---- crossfade windows and curves
         const juce::int64 ob = A.fadeOutBegin(), oe = A.fadeOutFinish(), ib = B.fadeInBegin(), ie = B.fadeInFinish();
@@ -181,6 +181,7 @@ public:
             return;
         }
         regions0 = ed->regions; riders0.emplace (*ed);
+        panBase = owner.centreSample;                                // (4.6.0: the view as the drag began - the take sliding under the start moves it)
         downT = timeAtX (e.x);                                       // 3.20.0: where the drag began on the timeline (the view may move during it)
         beginDragAutoRepeat (30);                                    // (held still at an edge, the drag carries on: the view keeps moving)
         owner.getApp().stopPlayback();
@@ -210,10 +211,34 @@ public:
         if (ed == nullptr || k < 0 || mode == Mode::None || regions0.size() != ed->regions.size()) return;
         const double rate = ed->sampleRate > 0 ? ed->sampleRate : 48000.0;
         const bool hasA = k >= 1, hasB = k < (int) ed->regions.size();
+        if (mode == Mode::SlipB && ! hasA && hasB)
+        {
+            // 4.6.0: the take slides under the START of the edit. Nothing on the timeline moves: the fade-in goes the other way along the take by as
+            // much (dragged right, the music comes later after the fade: more of the take before it is heard), and the view goes with the take, so
+            // on the screen the fade stays where it is and the sound moves under it. As far as the take has sound before the fade. When the mouse
+            // lets go the piece is made to begin where its fade begins (dragFinished), and the edit begins at 0:00 with it, as ever.
+            auto& B = ed->regions.front(); const auto& B0 = regions0.front();
+            juce::int64 floor = 0;
+            for (auto& f : B0.files) floor = juce::jmax (floor, f.fileStart);
+            const double most = B0.inStart + (double) juce::jmax ((juce::int64) 0, B0.srcIn - floor) / rate;
+            double d = (double) e.getDistanceFromDragStartX() * owner.viewSeconds / (double) juce::jmax (1, getWidth());      // seconds, right = more before the music
+            if (d > most)
+            {
+                d = most;
+                owner.getApp().setNotice ("The take cannot slide any further that way: it has no more sound before the music (" + juce::String (most * 1000.0, 0) + " ms more is all there was).");
+            }
+            B.inStart = B0.inStart - d; B.inEnd = B0.inEnd - d;
+            ed->clampFades (0);
+            owner.centreSample = owner.clampCentre ((double) panBase - (B0.inStart - B.inStart) * rate);
+            owner.viewMoved();
+            owner.dragChanged();
+            return;
+        }
         if ((! hasA || ! hasB) && (mode == Mode::SlipA || mode == Mode::SlipB || mode == Mode::MidStart || mode == Mode::MidEnd || mode == Mode::MidBody)) return;
         // 3.20.0: near the left or right edge (or past it) the view moves along, faster the further out, so a fade or a take can be taken far from where
         // it was while zoomed in; the drag is measured on the timeline, so it follows the view
         if (const int edgeW = 28; std::abs (e.getDistanceFromDragStartX()) > 3 && (e.x < edgeW || e.x > getWidth() - edgeW))       // (not for a handle that only lies near the edge)
+          if (! (mode == Mode::SlipB && ! hasA))
         {
             const double over = e.x < edgeW ? (double) (e.x - edgeW) : (double) (e.x - (getWidth() - edgeW));       // negative on the left
             owner.centreSample = owner.clampCentre ((double) owner.centreSample + juce::jlimit (-1.0, 1.0, over / edgeW) * owner.viewSeconds * rate * 0.04);
@@ -339,8 +364,24 @@ private:
         const int yA = lanes.a.getCentreY(), yB = lanes.b.getCentreY();
         if (p.y < lanes.a.getY() || p.y >= lanes.b.getBottom()) return Mode::None;
 
-        if (! hasA && p.y < lanes.b.getY()) return Mode::None;         // at the start of the edit only the in-fade (lower lane) can be grabbed
-        if (! hasB && p.y >= lanes.a.getBottom()) return Mode::None;   // at the end only the out-fade (upper lane)
+        // 4.6.0 (asked for on 30 December 2026: "clicking on the bottom half of the fade allows the user to move the beginning of the fade left or
+        // right and clicking on the top half of the fade should allow the user to change where end of the fade is" - and "I want to be able to slip
+        // the first clip left or right so to manipulate how much time there is at the start"). At the START of the edit the whole of the fade-in,
+        // however short, is two handles - its lower half where it begins, its upper half where it ends (a 25 ms fade used to be one spot, and
+        // which end was caught was luck) - and anywhere else on the take slides the take under the start. At the END the fade-out's two halves
+        // the same.
+        if (! hasA)
+        {
+            if (! lanes.b.contains (p)) return Mode::None;
+            if (inside (ib, ie)) return p.y >= yB ? Mode::InStart : Mode::InEnd;
+            return Mode::SlipB;
+        }
+        if (! hasB)
+        {
+            if (! lanes.a.contains (p)) return Mode::None;
+            if (inside (ob, oe)) return p.y >= yA ? Mode::OutStart : Mode::OutEnd;
+            return Mode::None;
+        }
         if (p.y < yA || (! hasB))                                      // top half of A: the out-fade on its own
         {
             if (! hasA) return Mode::None;
@@ -431,7 +472,7 @@ private:
     static constexpr float kFixedScale = 4.0f;
 
     void drawLane (juce::Graphics& g, juce::Rectangle<int> lane, const Cache& c, const EditRegion& r, double centre, double viewSamples,
-                   juce::Colour colour, const juce::String& title)
+                   juce::Colour colour, const juce::String& title, bool edge = false)
     {
         g.setColour (theme::waveAlt); g.fillRect (lane);
         juce::Graphics::ScopedSaveState keepInside (g);
@@ -444,7 +485,7 @@ private:
         {
             const float vlo = c.lo[(size_t) x] * scale, vhi = c.hi[(size_t) x] * scale;
             const float lo = waveshape::apply (vlo, shape) * extraZoom * half, hi = waveshape::apply (vhi, shape) * extraZoom * half;
-            g.setColour (colour.withAlpha (0.22f));                                  // the whole recording, faint
+            g.setColour (colour.withAlpha (edge ? 0.45f : 0.22f));                   // the whole recording, faint (4.6.0: less faint at the start / end of the edit - what a slide brings in)
             g.drawVerticalLine (lane.getX() + x, mid - hi, mid - lo + 1.0f);
             const float gain = r.gainAt ((juce::int64) (t0 + (x + 0.5) * viewSamples / w));
             if (gain > 0.0f)                                                         // what you will hear, scaled by the fades (3.27.0: then drawn through the curve)

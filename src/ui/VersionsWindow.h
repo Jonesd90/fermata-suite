@@ -190,6 +190,7 @@ public:
         stop.setTooltip ("Stops what is playing. When nothing is playing: cancels the audio that is being made, and what is waiting to be made.");
         addAndMakeVisible (close); close.onClick = [this] { closeMe(); };
         addAndMakeVisible (status); status.setJustificationType (juce::Justification::centredLeft); status.setMinimumHorizontalScale (1.0f); status.setFont (juce::FontOptions (12.5f));
+        fit::markMayShrink (status);                                         // (4.6.0: a status line, two lines deep: FitLayout.h)
         setSize (920, 640);                     // (4.2.14: 38 more, for the line of what is in the edit now; 4.2.16: 30 more, for Make it fit; 4.2.31: Match pitch, two-line rows)
         app.undoHold += 1;                      // 3.18.3: auditions are not undo steps (they were: Ctrl+Z after Close put the last audition back in). Use this one is one step, made when the hold is let go
         search();
@@ -264,8 +265,11 @@ public:
         nowRow.setBounds (r.removeFromTop (34)); r.removeFromTop (4);
         auto bottom = r.removeFromBottom (grid::btnH);
         close.setBounds (bottom.removeFromRight (90)); bottom.removeFromRight (grid::gap); stop.setBounds (bottom.removeFromRight (90)); bottom.removeFromRight (12);
-        status.setBounds (bottom);
-        r.removeFromBottom (8);
+        // 4.6.0: the status line has a row of its own, the window's whole width and two lines deep - what was found, what is still to
+        // be analysed and which takes were left out are one sentence, and it was cut off beside the two keys (751 dots of words in 690).
+        r.removeFromBottom (4);
+        status.setBounds (r.removeFromBottom (34));
+        r.removeFromBottom (6);
         list.setBounds (r);
     }
     void paint (juce::Graphics& g) override { g.fillAll (theme::window); }

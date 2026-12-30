@@ -2620,6 +2620,32 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.6.0 - a stretch lifted as one; the Trim window at the start; the versions status line (30 December 2026, built with Fable)
+
+**The stretch drag.** Two implementations, because the two kinds of line are two models.
+- A volume change (`VolumeArea`, points with a `key` shared across tracks): `PointDrag` holds a second key; `beginStretchDrag` finds the
+  two points either side of the mouse on the hit track (`areaPointAt` with `index < 0` = on the line), `dragPointTo` then moves both by
+  the same dB and no time. With Alt the stretch is moved on every track that has BOTH keys - points the tracks got together (Alt + click,
+  or a between-the-marks change); a track with only one of them is left alone. The first / last point of a change ignore a level
+  (`movePoint`), so a stretch ending there moves its other point only; a stretch that IS first-to-last is refused (nothing to lift).
+- An automation lane (`AutoLane::pts`, by index): `autoStretch` + `autoDragIndex` = the first of the two; `automationDrag` moves both
+  by `valueOfY (mouse) - valueOfY (where it went down)`, rounded to the lane's step (0.1 dB, 0.01 pan / position, 0.001 plug-in). Times
+  do not change, so the indices hold. The mouse-up path is the single point's.
+- Ctrl was the only modifier free on both lines. On a volume change it competes with Ctrl + click = select the piece whole, so the
+  stretch drag needs the mouse ON the line (`kLineReach`); in a lane it is anywhere between the two points.
+
+**The Trim window at the start.** Nothing new in the model: sliding the take is `inStart` / `inEnd` of the first piece moved the other
+way (the fade earlier along the take), with the view moved by as much so the fade stands still on the screen. `EditDef::anchorStart`
+(3.17.1) already makes the piece begin where a fade that starts before it begins, as far as the take has audio, and puts the edit's
+start at 0:00 - so Write Back needed nothing. The slide's limit is `anchorStart`'s own (`srcIn` down to the largest `fileStart`).
+Leads: the same slide at the END (needs the take's length after the piece: `sourceLength` and the files' own lengths); a line in the
+header saying how much of the take now sounds before the piece.
+
+**Checks.** Syntax of `EditWindow.cpp` and `TrimWindow.cpp` clean; the fit build (all of fermata) 0 errors; check-windows-code OK;
+fit scenes edit / trim / trim-start / takeversions / versions x 3: 0 problems (the 3 known ones were `VersionsWindow`'s status
+label, now `markMayShrink` in a two-line row). The drags are NOT exercised by any test: a fit-check scene that sends mouse events to
+`TimelineView` / the Trim waves (down, drag, up) and logs the points before and after would close that - the next thing to add there.
+
 ## 4.5.1 - a late block says where its time went (30 December 2026, built with Fable)
 
 **Why.** The user's log of a session with clicks at the Noise window's page turns (4.5.0's notes): minutes with 1 - 3 "blocks late" of

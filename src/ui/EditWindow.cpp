@@ -1184,7 +1184,7 @@ public:
         if (e != nullptr && lanesOn (*e))                      // automation showing: a click in a row works on the automation
             switch (bits)
             {
-                case ctrl:         return { "Click an automation point: delete it", "Ctrl + Z / Ctrl + Y: undo / redo" };
+                case ctrl:         return { "Click an automation point: delete it", "Drag the line between two points: that stretch up or down, both points together", "Ctrl + Z / Ctrl + Y: undo / redo" };
                 case shift:        return { "Click an automation point: delete it" };
                 case alt:  case alt | shift:
                                    return { "Drag an automation point: fine steps (and snap does not catch it)" };
@@ -1193,11 +1193,13 @@ public:
             }
         switch (bits)
         {
-            case ctrl:         return { "Click a piece: select it whole (then drag it to move it); Ctrl + click more pieces to add them", "Click a track's name: add it to the selection or take it out", "Ctrl + Z / Ctrl + Y: undo / redo" };
+            case ctrl:         return { "Click a piece: select it whole (then drag it to move it); Ctrl + click more pieces to add them", "Click a track's name: add it to the selection or take it out",
+                                        "Drag a volume change's line between two points: that stretch up or down, both points together", "Ctrl + Z / Ctrl + Y: undo / redo" };
             case alt:          return { "Drag: lasso - selects every piece it touches (a fade's corner is still dragged as a fade)",
                                         "Drag a point of a volume change: move that point on every track of the change", "Click a volume change's line: a new point there on every track" };
             case alt | shift:  return { "Drag: lasso - selects every piece it touches", "Drag a point of a volume change: on every track of the change, in fine steps" };
-            case ctrl | alt:   return { "Drag over audio: mark 1 - 2 on only the tracks you drag over", "Click a track inside marks 1 - 2: mark only that track, or add one / take one out" };
+            case ctrl | alt:   return { "Drag over audio: mark 1 - 2 on only the tracks you drag over", "Click a track inside marks 1 - 2: mark only that track, or add one / take one out",
+                                        "Drag a volume change's line between two points: that stretch up or down on every track of the change" };
             case shift:        return { "Drag a track's clip: move it to another track (same time)", "Drag a point of a volume change: fine steps",
                                         "Click a track's name: select every track from the last one clicked", "4: insert the part marked in a take window at the playhead (the rest moves later; 4 alone replaces)" };
             case ctrl | alt | shift:
@@ -1829,13 +1831,15 @@ public:
             }
         if (lanesOn (*e) && autoDragIndex >= 0)                                    // the value of the point being set or moved, in a little box beside it
             if (auto* L = e->findLane (autoDragLane); L != nullptr && juce::isPositiveAndBelow (autoDragIndex, (int) L->pts.size()))
+              for (int which = 0; which < (autoStretch ? 2 : 1); ++which)             // (4.6.0, a stretch: a box at each of its two points, the level alone)
             {
-                const auto& pt = L->pts[(size_t) autoDragIndex];
+                if (! juce::isPositiveAndBelow (autoDragIndex + which, (int) L->pts.size())) break;
+                const auto& pt = L->pts[(size_t) (autoDragIndex + which)];
                 const double rt = juce::jmax (1.0, e->sampleRate);
                 const int rowTop = top + autoDragRow * rowH;
-                const juce::String txt = autoValueText (*L, pt.value) + "   " + juce::String ((double) pt.time / rt, 2) + " s";
+                const juce::String txt = autoStretch ? autoValueText (*L, pt.value) : autoValueText (*L, pt.value) + "   " + juce::String ((double) pt.time / rt, 2) + " s";
                 const juce::Font boxFont (juce::FontOptions (12.5f, juce::Font::bold));
-                const int bw = juce::jlimit (120, 300, juce::GlyphArrangement::getStringWidthInt (boxFont, txt) + 16), bh = 20;      // (4.5.0: as wide as a plug-in's own words need)
+                const int bw = juce::jlimit (autoStretch ? 60 : 120, 300, juce::GlyphArrangement::getStringWidthInt (boxFont, txt) + 16), bh = 20;      // (4.5.0: as wide as a plug-in's own words need)
                 const float cx = (float) xOf ((double) pt.time / rt), cy = yOfValue (*L, pt.value, rowTop);
                 if (autoCaught)                                                     // 3.60.0: caught on another point's value - a line right across the lane at it
                 {
@@ -1845,6 +1849,7 @@ public:
                     g.drawDashedLine (juce::Line<float> ((float) kNameW, yc, (float) getWidth(), yc), dash, 2, 1.0f);
                 }
                 auto box = juce::Rectangle<float> ((float) bw, (float) bh).withCentre ({ cx + 14.0f + (float) bw * 0.5f, cy - 18.0f });
+                if (autoStretch && which == 0) box.setX (cx - 14.0f - (float) bw);     // (the first point's on its left, the second's on its right: clear of the stretch)
                 if (box.getRight() > (float) getWidth() - 2.0f) box.setX (cx - 14.0f - (float) bw);
                 if (box.getY() < (float) rowTop) box.setY ((float) rowTop + 2.0f);
                 g.setColour (juce::Colour (0xf0101418)); g.fillRoundedRectangle (box, 4.0f);
@@ -2178,6 +2183,12 @@ public:
                 rowDragFrom = row; rowDragTo = row; return;
             }
         }
+        // 4.6.0 (asked for on 29 December 2026: "a little tool that helps the user raise the level of the automation ... everything between the two
+        // automation points that the mouse is between"): Ctrl + drag on a volume change's line - the stretch between the two points either side of
+        // the mouse goes up or down as one, so it can be heard without moving each point in turn. With Alt: on every track of the change.
+        if ((e.mods.isCommandDown() || e.mods.isCtrlDown()) && ! e.mods.isPopupMenu() && e.getNumberOfClicks() == 1)
+            if (const auto ph = areaPointAt (*ed, e.getPosition(), rate); ph && ph->index < 0)
+                if (beginStretchDrag (*ed, *ph, e, rate)) return;
         // 4.2.25: a point of a volume change, or its line between two points - before the lasso, so that Alt + drag on one moves it on every track
         if (! (e.mods.isCommandDown() || e.mods.isCtrlDown()))
             if (const auto ph = areaPointAt (*ed, e.getPosition(), rate))
@@ -2572,6 +2583,9 @@ public:
         if (! overMark && ed != nullptr && ! (e.mods.isCommandDown() || e.mods.isCtrlDown()))        // 4.2.25: a point of a volume change (move it), or its line (a click makes one)
             if (const auto ph = areaPointAt (*ed, e.getPosition(), juce::jmax (1.0, ed->sampleRate)))
                 { setMouseCursor (ph->index >= 0 ? juce::MouseCursor::UpDownLeftRightResizeCursor : juce::MouseCursor::CrosshairCursor); return; }
+        if (! overMark && ed != nullptr && (e.mods.isCommandDown() || e.mods.isCtrlDown()))          // 4.6.0: with Ctrl, its line between two points: that stretch up or down
+            if (const auto ph = areaPointAt (*ed, e.getPosition(), juce::jmax (1.0, ed->sampleRate)); ph && ph->index < 0)
+                { setMouseCursor (juce::MouseCursor::UpDownResizeCursor); return; }
         const bool over = overMark || (ed != nullptr && e.x > kNameW && fadeHandleAt (*ed, e.getPosition(), juce::jmax (1.0, ed->sampleRate), fr, isIn));
         if (! over && ed != nullptr && e.x > kNameW && ! e.mods.isAnyModifierKeyDown() && ! ed->overdubs.empty())      // 4.2.19: an overdub says how it can be taken hold of
         {
@@ -2667,7 +2681,7 @@ public:
             }
         if (markActive) { markActive = false; app.project.changed(); }
         markDrag = false;
-        if (autoDragIndex >= 0) { autoDragIndex = -1; autoDragLane = juce::Uuid::null(); autoCaught = false; app.project.changed(); }
+        if (autoDragIndex >= 0) { autoDragIndex = -1; autoDragLane = juce::Uuid::null(); autoCaught = false; autoStretch = false; app.project.changed(); }
         if (fadeDrag != 0)
         {
             // 4.2.36: a fade at the start or the end of the edit dragged to nothing goes back to the usual 25 ms (EditDef::commitAllJoins): said, so
@@ -2931,6 +2945,9 @@ private:
     // mouse moves, from where it is - it does not jump to the mouse - and it catches the values of the lane's other points (and the value it
     // started with) on the way. Alt + drag: ten times finer, nothing caught. Magnet off: as before - a point goes where the click is.
     bool autoSnapDrag = false;                   // the point being dragged follows the snap rules (its lane's magnet is on)
+    // 4.6.0: a stretch of a lane in the hand (Ctrl + drag on its line between two points): autoDragIndex is its first point, the next one its
+    // second; where the mouse went down, and the two values they had then
+    bool autoStretch = false; float autoStretchY0 = 0.0f, autoStretchV0 = 0.0f, autoStretchV1 = 0.0f;
     float autoStartValue = 0.0f;                 // its value when the click came (a new point: the line's value where it was clicked)
     float autoVirtY = 0.0f;                      // the height it has been moved to - it starts at the point, not at the mouse
     bool autoCaught = false; float autoCaughtValue = 0.0f;   // caught on another point's value (or its own first one): a line across the lane shows it
@@ -3354,7 +3371,7 @@ private:
             const float cy = yOfValue (L, steps >= 2 ? AutoLane::snapToSteps (pt.value, steps) : pt.value, rowTop);
             Box b;
             b.dot = juce::Rectangle<float> (10.0f, 10.0f).withCentre ({ cx, cy });
-            b.has = ! (dragHere && (int) k == autoDragIndex);
+            b.has = ! (dragHere && ((int) k == autoDragIndex || (autoStretch && (int) k == autoDragIndex + 1)));
             if (b.has)
             {
                 b.text = shortValueText (L, pt.value, steps, false);
@@ -3463,6 +3480,25 @@ private:
                 repaint(); return true;
             }
             if (lane->locked) return true;
+            // 4.6.0 (asked for on 29 December 2026): Ctrl + drag on the line between two points - that stretch goes up or down as one. Not a
+            // switch or selector (its points have positions, not levels), and not where the line runs before the first or after the last point.
+            if ((e.mods.isCtrlDown() || e.mods.isCommandDown()) && ! e.mods.isPopupMenu())
+            {
+                if (e.getNumberOfClicks() == 1 && stepsOfLane (*lane) < 2)
+                {
+                    const auto at = (juce::int64) std::llround (juce::jmax (0.0, (double) (e.x - kNameW) / pixelsPerSecond) * rate);
+                    for (int k = 0; k + 1 < (int) lane->pts.size(); ++k)
+                        if (at >= lane->pts[(size_t) k].time && at <= lane->pts[(size_t) k + 1].time)
+                        {
+                            autoDragLane = lane->id; autoDragIndex = k; autoDragRow = row; autoDragHold = false; autoSnapDrag = false; autoCaught = false;
+                            autoStretch = true; autoStretchY0 = (float) e.y;
+                            autoStretchV0 = lane->pts[(size_t) k].value; autoStretchV1 = lane->pts[(size_t) k + 1].value;
+                            repaint();
+                            break;
+                        }
+                }
+                return true;                                                         // (Ctrl never makes a point: off the line it does nothing here)
+            }
         }
         if (e.mods.isPopupMenu()) return true;
         if (e.getNumberOfClicks() > 1) return true;                                  // (the second click of a double-click that was not on a point: no second point)
@@ -3596,6 +3632,22 @@ private:
         if (lane == nullptr || lane->locked) return;
         const double rate = juce::jmax (1.0, ed.sampleRate);
         const int rowTop = bandH() + autoDragRow * rowH;
+        if (autoStretch)                                                                // 4.6.0: both points of the stretch, by what the mouse has moved up or down
+        {
+            if (! juce::isPositiveAndBelow (autoDragIndex + 1, (int) lane->pts.size())) return;
+            // (as far as the mouse is from where it went down, on the lane's own scale; Alt: a tenth of the way, as for one point)
+            float d = valueOfY (*lane, (float) e.y, rowTop) - valueOfY (*lane, autoStretchY0, rowTop);
+            if (e.mods.isAltDown()) d *= 0.1f;
+            const float step = lane->isPlugin() ? 0.001f : (lane->param == autoparam::pan || lane->isPosition()) ? 0.01f : 0.1f;
+            d = std::round (d / step) * step;
+            const bool fader = ! lane->isPlugin() && lane->param != autoparam::pan && ! lane->isPosition();
+            auto moved = [&] (float v0) { return fader && v0 <= AutoLane::kFaderOff + 0.5f ? v0 : lane->clampValue (v0 + d); };      // (a point that is "off" stays off)
+            const auto t0 = lane->pts[(size_t) autoDragIndex].time, t1 = lane->pts[(size_t) autoDragIndex + 1].time;
+            ed.movePoint (*lane, autoDragIndex, t0, moved (autoStretchV0));
+            ed.movePoint (*lane, autoDragIndex + 1, t1, moved (autoStretchV1));
+            app.project.markDirty(); repaint();
+            return;
+        }
         const auto time = (juce::int64) std::llround (juce::jmax (0.0, (double) (e.x - kNameW) / pixelsPerSecond) * rate);
         const float cur = juce::isPositiveAndBelow (autoDragIndex, (int) lane->pts.size()) ? lane->pts[(size_t) autoDragIndex].value : 0.0f;
         const float v = autoDragHold ? cur                                                                     // (a lane's first point, snap off: see automationMouseDown)
@@ -4615,7 +4667,8 @@ private:
                 {
                     const auto& p = pts[i];
                     const float x = (float) xOf ((double) p.at / rate), y = levelY (row, pointShownDb (ed, a, id, p));
-                    const bool held = pointDrag.on && pointDrag.areaId == a.id && p.key == pointDrag.key && (pointDrag.all || pointDrag.track == id);
+                    const bool held = pointDrag.on && pointDrag.areaId == a.id && (p.key == pointDrag.key || (pointDrag.key2 != 0 && p.key == pointDrag.key2))
+                                      && (pointDrag.all || pointDrag.track == id);
                     if (x + 8 >= (float) clip.getX() && x - 8 <= (float) clip.getRight())
                     {
                         const float h = held ? 4.5f : 3.0f;
@@ -4624,7 +4677,8 @@ private:
                     }
                     if (held && pointDrag.track == id)                                    // what the one in the hand is at: its level and its time
                     {
-                        const juce::String text = pointAmountText (p.db) + "   " + formatTimeShort ((double) p.at / rate, 2) + (pointDrag.all ? "   all tracks" : "");
+                        const juce::String text = pointDrag.key2 != 0 ? pointAmountText (p.db) + (pointDrag.all && p.key == pointDrag.key ? "   all tracks" : "")      // (4.6.0, a stretch: each end says its level)
+                                                : pointAmountText (p.db) + "   " + formatTimeShort ((double) p.at / rate, 2) + (pointDrag.all ? "   all tracks" : "");
                         const juce::Font font (juce::FontOptions (11.0f, juce::Font::bold));
                         const int w = juce::GlyphArrangement::getStringWidthInt (font, text) + 10;
                         auto box = juce::Rectangle<int> ((int) x + 9, (int) y - 20, w, 15);
@@ -4688,6 +4742,29 @@ private:
         repaint();
         return true;
     }
+    /** 4.6.0: the mouse went down, with Ctrl, on a change's line between two of its points: both are taken hold of, to go up or down together
+        (dragPointTo). A plain change gets its corners as points first, as for one point. False - nothing to hold: the line there runs between
+        the change's first and last point only (they have no level of their own), or the change has gone. */
+    bool beginStretchDrag (EditDef& ed, const PointHit& h, const juce::MouseEvent& e, double rate)
+    {
+        auto* a = ed.findArea (h.areaId);
+        if (a == nullptr) return false;
+        const auto before = *a;
+        a->makeDrawn (rate);
+        const auto* sh = a->shapeOf (h.track);
+        int i = -1;
+        if (sh != nullptr) for (size_t k = 0; k + 1 < sh->size(); ++k) if (h.at >= (*sh)[k].at && h.at <= (*sh)[k + 1].at) { i = (int) k; break; }
+        if (i < 0 || (i == 0 && i + 2 == (int) sh->size())) { *a = before; return false; }
+        if (app.isPlaying()) app.stopPlayback();                                         // (as for one point: what plays was made before this)
+        pointDrag = {}; pointDrag.before = before;
+        pointDrag.on = true; pointDrag.all = e.mods.isAltDown(); pointDrag.areaId = h.areaId; pointDrag.track = h.track; pointDrag.row = h.row;
+        pointDrag.key = (*sh)[(size_t) i].key; pointDrag.key2 = (*sh)[(size_t) i + 1].key;
+        pointDrag.base = *a;
+        const float own = VolumeArea::gainOf (*sh, h.at);                                // the line's level under the mouse, as it is drawn
+        pointDrag.shown0 = own <= 1.0e-5f ? -100.0f : juce::jmax (-100.0f, levelUnder (ed, h.track, h.at, a->id) + juce::Decibels::gainToDecibels (own, -100.0f));
+        repaint();
+        return true;
+    }
     /** The point goes with the mouse: along in time (never past the points either side of it) and up or down in level, as far as it is drawn
         from where it was taken hold of - on its own track, or (Alt) on every track of the change, each by the same time and the same dB.
         Nothing moves for the first 3 pixels either way, so a level can be changed without the time, and the time without the level. Shift: a
@@ -4698,7 +4775,8 @@ private:
         if (a == nullptr) { pointDrag = {}; return; }
         const bool fine = e.mods.isShiftDown();
         auto past = [fine] (int d) { const float v = d > 3 ? (float) (d - 3) : d < -3 ? (float) (d + 3) : 0.0f; return fine ? v * 0.2f : v; };
-        const float dx = past (e.getDistanceFromDragStartX()), dy = past (e.getDistanceFromDragStartY());
+        const bool stretch = pointDrag.key2 != 0;                                        // (4.6.0: two points, up or down only)
+        const float dx = stretch ? 0.0f : past (e.getDistanceFromDragStartX()), dy = past (e.getDistanceFromDragStartY());
         if (dx == 0.0f && dy == 0.0f && ! pointDrag.moved) return;
         pointDrag.moved = true;
         const auto dAt = (juce::int64) std::llround ((double) dx / pixelsPerSecond * rate);
@@ -4710,18 +4788,25 @@ private:
             dDb = now - juce::jmax (-48.0f, pointDrag.shown0);
         }
         *a = pointDrag.base;
-        auto moveOn = [&] (const juce::Uuid& track)
+        auto moveKey = [&] (const juce::Uuid& track, int key)
         {
-            const int i = pointDrag.base.indexOfKey (track, pointDrag.key);
+            const int i = pointDrag.base.indexOfKey (track, key);
             if (i < 0) return;
             const auto bp = (*pointDrag.base.shapeOf (track))[(size_t) i];
             float v = bp.db;
             if (dy != 0.0f)
             {
                 v = std::round ((juce::jmax (-48.0f, bp.db) + dDb) * 10.0f) / 10.0f;      // (in tenths of a dB)
-                if (v < -47.45f || (off && track == pointDrag.track)) v = VolumeArea::kOff;
+                if (v < -47.45f || (off && track == pointDrag.track && ! stretch)) v = VolumeArea::kOff;
             }
             a->movePoint (track, i, bp.at + dAt, v);
+        };
+        auto moveOn = [&] (const juce::Uuid& track)
+        {
+            // (a stretch on another track of the change: only where that track has BOTH its points - the ones the tracks were given together)
+            if (stretch && (pointDrag.base.indexOfKey (track, pointDrag.key) < 0 || pointDrag.base.indexOfKey (track, pointDrag.key2) < 0)) return;
+            moveKey (track, pointDrag.key);
+            if (stretch) moveKey (track, pointDrag.key2);
         };
         if (pointDrag.all) { std::vector<juce::Uuid> ids; for (auto& sh : pointDrag.base.shapes) ids.push_back (sh.first); for (auto& id : ids) moveOn (id); }
         else moveOn (pointDrag.track);
@@ -5428,6 +5513,7 @@ private:
     {
         bool on = false, all = false, added = false, moved = false;  // all: Alt - the same point on every track of the change; added: it was made by this click
         juce::Uuid areaId, track; int key = 0, row = 0;
+        int key2 = 0;                                                // 4.6.0, a stretch in the hand (Ctrl + drag on the line): the point at its other end (0: one point)
         VolumeArea before, base;                                     // the change before the mouse went down; and with the point in it, before it was moved
         float shown0 = 0.0f;                                         // the level the point was drawn at when it was taken hold of
     } pointDrag;

@@ -8,6 +8,10 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.74
+Built 30 December 2026 (the conversation for both programs), with fermata 4.6.0. Nothing of fermata:Live's own changed, and no shared
+code: fermata's build is three changes in its own edit, Trim and Find-other-versions windows.
+
 ## 0.10.73
 Built 30 December 2026 (the conversation for both programs), with fermata 4.5.1. Nothing of fermata:Live's own changed.
 

@@ -6,6 +6,75 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.6.0
+Built 30 December 2026 (the conversation for both programs; built with Claude Fable). **Three things for editing: a stretch of a level
+line lifted as one, the Trim window at the start of an edit, and the status line of Find other versions.**
+
+### A stretch of a level line, up or down as one
+Asked for on 29 December 2026, with a video: "a little tool that helps the user raise the level of the automation there, everything
+between the two automation points that the mouse is between ... This would stop it so that the user had to adjust both automation points
+before being able to audition it".
+
+**How it was.** A level between two points could only be changed one point at a time: the first up, then the second up to meet it.
+
+- **Hold Ctrl and drag the line between two points up or down**: both points move together by the same amount, so the stretch keeps
+  its shape and can be heard straight away. The box at each of the two points shows its level as it moves. One undo step.
+- **On a volume change** (the teal lines in the edit window): with the mouse on the line, between two points. The pointer becomes an
+  up-and-down arrow there while Ctrl is held. **Ctrl + Alt: the same stretch on every track of the change** that has both points.
+  Shift: fine steps, as for one point. Where the stretch ends at the change's first or last point (they have no level of their own),
+  the other point moves alone.
+- **On an automation row** (fader, pan, send, plug-in): anywhere in the row between two points. Alt: fine steps, as for one point. A
+  point that is "off" stays off. Not on a switch or selector row (its points are positions, not levels).
+- Ctrl on a point itself is unchanged (an automation point is deleted; on a volume change's point Ctrl + click still selects the
+  piece), and the hint box that shows what the keys do names the new drag.
+
+### The Trim window at the start of an edit
+Asked for on 30 December 2026, with a video: "I also want to be able to move the audio clip relative to the first edit ... I am trying to
+add more time between the fade and the beginning of the singing in this piece by dragging the audio region to the right but it doesn't let
+me ... clicking on the bottom half of the fade allows the user to move the beginning of the fade left or right and clicking on the top half
+of the fade should allow the user to change where end of the fade is. When the user hits Accept, fermata works out where the beginning of
+the fade has been put relative to the audio clip and puts it all there at 00:00:00.000".
+
+**How it was.** At the start of an edit only the fade could be taken hold of: a spot at each of its ends and the stretch between. A short
+fade (25 ms) was one spot, and which end was caught was luck. Dragging the take itself did nothing.
+
+- **Drag the take left or right and it slides under the start.** Dragged right, the music comes later after the fade: more of the take
+  before it (the room, the breath) is heard. On the screen the fade stays where it is and the sound moves under it. It slides as far as
+  the take has sound before the music, and says so when it stops.
+- **The fade is two handles, however short it is**: its **lower half** moves where it begins, its **upper half** where it ends.
+- **The take's sound before the start is drawn stronger** there (it was very faint), so what a slide brings in can be seen.
+- **Write Back To Clip** works as it did: the piece is made to begin where its fade begins, and the edit begins at 0:00 with it;
+  everything after moves by the same amount, so every later join stays as it is.
+- **At the END of an edit** the fade-out has the same two halves (lower: where it begins; upper: where it ends). Sliding the take under
+  the end is not in this build.
+
+### Find other versions: the status line
+The line that says what was found ("5 versions found, and 5 possible (check by ear); searched only around bars ...") sat beside the Stop
+and Close keys and was cut off. It has a row of its own, the window's whole width and two lines deep. (This was the "3 known problems"
+of the off-screen check since 4.2.40.)
+
+### How it is built
+- `src/ui/EditWindow.cpp`: `PointDrag::key2`, `beginStretchDrag`, `dragPointTo` (a volume change); `autoStretch` in
+  `automationMouseDown` / `automationDrag` (an automation row); the hint box's lines; the pointer.
+- `src/ui/TrimWindow.cpp`: `hit` (the two halves, the slide), `mouseDrag` (`Mode::SlipB` at the start), `drawLane` (`edge`).
+- `src/ui/VersionsWindow.h`: the status row. `tools/fit-check/FitCheckDriver.h`: the scene `trim-start`.
+
+### Checked here
+- The two changed window files compile clean, and **the whole of fermata compiled** for the off-screen check: 0 errors.
+- The check for Windows: passes.
+- Off-screen, 1920 x 1080, the windows this build touches (the edit window, the Trim window at a join and - a new scene - at the
+  start of the edit, Find other versions in its three scenes, the take window's other-versions list): **16 windows in two runs, 0 problems**. The
+  three known problems of the earlier builds are gone: they were the status line. Pictures looked at: the status line in its own row;
+  the Trim window at the start with the take's sound before the start visible and the new words in the empty upper lane.
+
+**Not checked here, and why:**
+- **The drags themselves were not driven**: the off-screen check opens and measures windows, it does not move a mouse. The stretch
+  drag and the slide are checked by reading the code and by its compiling; what they do to the points and the fade is the same
+  arithmetic the single-point drag and the fade's own drag use. Try them first on a copy of an edit.
+- The audio tests, the compatibility check and fermata:Live's check were not run: no audio code and no shared code changed.
+- The six pre-delivery checks were not run as a set (last run one build ago, on 4.5.1; asked, no answer yet).
+- Nothing could be run on Windows.
+
 ## 4.5.1
 Built 30 December 2026 (the conversation for both programs; built with Claude Fable). **A late block says in the log where its time
 went.** When a block of audio takes longer than it lasts - a click or a dropout is likely - the log gets a line of its own for it:
