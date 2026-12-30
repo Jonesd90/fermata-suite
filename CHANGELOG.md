@@ -6,6 +6,126 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.10.0
+Built 30 December 2026 (the conversation for both programs; built with Claude Fable). **The CPU cores get roles - recording, playing,
+editing - and a window of their own in the Project menu that shows what is going on. A mix that plays keeps its own cores, which Noise
+mode's pictures can no longer take from it (the cause of the dropouts in the logs, as far as they show); the picture of the whole edit is built on many threads instead of one.**
+
+Asked for on 30 December 2026, with four logs of dropouts while Noise mode played: "In this mode I'd NEVER be recording, the priority
+is keeping the stereo monitoring feed clean, so it must have the resources it needs not to drop out [or] have late blocks. Then I need
+the rest of the resources spent on processing the visuals. ... Can we put the 'CPU cores' button into its own menu item in Project and
+have a few different options. Like when 'recording' the highest priority is making sure the audio is captured cleanly. When editing,
+the mix doesn't get late blocks. Always trying to push windows background processes off or away from CPU usage. ... design the
+hierarchy for the role being used ... in [its] own CPU Cores window showing what's going on and some basic functionality to adjust
+settings".
+
+**What the logs showed.** Eight late blocks in two minutes, every one the same: the block took 12 to 17 ms of its 10.7, nearly all
+of it in the plug-ins, about half in one reverb that normally needs well under a millisecond. Around them the log says "Fermata using
+25.0 cores, whole PC 100% busy". They began a minute after all 42 tracks were put into Noise mode's picture: the picture of each page
+is made ahead while it plays, on one thread for each track in it, up to every processor of the PC less one - 9 threads with nine
+tracks in the picture, 23 with 42, every 2.7 seconds. Those threads already ran a step below the rest of the program; with every
+processor busy that was not enough. The cores could be kept for the audio only while a track was armed (or all the time), and on this
+PC they were switched off.
+
+### The roles
+What the program is doing decides who has which cores. The program works the role out by itself, ten times a second.
+1. **Recording** - a track is armed (or Rec mode is on: your choice, as before), Pre is on, or a take records. First the capture and
+   the monitor mix, on their own cores; then the disk writer; then the windows. The pictures, mends and exports have **half** of the
+   other cores (changeable). Take matching and the used-parts finder wait while Rec is on, as before.
+2. **Playing** - anything plays and nothing of the above: an edit, a take, Noise mode, the Exports window. **New: the mix has its own
+   cores while it plays** (and for three seconds after it stops, so that stop-and-start does not hand them to and fro). Everything
+   else - **all** the other cores, changeable - is for the pictures, mends and exports.
+3. **Editing** - nothing plays, nothing is armed. Nothing is kept: every processor but one works on the pictures, mends and exports,
+   as you asked on 15 December. (A tick box keeps the cores here as well: "all the time", as before.)
+- **Work already under way moves with the role.** A picture or a mend that began on every core while nothing played is taken off the
+  audio's cores the moment something plays - Windows moves its threads; nothing is stopped.
+- **Other programs are asked to stay off the audio's cores all the time** when that box is ticked - whichever role Fermata is in. (It
+  was only while the cores were in force.)
+- **Off is still off.** With "Keep CPU cores for Fermata's audio" unticked nothing is kept in any role and everything shares the PC,
+  as now. **On this PC it is off: open Project > CPU cores and press "Find the quietest cores".**
+
+### The CPU cores window (Project > CPU cores...)
+It was a small box behind a key of Audio settings (the key is still there, and opens the same window).
+- **What is going on**, four times a second: the role now, and why; how many processors are the audio's alone at this moment; the
+  audio engine's load, the mixer's helper threads, and the late blocks of the last minute and since Fermata started (orange when the
+  last minute had one); what the pictures, mends and exports may use now, and what of Fermata's own work is running on how many
+  threads; the log's words about the latest late block.
+- **The cores**: every core with its tick box (ticked: the audio's), and under it a bar for each of its processors showing how busy
+  it is now - whatever is running on it, Fermata or not. "Find the quietest cores (3 s)" as before; it also switches the cores on.
+- **The roles**, the one the program is in now lit, each with what comes first in it and its settings: what makes it the recording
+  role; whether a playback keeps the cores; whether editing does; and for recording and playing, how much of the other cores the
+  pictures, mends and exports may have (all, three quarters, half, a quarter).
+
+### The late-block line says what it had for company
+Every "Late block" line in the log now ends with what of Fermata's own work was running at that instant and on how many threads
+("a spectrogram picture, on 17 threads", or "none"), how many processors were the audio's, and the role. The next log answers the
+question these four could only point at.
+
+### The picture of the whole edit, on many threads
+Noise mode's picture of the whole edit was built on one thread, track after track: 220 seconds for 42 tracks of twelve minutes in the
+log. It is now built on as many threads as the role allows - the edit is cut into stretches of time and each thread reads and
+analyses its own stretch of every track. The picture is the same to the byte; "Fix timing" in the log says how many threads it had.
+
+### How it is built
+- `src/core/CoreReservation.h` / `.cpp`: `CoreRole`, `coreRoleNow`, `coreWorkShare`; `CoresWhy::playing` and the two new arguments of
+  `coresNeededWhy`; `CoreReservationSettings::whilePlaying / workPlaying / workRecording`; `CoreReservation::setRole / role /
+  workSharePercent / processorBusy / plannedAudioCores`; the fence round the other programs lives for as long as the plan stands
+  and is left running when its cores have not changed.
+- `src/core/Workers.h`: `threadsFor` takes the role's share; `workers::Busy`, `busyThreads`, `busyWhat` (what is at work, read from
+  the audio thread without a lock); `forEach` counts its threads. `src/core/SpectralPicture.h`: a picture names itself.
+- `src/core/AudioEngine.h` / `.cpp`: `LateBlock::workThreads / workWhat / keptProcessors / role`, and the sentence they make.
+- `src/core/SpectralPyramid.h`: `addTracks`. `src/ui/FixToolsEdits.cpp`: Noise mode uses it.
+- `src/ui/AppContext.h` / `.cpp`: `updateCoreHold` says the role and counts a playback as a reason (with the three seconds);
+  `lateSession`, `lateLastMinute`, `lastLateLine` for the window.
+- `src/ui/CpuCoresPanel.h`: the window, rewritten. `src/ui/MainWindow.cpp`: Project > CPU cores. `src/Main.cpp`: the saved choice.
+- Saved with the program's own settings (not the project): `cpuReservePlaying`, `cpuWorkPlaying`, `cpuWorkRecording`, `cpuReserveRecBy`.
+
+### The tests
+A new section of the core tests:
+- **Why the cores are needed:** a playback is a reason when the setting says so, never when it does not, and always after a reason to
+  do with recording; a caller from before the roles gets what it always got.
+- **The role:** recording before playing before editing, for each of the three ways the cores can be kept.
+- **The share:** all of the other processors unless the cores are in force; then the role's own, never under a tenth.
+- **The threads:** the studio PC (24 processors, 6 the audio's) gets 17, 12, 8 or 4; never none; never more than 32.
+- **What is at work:** counted while it lives, named by the piece that has a name, nothing left behind; `forEach` counts itself.
+- **The late block's line:** with and without company, with cores kept and without; a block without the new fields reads as before.
+  And through the engine: a block made late on purpose, with a piece of work "running" beside it in the playing role, says so.
+- **The picture of the whole edit:** four tracks of five minutes built side by side are byte for byte what track after track gives,
+  on every level; it can be called off; no tracks is nothing to do.
+
+### Checked here
+- The core tests: **all pass** (the plain build), the new section among them.
+- **The address and undefined-behaviour checker** over the core tests and the stress test: 0 reports.
+- **The realtime check** (nothing in the engine's processing may allocate, lock, sleep or touch a file): 0 reports. (The late
+  block's new fields are four atomic reads in the device's callback, after the part the check watches.)
+- **The thread checker** over the picture of the whole edit built on six threads, three times over: 0 reports, and the picture the
+  same each time as the one built on one thread.
+- The Windows part of the cores' code compiled against stand-in Windows headers (the check for Windows); the compatibility check,
+  fermata:Live's check and the key map's check: pass.
+- The whole of fermata compiled for the off-screen check: 0 errors.
+- **The CPU cores window looked at off-screen** at 1920 x 1080, switched off and switched on, with twelve made-up cores (the machine
+  this was built on cannot keep cores, so the real window there has none to show): everything fits, nothing overlaps; the first
+  version had the playing row's tick box cut short and a label under a list - both put right.
+- **The complete off-screen run**: 236 windows, 0 problems.
+
+**Not checked here, and why:**
+- **Anything Windows does.** Keeping cores, moving threads when a playback starts and stops, the other programs kept off, the
+  processors' bars: none of it can run on the machine this was built on. The parts that decide (the role, the shares, the thread
+  counts) are tested; the Windows calls are the ones the CPU cores box has used since 2.0, called more often.
+- **Whether it cures the dropouts.** The logs show that the late blocks came while every processor was busy with Noise mode's
+  pictures; that giving the mix its own cores is enough is likely, not proven. If the next log still has late blocks while a picture
+  is made, its lines will now say so, and the first thing to try is "Pictures, mends, exports: half of them" in the Playing row.
+- **By ear**, and with your plug-ins: nothing was listened to.
+- **How much faster the picture of the whole edit is** on your PC and your drive: here it was built on four threads from made-up
+  sound, for sameness, not for speed.
+- Of the six pre-delivery checks, `sandbox-check` and `tool-checks live` were not run (last run as a set on 4.5.1, five builds ago;
+  asked each time). The fuzzer and the long session were not run.
+
+**The test to make first:** Project > CPU cores, press **"Find the quietest cores (3 s)"** (the audio interface connected, nothing
+else running) - that ticks three cores and switches the cores on. Then Noise mode with all 42 tracks in the picture, and play
+through a dozen pages with the window open beside it: "Now: PLAYING", three cores marked the audio's, and "Late blocks: 0 in the last
+minute". Whatever it shows, the log of that session is the one to send.
+
 ## 4.9.0
 Built 30 December 2026 (the conversation for both programs; built with Claude Fable). **Dolby Atmos: the plug-ins on the encoder bus
 now go into the file - an equaliser, a compressor or a limiter on that one bus works on every bed channel and every object; the LFE's

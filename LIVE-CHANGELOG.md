@@ -8,6 +8,17 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.78
+Built 30 December 2026 (the conversation for both programs), with fermata 4.10.0. Nothing of fermata:Live's own changed.
+
+- **Shared:** the code that keeps CPU cores for the audio has roles (recording, playing, editing) and counts what background work
+  is running (`src/core/CoreReservation.*`, `src/core/Workers.h`). fermata:Live does not keep cores and is not told a role: it
+  runs exactly as before.
+- **Shared:** a late block of the audio engine records what else of the program's was at work beside it
+  (`src/core/AudioEngine.*`); fermata:Live does not use that engine's device callback.
+- The tests: the compatibility check and fermata:Live's own check pass. The core tests (shared code) all pass, also under the
+  address checker (0 reports) and the realtime check (0 reports). `tool-checks live` was not run.
+
 ## 0.10.77
 Built 30 December 2026 (the conversation for both programs), with fermata 4.9.0. Nothing of fermata:Live's own changed.
 

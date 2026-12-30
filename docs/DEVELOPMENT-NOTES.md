@@ -2620,6 +2620,75 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.10.0 - the roles of the CPU cores (recording, playing, editing), the CPU cores window, the whole-edit picture on many threads (30 December 2026, built with Fable)
+
+**What four logs said.** Eight late blocks in two minutes of Noise mode playing, all alike: 12 - 17 ms for a 10.7 ms block (1024 at
+96 kHz), nearly all of it "plug-ins", about half of that one reverb on a send that normally costs well under a millisecond. The
+minutes without late blocks have Fermata on under one core; the minutes with them on five (average), and the stall watch caught
+"Fermata using 25.0 cores, whole PC 100% busy" seconds after two of them. The first came a minute after the picture went from 9 of
+42 tracks to all 42. `picture::render` takes `workers::threadsFor (tracks)` threads: 9 before, 23 after (24 processors, none kept,
+less one) - and Noise mode makes the NEXT page's sharp picture while it plays (`prepareNextPage`, since 3.36.0), every 2.7 s here.
+The helpers have run a step below normal since 4.5.0, and the mixer's helpers are in "Pro Audio" (MMCSS): priority was already
+right. So what slows the plug-ins is not who gets a processor first but that every processor - both threads of every core, the
+caches, the memory - is busy. That last step is inferred from the code and the timing, not measured: hence the new sentence in the
+late-block line (below), which the next log proves or disproves it with.
+
+**The roles.** The reservation (CPU sets: `CoreReservation`) already kept the audio's threads on their own cores and everything else
+of Fermata's off them - but only "all the time", or while a track is armed / Rec mode is on (4.2.18, so that the fix tools have the
+whole PC while editing). A playback had no claim. Now:
+- `CoreRole { working, playing, recording }`, `coreRoleNow (when, armed, recMode, recording, pre, playing)`: recording first (a take
+  that records, Pre, and armed or Rec mode - whichever `when` goes by; with `kAlways`, armed), then playing, else working.
+- `CoresWhy::playing` and two more arguments of `coresNeededWhy` (`playing`, `whilePlaying`), after every recording reason. Both
+  default to false: every caller and test from before gets what it got.
+- `CoreReservationSettings::whilePlaying` (true), `workPlaying` (100), `workRecording` (50): the share of the processors that are
+  NOT the audio's which Fermata's own background work may use in that role. `coreWorkShare (settings, role, inForce)` is the rule
+  (100 unless the cores are in force; never under `kWorkLeast`), `CoreReservation::setRole` / `workSharePercent` hold it,
+  `workers::threadsFor (items, hw, reserved, share)` uses it.
+- `AppContext::updateCoreHold` (ten times a second, and at once from the places that always called it) says the role and counts a
+  playback as a reason - for three seconds after it stops too (`coresPlayedAt`), or stop-and-start, a loop and a click on another
+  place would each hand the cores back and take them again. It writes the log's "CPU cores:" line when what is in force changes for
+  any reason but a playback (a line at every Play and Stop would bury the log; the late-block lines say what was in force).
+- **Why CPU sets and not only fewer threads:** work that began on every core while nothing played (a 23-thread mend, the picture of
+  the whole edit) is MOVED off the audio's cores when a playback starts - `SetProcessDefaultCpuSets` applies to every thread of the
+  process that has no set of its own. A cap on the number of threads only binds work that starts later.
+- **The fence** (`Impl::Fence`: the other programs given the general cores, swept every five seconds) now lives for as long as the
+  plan is valid and "ask other programs" is ticked - in force or standing by - and is left running when its cores have not changed.
+  Before, `applyNow` took it down and put it up at every change of what is in force; with a change at every Play and Stop that would
+  have been a sweep of all the PC's programs each time, on the message thread, and the user asked for the other programs to be kept
+  away always. Fermata's own work still has every core while the cores stand by.
+- **Off stays off**: nothing here acts unless "Keep CPU cores for Fermata's audio" is ticked. On the user's PC it is not (the log:
+  "CPU cores: Off"), so the first thing the delivery note says is to switch it on.
+
+**What could not be run here: every Windows call.** The role logic, the shares, the thread counts and the texts are plain code and
+tested; `check-windows-code` compiles the Windows part against stand-in headers. That Windows moves running threads promptly when the
+process's default CPU set changes, that doing so at every playback costs nothing audible, and that three cores are enough for this
+mix, are for the first log to show. The window's "late blocks in the last minute" and the log's late-block lines are the instruments.
+
+**The late-block line.** `LateBlock` gained `workThreads`, `workWhat`, `keptProcessors`, `role`, filled in the callback from atomics
+only (`workers::busyThreads()`, `workers::busyWhat()`, the reservation's count and role). `workers::Busy` is the registry: an object
+that counts its threads while it lives and may carry a name, which must be a string literal - the audio thread reads the pointer, so
+nothing may be copied or freed. `workers::forEach` makes one (no name); `picture::render` makes one ("a spectrogram picture");
+Noise mode's whole-edit build names itself. `inline` variables at namespace scope, not function-local statics: the first use may be
+on the audio thread, and a local static's first use takes a lock. `keptProcessors` is -1 in a `LateBlock` made by hand, and then the
+sentence is left out - which is why the 4.5.1 tests of the line's last words did not have to change.
+
+**The CPU cores window** (`src/ui/CpuCoresPanel.h`, rewritten; Project > CPU cores, and still the key in Audio settings). A timer
+at 4 Hz fills the top half from `CoreReservation`, `AppContext::lastLoad / lateSession / lateLastMinute() / lastLateLine` and
+`workers`; every second tick it asks `CoreReservation::processorBusy()` - the same call of Windows as "Find the quietest cores"
+(`NtQuerySystemInformation`, class 8), busy = 1 - idle / (kernel + user), since the last call. `CpuCoresPanel::previewCores` gives
+the off-screen check twelve made-up cores (the rig has no CPU sets, so the real window there has no cores to show).
+"All the time" became a tick box in the Editing row (`when = kAlways`); which of armed / Rec mode the recording role goes by is
+remembered beside it (`cpuReserveRecBy`) so that unticking brings it back.
+
+**The picture of the whole edit on many threads** (`SpectralPyramid::addTracks`). The build was one loop over the tracks, each
+track's whole length through `addTrack` - one thread, 220 s for 42 tracks of 12.4 minutes in the log. Splitting by TRACK would need
+a copy of the finest level for every thread (60 MB each) and a merge. Splitting by TIME needs nothing: `addTrack` already takes a
+range of frames, a frame's row is written by whoever has that range, and a row is the maximum over the tracks whatever the order. So
+the frames are cut into about four chunks for every thread (in multiples of the 256-frame run `addTrack` reads at a time) and each
+chunk does every track over its own range, with readers of its own (`ReaderCache` has a lock - shared, the threads would queue at
+it). Byte for byte the same picture; the test builds it both ways on four threads, and a hammer under the thread checker on six.
+It uses what the role allows: every processor but one while nothing plays, the cores that are not the audio's while something does.
+
 ## 4.9.0 - the encoder bus's plug-ins in the Dolby Atmos file ("the print"), the LFE's low-pass heard, the pre-flight list (30 December 2026, built with Fable)
 
 **Why the plug-ins were not in the file.** The file is the 7.1.2 bed and each object's own channel; the encoder bus is the room they

@@ -43,22 +43,59 @@ struct CoreReservationSettings
         of every input ahead of a take, so what a take begins with was captured before anything was armed or Rec switched on. */
     enum When { kAlways = 0, kArmed = 1, kRecMode = 2 };
     int when = kAlways;
+    /** 4.10.0 (asked for on 30 December 2026, after dropouts while Noise mode played with every processor of the PC on its pictures: "the
+        priority is keeping the stereo monitoring feed clean, so it must have the resources it needs not to drop out ... Then I need the rest
+        of the resources spent on processing the visuals" - "design the hierarchy for the role being used"): THE ROLES. What the program is
+        doing decides who has which cores (CoreRole, coreRoleNow):
+          recording - a track is armed / Rec mode is on (as 'when' says), Pre is on, or a take records: the cores are the audio's, and
+                      Fermata's own background work (pictures, mends, exports) has 'workRecording' percent of the others;
+          playing   - anything plays and nothing of the above: the cores are the audio's when 'whilePlaying' is ticked, and the background
+                      work has 'workPlaying' percent of the others;
+          working   - neither: nothing is kept (unless 'when' is kAlways), and the background work has every processor less one.
+        The shares are of the processors that are not the audio's, and count only while the cores are in force. */
+    bool whilePlaying = true;
+    int workPlaying = 100, workRecording = 50;                // percent (kWorkLeast .. 100)
+    static constexpr int kWorkLeast = 10;
 
     juce::String reservedText() const;                       // "2,3"
     void setReservedText (const juce::String& text);
-    bool operator== (const CoreReservationSettings& o) const { return enabled == o.enabled && keepOthersOff == o.keepOthersOff && reserved == o.reserved && when == o.when; }
+    bool operator== (const CoreReservationSettings& o) const
+    {
+        return enabled == o.enabled && keepOthersOff == o.keepOthersOff && reserved == o.reserved && when == o.when
+            && whilePlaying == o.whilePlaying && workPlaying == o.workPlaying && workRecording == o.workRecording;
+    }
 };
 /** 4.2.18: whether the audio engine needs its cores now, for the 'when' that is chosen - and why (4.2.20), so that a fix tool with fewer cores can
     say what holds them. A take that records always needs them: whatever has been disarmed or switched off since it began, the cores are never
     given away under it. 4.2.20: Pre (the seconds kept ahead of a take) needs them too. */
-enum class CoresWhy { none = 0, always, recording, armed, recMode, pre };
-inline CoresWhy coresNeededWhy (int when, bool anyTrackArmed, bool recMode, bool recording, bool pre) noexcept
+enum class CoresWhy { none = 0, always, recording, armed, recMode, pre, playing };
+/** 4.10.0: 'playing' - something plays (and for a few seconds after it stops: the caller's business); 'whilePlaying' - the setting. A reason
+    to do with recording always comes before it. */
+inline CoresWhy coresNeededWhy (int when, bool anyTrackArmed, bool recMode, bool recording, bool pre, bool playing = false, bool whilePlaying = false) noexcept
 {
     if (when != CoreReservationSettings::kArmed && when != CoreReservationSettings::kRecMode) return CoresWhy::always;
     if (recording) return CoresWhy::recording;
     if (when == CoreReservationSettings::kArmed && anyTrackArmed) return CoresWhy::armed;
     if (when == CoreReservationSettings::kRecMode && recMode) return CoresWhy::recMode;
-    return pre ? CoresWhy::pre : CoresWhy::none;
+    if (pre) return CoresWhy::pre;
+    return playing && whilePlaying ? CoresWhy::playing : CoresWhy::none;
+}
+/** 4.10.0: what the program is doing, for the cores (CoreReservationSettings: the roles). Recording comes first: a take that records, a
+    track that is armed (Rec mode instead, when that is what 'when' goes by), Pre. Then playing. Else working. */
+enum class CoreRole { working = 0, playing = 1, recording = 2 };
+inline CoreRole coreRoleNow (int when, bool anyTrackArmed, bool recMode, bool recording, bool pre, bool playing) noexcept
+{
+    if (recording || pre) return CoreRole::recording;
+    if (when == CoreReservationSettings::kRecMode ? recMode : anyTrackArmed) return CoreRole::recording;
+    return playing ? CoreRole::playing : CoreRole::working;
+}
+/** The share (percent) of the processors that are not the audio's which Fermata's own background work may use in a role - 100 unless the
+    cores are in force. */
+inline int coreWorkShare (const CoreReservationSettings& s, CoreRole role, bool inForce) noexcept
+{
+    if (! inForce) return 100;
+    const int v = role == CoreRole::recording ? s.workRecording : role == CoreRole::playing ? s.workPlaying : 100;
+    return v < CoreReservationSettings::kWorkLeast ? CoreReservationSettings::kWorkLeast : v > 100 ? 100 : v;
 }
 inline bool coresNeededNow (int when, bool anyTrackArmed, bool recMode, bool recording, bool pre = false) noexcept
 {
@@ -126,6 +163,16 @@ public:
     int when() const noexcept { return whenNow.load (std::memory_order_relaxed); }
     /** A sentence for the user: what is in force now, or why nothing is. */
     juce::String statusText() const;
+    /** 4.10.0. Message thread: the role the program is in now (AppContext::updateCoreHold says so ten times a second). It decides how much of
+        the PC Fermata's own background work may take (workSharePercent - read by workers::threadsFor from any thread). */
+    void setRole (CoreRole) noexcept;
+    CoreRole role() const noexcept { return (CoreRole) roleNow.load (std::memory_order_relaxed); }
+    int workSharePercent() const noexcept { return workShare.load (std::memory_order_relaxed); }
+    /** 4.10.0. Message thread (the CPU cores window, a few times a second): how busy each logical processor has been since the last call,
+        in percent - everything that ran on it, Fermata or not. Empty the first time, and where it cannot be measured. */
+    std::vector<double> processorBusy();
+    /** 4.10.0: the cores of the plan as it stands (in force or standing by): the audio's, physical core numbers. Message thread. */
+    std::vector<int> plannedAudioCores() const;
 
     /** The top of the audio callback (and of a mixer helper's work). Cheap (one atomic read) unless the settings have just changed, or it is the first
         block on this thread: then the thread is moved to the reserved cores (when any) and joins Windows' "Pro Audio" scheduling class (always: a helper
@@ -174,6 +221,8 @@ private:
     std::unique_ptr<Impl> impl;
     std::atomic<bool> isActive { false }, isNeeded { true }, isStandby { false };
     std::atomic<int> audioLogicalCount { 0 }, plannedLogicalCount { 0 }, whenNow { 0 }, whyNow { 0 };
+    std::atomic<int> roleNow { 0 }, workShare { 100 };          // 4.10.0
+    void refreshShare() noexcept;
 };
 /** What the PC and Fermata were doing with the processor over a stretch of time (3.13.0, for the stall watch and the timing lines): take a snapshot
     before and after, and describe the difference. Windows only; elsewhere the snapshots are empty and the description is too. */

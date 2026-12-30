@@ -1175,21 +1175,23 @@ private:
                     if (parts->ids.empty()) return "There is no audio in this edit.";
                     const auto t = juce::Time::getHighResolutionTicks();
                     py->setUp (sr, secs);
-                    const int frames = py->levels[0].frames;
-                    ReaderCache cache;
-                    int made = 0;
-                    for (size_t i = 0; i < parts->parts.size(); ++i)
+                    // 4.10.0: on as many threads as the role allows (it was one: 220 s for 42 tracks of 12 minutes) - the edit cut into stretches
+                    // of time, each stretch's every track read and analysed by one thread with files of its own (SpectralPyramid::addTracks)
+                    std::vector<int> in;
+                    for (size_t i = 0; i < parts->parts.size(); ++i) if (mask[i] != 0) in.push_back ((int) i);
+                    int threads = 1;
                     {
-                        if (mask[i] == 0) continue;
-                        const auto& pp = parts->parts[i];
-                        const bool ok = py->addTrack (0, frames, [&pp, &cache] (juce::int64 start, int n, float* dst) { readTrackMix (pp, start, n, dst, &cache); }, made == 0,
-                                                      [&j, &made, inCount] { j.setProgress ((float) made / (float) juce::jmax (1, inCount)); return j.cancelled(); });
-                        if (! ok) return "Cancelled.";
-                        ++made;
+                        const workers::Busy named ("Noise mode's picture of the whole edit", 0);
+                        const auto err = py->addTracks ((int) in.size(), [&parts, &in]
+                        {
+                            auto cache = std::make_shared<ReaderCache>();
+                            return [&parts, &in, cache] (int t, juce::int64 start, int n, float* dst) { readTrackMix (parts->parts[(size_t) in[(size_t) t]], start, n, dst, cache.get()); };
+                        }, [&j] (float p) { j.setProgress (p); }, [&j] { return j.cancelled(); }, &threads);
+                        if (err.isNotEmpty()) return err;
                     }
                     py->settle();
                     workers::logTiming ("Noise mode's picture of the whole edit (" + juce::String (inCount) + " of " + juce::String ((int) parts->parts.size()) + " tracks x " + juce::String (secs / 60.0, 1) + " min)",
-                                        1, "built in " + workers::secondsSince (t));
+                                        threads, "built in " + workers::secondsSince (t));
                     return {};
                 },
                 [self, py, again, names] (const juce::String& err)

@@ -399,6 +399,14 @@ public:
         so arming a track puts the cores into force within a tenth of a second; setRecMode and the start of a take ask at once ('aboutToRecord': the
         cores are in force before the engine starts the take, whatever else is the case). */
     void updateCoreHold (bool aboutToRecord = false);
+    /** 4.10.0: CoreReservationSettings::whilePlaying, as the CPU cores window last set it (the reservation keeps 'when' itself; this one is
+        asked ten times a second here). */
+    bool coresWhilePlaying = true;
+    /** 4.10.0, for the CPU cores window: the late blocks since Fermata started and in each of the last 60 seconds, and the log's line about
+        the latest one ("" when there has been none). Message thread (tickLoad). */
+    int lateSession = 0, lateRecent[60] = {}, lateRecentAt = 0;
+    juce::String lastLateLine;
+    int lateLastMinute() const { int n = 0; for (int v : lateRecent) n += v; return n; }
     /** Heavy work about to start: false when Rec mode is off (go ahead now). While it is on, true - and the person is asked whether to switch Rec off
         and start it ('startAgain' then runs, with Rec off) or leave it; while a take records it is simply refused. 'what' names it ("The bounce"). */
     bool recModeHolds (const juce::String& what, std::function<void()> startAgain);
@@ -650,6 +658,7 @@ public:
     bool closeProject (bool save);
     std::function<void()> closeAllWindows;            // (set by the application) closes every project window
     AudioEngine::LoadStats lastLoad;                  // the load meter: the audio thread's last second (see tickLoad)
+    juce::uint32 coresPlayedAt = 0; bool coresPlayed = false;      // 4.10.0: updateCoreHold - when something last played
 
     /** What the recording monitor shows (the take window's three lamps and the Recording monitor window, 3.2.0): the main drive, the second drive,
         the audio device, and the events of the take being recorded (kept after Stop until the next take starts). Sampled ten times a second by

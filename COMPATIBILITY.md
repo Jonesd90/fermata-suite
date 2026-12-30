@@ -581,3 +581,13 @@ copies it like everything else, which is fine.
     Shared files touched: `src/core/Mixer.h`, `Immersive.h`, `Project.cpp` (`applySlotLayouts`), `AudioEngine.h` / `.cpp`,
     `Bounce.cpp`, `MasterDef.h`, `MasterExport.h` / `.cpp` (`atmosPreflight`; a note of the Atmos export names its piece),
     `src/ui/PluginHost.cpp` (`Vst3Insert`); `tests/core_test.cpp`.
+  - Still contract 3 (fermata 4.10.0, fermata:Live 0.10.78): nothing in a project file is new or changed. The CPU cores have roles
+    (`CoreRole`: recording, playing, working - `src/core/CoreReservation.h`): `coresNeededWhy` has two more arguments (`playing`,
+    `whilePlaying`, both false unless given - a caller from before gets what it got), `CoreReservationSettings` three more fields
+    (`whilePlaying`, `workPlaying`, `workRecording`), and `workers::threadsFor` takes the role's share of the processors that are not
+    the audio's. Only fermata tells the reservation its role (`AppContext::updateCoreHold`); fermata:Live uses `CoreReservation` for
+    `keepAwake` alone, is always in the working role and shares nothing of this. The fence round the other programs now stands for
+    as long as cores are chosen and "ask other programs" is ticked, in force or standing by. In the PROGRAM's settings file (not a
+    project): `cpuReservePlaying`, `cpuWorkPlaying`, `cpuWorkRecording`, `cpuReserveRecBy` - an older fermata ignores them and keeps
+    the cores as it always did. Shared files touched: `src/core/CoreReservation.h` / `.cpp`, `Workers.h` (`Busy`), `AudioEngine.h` /
+    `.cpp` (`LateBlock`), `SpectralPicture.h`, `SpectralPyramid.h` (`addTracks`); `tests/core_test.cpp`.

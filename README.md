@@ -26,8 +26,15 @@ If the program or the computer stops during a recording, nothing recorded is los
 1. **Audio settings**: choose the ASIO driver and your device, set the sample rate, press Apply.
 2. **Project Designer**: name your inputs and outputs, add tracks (mono, stereo, surround) and choose the input of each. Sound reaches the outputs through an **Ext bus**: add one, send your tracks to it, and choose its driver outputs on its strip in the mixer.
 
-## Keeping CPU cores for the audio (Audio settings > CPU cores...)
-For recording on a laptop or a busy PC. Tick one or two CPU cores and Fermata keeps its audio (the driver's audio callback and the mixer helpers) on those cores only, and the rest of Fermata on the others; the disk writer and the playback reader work seconds ahead and stay on the other cores. With the second box ticked it also asks the other programs to stay off them (what Process Lasso does). That stops ordinary programs from taking the processor away in the middle of a take. It is off until you switch it on, and closing Fermata puts everything back (after a crash, the next start does).
+## Keeping CPU cores for the audio (Project > CPU cores...)
+The CPU cores window shows what is going on - the role the program is in, which cores are the audio's, how busy every processor is, the audio engine's load and its late blocks, and what background work Fermata itself is running - and holds the settings.
+
+**The roles.** What the program is doing decides who has which cores:
+1. **Recording** (a track is armed, or Rec mode is on - your choice; Pre; always while a take records): the capture and the monitor mix have their own cores; pictures, mends and exports have half of the others (changeable).
+2. **Playing** (anything plays, nothing armed - an edit, Noise mode, the Exports window): the mix has its own cores, so that it does not drop out; everything else is for the pictures, mends and exports (changeable).
+3. **Editing** (nothing plays, nothing armed): nothing is kept - every processor but one works on the pictures, mends and exports.
+
+For recording on a laptop or a busy PC, and for a mix that must not drop out while the fix tools work. Tick one or two CPU cores and Fermata keeps its audio (the driver's audio callback and the mixer helpers) on those cores only, and the rest of Fermata on the others; the disk writer and the playback reader work seconds ahead and stay on the other cores. With "Ask other programs to stay off these cores" ticked it also asks the other programs to stay off them (what Process Lasso does) - all the time, whichever role Fermata is in. That stops ordinary programs from taking the processor away in the middle of a take. It is off until you switch it on, and closing Fermata puts everything back (after a crash, the next start does).
 
 What it cannot do: Windows' own driver work (DPCs and interrupts from the network, USB, graphics or Wi-Fi) runs on whichever core the driver chose. So pick the QUIETEST cores: "Find the quietest cores" measures for three seconds how much interrupt work each core does and ticks the best. Do it with the audio interface connected and the PC otherwise idle. Close the programs you do not need, and switch off Wi-Fi and Bluetooth during a recording on a laptop.
 

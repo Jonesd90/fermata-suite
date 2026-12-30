@@ -23188,7 +23188,12 @@ int main()
             const float* in[1] = { i0.data() }; float* out[2] = { o0.data(), o1.data() };
             juce::AudioIODeviceCallbackContext ctx;
             (void) e.takeLoadStats(); (void) e.takeLateBlocks();
-            for (int b = 0; b < 5; ++b) e.audioDeviceIOCallbackWithContext (in, 1, out, 2, 4096, ctx);     // (85 ms a block; the third takes 180 ms and more)
+            {   // (4.10.0: with a piece of Fermata's own work "running" beside it, in the playing role - the block says so)
+                const workers::Busy beside ("a spectrogram picture", 7);
+                CoreReservation::get().setRole (CoreRole::playing);
+                for (int b = 0; b < 5; ++b) e.audioDeviceIOCallbackWithContext (in, 1, out, 2, 4096, ctx);     // (85 ms a block; the third takes 180 ms and more)
+                CoreReservation::get().setRole (CoreRole::working);
+            }
             CHECK (sp->calls.load() == 5);
             int dropped = -1;
             const auto late = e.takeLateBlocks (&dropped);
@@ -23203,7 +23208,9 @@ int main()
                 CHECK (b.busy >= b.worst && b.plug >= b.worst && b.slowMix >= b.worst && b.mix >= b.slowMix - 0.01f && b.busy >= b.mix - 0.01f);
                 CHECK (b.jobs >= 1 && ! b.sideBySide && b.wait == 0.0f && b.pull == 0.0f);
                 const auto t = AudioEngine::describeLateBlock (b, "12:00:00", mix->name, "\"Slow\" on Main");
-                CHECK (t.contains ("(nothing playing)") && t.endsWith ("-> Most of it is ONE PLUG-IN: \"Slow\" on Main."));
+                CHECK (t.contains ("(nothing playing)") && t.contains ("-> Most of it is ONE PLUG-IN: \"Slow\" on Main."));
+                CHECK (b.workThreads == 7 && b.role == (int) CoreRole::playing && b.keptProcessors == CoreReservation::get().reservedLogicalProcessors());      // (4.10.0)
+                if (b.keptProcessors == 0) CHECK (t.endsWith ("Fermata's own background work then: a spectrogram picture, on 7 threads. CPU cores: none kept for the audio (playing)."));
             }
             CHECK (found == 1);
             CHECK (e.takeLateBlocks().empty());                                                  // read once
@@ -23219,6 +23226,116 @@ int main()
             const auto many = e.takeLateBlocks (&dropped);
             CHECK (many.size() == 32 && dropped == 8);
             dropped = -1; CHECK (e.takeLateBlocks (&dropped).empty() && dropped == 0);
+        }
+    } ();
+
+    SECTION ("4.10.0 the roles of the CPU cores: recording, playing, editing - when the cores are the audio's, how much of the rest the background work has; what was at work beside a late block; the whole-edit picture built side by side");
+    TEST_PART {
+        using S = CoreReservationSettings;
+        const int always = S::kAlways, armed = S::kArmed, recm = S::kRecMode;
+        // ---- why the cores are needed: playing is a reason of its own - when the setting says so, and after every reason to do with recording
+        CHECK (coresNeededWhy (armed, false, false, false, false, true, true) == CoresWhy::playing);
+        CHECK (coresNeededWhy (armed, false, false, false, false, true, false) == CoresWhy::none);          // (unticked: a playback shares the PC, as before 4.10.0)
+        CHECK (coresNeededWhy (armed, false, false, false, false, false, true) == CoresWhy::none);          // (nothing plays)
+        CHECK (coresNeededWhy (armed, false, false, false, false) == CoresWhy::none);                       // (a caller from before the roles)
+        CHECK (coresNeededWhy (recm, false, false, false, false, true, true) == CoresWhy::playing);
+        CHECK (coresNeededWhy (armed, true, false, false, false, true, true) == CoresWhy::armed && coresNeededWhy (recm, false, true, false, false, true, true) == CoresWhy::recMode);
+        CHECK (coresNeededWhy (armed, false, false, true, false, true, true) == CoresWhy::recording && coresNeededWhy (armed, false, false, false, true, true, true) == CoresWhy::pre);
+        CHECK (coresNeededWhy (always, false, false, false, false, true, true) == CoresWhy::always);
+        // ---- the role: recording before playing before editing
+        CHECK (coreRoleNow (armed, false, false, false, false, false) == CoreRole::working && coreRoleNow (armed, false, false, false, false, true) == CoreRole::playing);
+        CHECK (coreRoleNow (armed, true, false, false, false, true) == CoreRole::recording && coreRoleNow (armed, false, false, true, false, true) == CoreRole::recording);
+        CHECK (coreRoleNow (armed, false, false, false, true, false) == CoreRole::recording);                                                  // (Pre)
+        CHECK (coreRoleNow (recm, true, false, false, false, true) == CoreRole::playing && coreRoleNow (recm, true, false, false, false, false) == CoreRole::working);     // (armed, but it goes by Rec mode)
+        CHECK (coreRoleNow (recm, false, true, false, false, true) == CoreRole::recording);
+        CHECK (coreRoleNow (always, true, false, false, false, false) == CoreRole::recording && coreRoleNow (always, false, true, false, false, true) == CoreRole::playing);
+        // ---- the share of the other processors the background work has: all of them unless the cores are in force
+        {
+            S s;
+            CHECK (s.whilePlaying && s.workPlaying == 100 && s.workRecording == 50);
+            CHECK (coreWorkShare (s, CoreRole::recording, false) == 100 && coreWorkShare (s, CoreRole::playing, false) == 100);
+            CHECK (coreWorkShare (s, CoreRole::recording, true) == 50 && coreWorkShare (s, CoreRole::playing, true) == 100 && coreWorkShare (s, CoreRole::working, true) == 100);
+            s.workPlaying = 25; s.workRecording = 3;
+            CHECK (coreWorkShare (s, CoreRole::playing, true) == 25 && coreWorkShare (s, CoreRole::recording, true) == S::kWorkLeast);
+            s.workPlaying = 400; CHECK (coreWorkShare (s, CoreRole::playing, true) == 100);
+            S a, b; CHECK (a == b);
+            b.whilePlaying = false; CHECK (! (a == b)); b = a; b.workPlaying = 50; CHECK (! (a == b)); b = a; b.workRecording = 25; CHECK (! (a == b));
+        }
+        // ---- the threads the work may use: the studio PC (24 processors, 6 the audio's) - all 17 of the rest, three quarters, half, a quarter
+        {
+            using workers::threadsFor;
+            CHECK (threadsFor (40, 24, 6, 100) == 17 && threadsFor (40, 24, 6, 75) == 12 && threadsFor (40, 24, 6, 50) == 8 && threadsFor (40, 24, 6, 25) == 4);
+            CHECK (threadsFor (40, 24, 0, 50) == 11 && threadsFor (5, 24, 6, 50) == 5 && threadsFor (40, 24, 6) == 17);
+            CHECK (threadsFor (12, 4, 2, 10) == 1 && threadsFor (12, 24, 6, 0) == 1 && threadsFor (100, 64, 0, 50) == 31);       // never none; and the most is still 32
+        }
+        // ---- what is at work: counted while it lives, named by the piece of work that has a name
+        {
+            CHECK (workers::busyThreads() == 0 && workers::busyWhat() == nullptr);
+            {
+                const workers::Busy a ("a spectrogram picture", 5);
+                CHECK (workers::busyThreads() == 5 && juce::String (workers::busyWhat()) == "a spectrogram picture");
+                { const workers::Busy b (nullptr, 3); CHECK (workers::busyThreads() == 8 && juce::String (workers::busyWhat()) == "a spectrogram picture"); }
+                CHECK (workers::busyThreads() == 5);
+            }
+            CHECK (workers::busyThreads() == 0 && workers::busyWhat() == nullptr);
+            std::atomic<int> seen { 0 };
+            CHECK (workers::forEach (6, [&] (int) -> juce::String { seen = juce::jmax (seen.load(), workers::busyThreads()); return {}; }, [] { return false; }, 3).isEmpty());
+            CHECK (seen.load() == 3 && workers::busyThreads() == 0);                       // (workers::forEach counts its own threads)
+        }
+        // ---- the reservation knows the role (here, where no core can be kept, the work's share stays whole)
+        {
+            auto& cr = CoreReservation::get();
+            cr.setRole (CoreRole::playing);   CHECK (cr.role() == CoreRole::playing && cr.workSharePercent() == 100);
+            cr.setRole (CoreRole::recording); CHECK (cr.role() == CoreRole::recording && cr.workSharePercent() == 100);
+            cr.setRole (CoreRole::working);   CHECK (cr.role() == CoreRole::working);
+            if (! cr.supported()) { CHECK (cr.processorBusy().empty() && cr.plannedAudioCores().empty()); }
+        }
+        // ---- the late block's line says what it had for company
+        {
+            AudioEngine::LateBlock b;
+            b.busy = 17.0f; b.span = 10.7f; b.playSeconds = 4.8; b.jobs = 1; b.mix = 16.3f; b.slowMix = 16.3f; b.plug = 14.9f; b.worst = 7.4f; b.pull = 0.5f;
+            auto t = AudioEngine::describeLateBlock (b, "13:40:15", "Edit 1", "\"Verb\" on Send");
+            CHECK (t.endsWith ("-> Most of it is the plug-ins together; none stands out."));                                    // (a block without the 4.10.0 fields: as it was)
+            b.keptProcessors = 0; b.role = (int) CoreRole::playing; b.workThreads = 23; b.workWhat = "a spectrogram picture";
+            t = AudioEngine::describeLateBlock (b, "13:40:15", "Edit 1", "\"Verb\" on Send");
+            CHECK (t.endsWith ("none stands out. Fermata's own background work then: a spectrogram picture, on 23 threads. CPU cores: none kept for the audio (playing)."));
+            b.keptProcessors = 6; b.role = (int) CoreRole::recording; b.workThreads = 1; b.workWhat = nullptr;
+            t = AudioEngine::describeLateBlock (b, "13:40:15", "Edit 1", "\"Verb\" on Send");
+            CHECK (t.endsWith ("Fermata's own background work then: a fix tool's work, on 1 thread. CPU cores: 6 processors kept for the audio (recording)."));
+            b.keptProcessors = 0; b.role = 0; b.workThreads = 0;
+            t = AudioEngine::describeLateBlock (b, "13:40:15", "Edit 1", "\"Verb\" on Send");
+            CHECK (t.endsWith ("Fermata's own background work then: none. CPU cores: none kept for the audio (editing)."));
+        }
+        // ---- the picture of the whole edit, side by side: byte for byte the one made track after track; it can be called off
+        {
+            const double sr = 48000.0, secs = 300.0;
+            auto sound = [sr] (int track, juce::int64 start, int n, float* dst)
+            {
+                const double hz = 300.0 + 900.0 * (double) track, amp = 0.05 + 0.1 * (double) track;
+                for (int i = 0; i < n; ++i)
+                {
+                    const double t = (double) (start + i) / sr;
+                    dst[i] = (float) (amp * std::sin (2.0 * 3.14159265358979 * hz * t) * (0.5 + 0.5 * std::sin (0.7 * t + (double) track)));
+                }
+            };
+            SpectralPyramid one; one.setUp (sr, secs);
+            for (int t = 0; t < 4; ++t) CHECK (one.addTrack (0, one.levels[0].frames, [&sound, t] (juce::int64 s, int n, float* d) { sound (t, s, n, d); }, t == 0));
+            one.settle();
+            SpectralPyramid many; many.setUp (sr, secs);
+            std::atomic<int> readers { 0 }; std::atomic<float> last { 0.0f }; int threads = 0;
+            const auto err = many.addTracks (4, [&] { ++readers; return [&sound] (int t, juce::int64 s, int n, float* d) { sound (t, s, n, d); }; },
+                                             [&last] (float p) { if (p > last.load()) last = p; }, {}, &threads, 4);
+            many.settle();
+            CHECK (err.isEmpty() && threads == 4 && readers.load() >= 8 && std::abs (last.load() - 1.0f) < 1.0e-6f);       // (four threads at once, whatever this machine has)
+            CHECK (one.levels.size() == many.levels.size());
+            bool same = one.levels.size() == many.levels.size();
+            for (size_t k = 0; same && k < one.levels.size(); ++k) same = one.levels[k].db == many.levels[k].db;
+            CHECK (same);
+            bool heard = false; for (auto v : many.levels[0].db) if (v > 100) { heard = true; break; }
+            CHECK (heard);
+            SpectralPyramid off; off.setUp (sr, secs);
+            CHECK (off.addTracks (4, [&] { return [&sound] (int t, juce::int64 s, int n, float* d) { sound (t, s, n, d); }; }, {}, [] { return true; }) == "Cancelled.");
+            CHECK (many.addTracks (0, [&] { return [&sound] (int t, juce::int64 s, int n, float* d) { sound (t, s, n, d); }; }).isEmpty());      // (no tracks: nothing to do)
         }
     } ();
 

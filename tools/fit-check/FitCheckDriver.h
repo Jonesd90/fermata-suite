@@ -121,7 +121,8 @@ public:
         add ("hotkeys", [this] { if (app.showHotKeys) app.showHotKeys(); });
         add ("recmonitor", [this] { if (app.showRecordMonitor) app.showRecordMonitor(); });
         add ("bridge", [this] { if (app.showBridge) app.showBridge(); });
-        add ("cpucores", [this] { showCpuCoresPanel (app); });
+        add ("cpucores", [this] { CpuCoresPanel::previewCores = 12; showCpuCoresPanel (app); },       // (4.10.0: twelve made-up cores - a PC that cannot keep cores shows none)
+             { "Core 9", "Core 10", "Core 11", "Keep CPU cores for Fermata's audio" });                // (and switched on: the settings as they are when in use)
         add ("plugins", [this] { showPluginManager (app); });
         add ("samplerate", [this, M] { chooseProjectRate (app, "Project sample rate", "Which sample rate is this project?", 48000.0, "OK", true, [] (double) {}, M); });
         if (! take.isNull())

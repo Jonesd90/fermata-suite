@@ -143,6 +143,7 @@ inline DetailPicture render (const std::vector<std::vector<float>>& tracks, doub
     const size_t npx = (size_t) Wp * (size_t) H;
     std::atomic<int> nextTrack { 0 }, doneTracks { 0 }; std::atomic<bool> stop { false };
     const int nT = workers::threadsFor ((int) tracks.size());                  // (3.37.0: every core it may use - it stopped at 8)
+    const workers::Busy busyNow ("a spectrogram picture", nT);                 // (4.10.0: named, for the late-block line and the CPU cores window)
     std::vector<std::vector<float>> best ((size_t) nT);
     auto worker = [&] (int who)
     {

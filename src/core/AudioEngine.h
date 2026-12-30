@@ -486,6 +486,10 @@ public:
         float busy = 0, span = 0, pull = 0, mix = 0, wait = 0, slowMix = 0, plug = 0, worst = 0;
         int jobs = 0; bool sideBySide = false;
         const void* slowMixer = nullptr; const void* worstSlot = nullptr;
+        // 4.10.0: what else of Fermata's was at work at that moment (workers::Busy), and the cores: how many processors were the audio's
+        // (0: none kept) and the role the program was in (CoreRole) - so that a log line says whether a late block had company
+        int workThreads = 0; const char* workWhat = nullptr;
+        int keptProcessors = -1, role = 0;                        // (-1: not recorded - a block from before 4.10.0's fields, or a test's)
     };
     /** Message thread: the late blocks since the last call, oldest first; 'dropped': how many more there was no room to keep. */
     std::vector<LateBlock> takeLateBlocks (int* dropped = nullptr);

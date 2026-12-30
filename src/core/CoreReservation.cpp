@@ -376,7 +376,6 @@ struct CoreReservation::Impl
 
     void applyNow()
     {
-        fence.reset();
         plan = (current.enabled && available) ? makeCorePlan (coreList, current) : CorePlan();
         const bool wasActive = active, wasStandby = standby;
         standby = plan.valid && ! coresInForce (current.when, needed);      // 4.2.18: nothing needs the cores now - they are everybody's until something does
@@ -395,8 +394,41 @@ struct CoreReservation::Impl
         if (active || wasActive || standby || wasStandby) setPowerAndPriority (active, plan.valid);
         generation.fetch_add (1, std::memory_order_release);        // the audio callback moves itself at its next block
         applyToRegisteredThreads();
-        if (active && current.keepOthersOff)
-            fence = std::make_unique<Fence> (*this, std::vector<ULONG> (generalIds.begin(), generalIds.begin() + numGeneralIds));
+        // 4.10.0: the other programs are kept off the audio's cores for as long as the plan stands - in force OR standing by ("always trying to
+        // push windows background processes off"). It used to be only while the cores were in force, which with the cores now kept for every
+        // playback would have set every program free and fenced it in again at each Play and Stop (a sweep of all the PC's programs each time).
+        // Fermata's own work still has every core while they stand by. The fence is left running when its cores have not changed.
+        std::vector<ULONG> fenceIds;
+        if (plan.valid && current.keepOthersOff)
+            for (int l : plan.generalLogical) if (l >= 0 && (size_t) l < idOfLogical.size()) fenceIds.push_back (idOfLogical[(size_t) l]);
+        std::sort (fenceIds.begin(), fenceIds.end());
+        if (fenceIds.empty()) fence.reset();
+        else if (fence == nullptr || fence->ids != fenceIds) { fence.reset(); fence = std::make_unique<Fence> (*this, fenceIds); }
+    }
+
+    /** 4.10.0: how busy each logical processor was since the last call (percent), by the same call of Windows as measureLoad. */
+    std::vector<ProcPerf> lastPerf;
+    std::vector<double> busyNow()
+    {
+        if (ntQuerySystemInformation == nullptr) return {};
+        const size_t n = (size_t) GetActiveProcessorCount (ALL_PROCESSOR_GROUPS);
+        if (n == 0 || n > 64) return {};
+        std::vector<ProcPerf> b (n);
+        ULONG got = 0;
+        if (ntQuerySystemInformation (8 /* SystemProcessorPerformanceInformation */, b.data(), (ULONG) (n * sizeof (ProcPerf)), &got) != 0) return {};
+        std::vector<double> out;
+        if (lastPerf.size() == n)
+        {
+            out.assign (n, 0.0);
+            for (size_t i = 0; i < n; ++i)
+            {
+                const double total = (double) ((b[i].kernel - lastPerf[i].kernel) + (b[i].user - lastPerf[i].user));      // (kernel time includes the idle time)
+                const double idle = (double) (b[i].idle - lastPerf[i].idle);
+                out[i] = total > 0.0 ? juce::jlimit (0.0, 100.0, 100.0 * (total - idle) / total) : 0.0;
+            }
+        }
+        lastPerf = std::move (b);
+        return out;
     }
 
     std::vector<double> measureLoad (int ms) const
@@ -466,6 +498,31 @@ void CoreReservation::configure (const CoreReservationSettings& s)
     audioLogicalCount.store (0);
     plannedLogicalCount.store (0);
 #endif
+    refreshShare();
+}
+
+void CoreReservation::setRole (CoreRole r) noexcept
+{
+    if (roleNow.exchange ((int) r, std::memory_order_relaxed) != (int) r) refreshShare();
+}
+
+void CoreReservation::refreshShare() noexcept
+{
+    workShare.store (impl != nullptr ? coreWorkShare (impl->current, (CoreRole) roleNow.load (std::memory_order_relaxed), isActive.load()) : 100, std::memory_order_relaxed);
+}
+
+std::vector<double> CoreReservation::processorBusy()
+{
+#if FERMATA_CPU_WINDOWS
+    return impl->busyNow();
+#else
+    return {};
+#endif
+}
+
+std::vector<int> CoreReservation::plannedAudioCores() const
+{
+    return impl->plan.valid ? impl->plan.audioCores : std::vector<int>();
 }
 
 bool CoreReservation::setNeeded (bool needed, CoresWhy why)
@@ -486,11 +543,13 @@ juce::String CoreReservation::statusText() const
     if (! impl->plan.valid) return "Not in force: " + impl->plan.problem;
     juce::StringArray a;
     for (int c : impl->plan.audioCores) a.add (juce::String (c));
-    const juce::String whenText = juce::String (impl->current.when == CoreReservationSettings::kArmed ? "a track is armed" : "Rec mode is on") + " or Pre is on";      // (4.2.20: Pre)
+    const juce::String whenText = juce::String (impl->current.when == CoreReservationSettings::kArmed ? "a track is armed" : "Rec mode is on") + " or Pre is on"      // (4.2.20: Pre)
+                                + (impl->current.whilePlaying ? " or something plays" : "");                                                                        // (4.10.0)
+    const juce::String othersAlways = impl->current.keepOthersOff ? juce::String (" Other programs are asked to stay off ") + (a.size() == 1 ? "it" : "them") + " all the time." : juce::String();
     if (isStandby.load())                                                      // (4.2.18)
     {
         juce::String t = "Standing by: core " + juce::String (a.size() == 1 ? "" : "s ") + a.joinIntoString (", ") + (a.size() == 1 ? " is " : " are ")
-                       + "kept for the audio engine as soon as " + whenText + ". Until then everything - the fix tools, bounces, exports - has every core.";
+                       + "kept for the audio engine as soon as " + whenText + ". Until then everything in Fermata - the fix tools, pictures, bounces, exports - has every core." + othersAlways;
         if (impl->plan.warning.isNotEmpty()) t << "\n" << impl->plan.warning;
         return t;
     }

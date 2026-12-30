@@ -195,10 +195,11 @@ public:
                 {
                     saved.keepOthersOff = false;
                     saveCoreReservationSettings (*st, saved);
-                    juce::Logger::writeToLog ("CPU cores: this is a laptop, so the other programs are no longer kept off the audio cores (Audio settings > CPU cores to change it)");
+                    juce::Logger::writeToLog ("CPU cores: this is a laptop, so the other programs are no longer kept off the audio cores (Project > CPU cores to change it)");
                 }
                 st->saveIfNeeded();
             }
+            ctx->coresWhilePlaying = saved.whilePlaying;                        // (4.10.0: the roles - AppContext::updateCoreHold asks ten times a second)
             cr.setNeeded (coresNeededNow (saved.when, false, false, false));    // 4.2.18: nothing is armed and nothing records yet - cores kept "only while ..." start standing by (AppContext::updateCoreHold takes it from here)
             cr.configure (saved);                                                // the CPU cores kept for the audio (off unless switched on)
         }
@@ -1334,7 +1335,7 @@ private:
                         safe->note.setText ("Plug-in scan finished: " + juce::String (safe->app.plugins.getKnownPlugins().getNumTypes()) + " plug-ins known.", juce::dontSendNotification);
                 });
             };
-            cpuCores.setTooltip ("Keep some CPU cores for Fermata's audio only, so that other programs cannot interrupt a recording");
+            cpuCores.setTooltip ("The CPU cores window (also in the Project menu): which cores are the audio's, and what recording, playing and editing each keep");
             cpuCores.onClick = [this] { showCpuCoresPanel (app); };
             apply.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff1f7a46));
             setSize (680, 594);

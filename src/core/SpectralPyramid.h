@@ -1,5 +1,7 @@
 #pragma once
 #include "SpectralRepair.h"
+#include "Workers.h"
+#include <atomic>
 #include <cstdint>
 #include <functional>
 
@@ -79,6 +81,35 @@ struct SpectralPyramid
             }
         }
         return true;
+    }
+    /** 4.10.0 (asked for on 30 December 2026: "the rest of the resources spent on processing the visuals" - the picture of a 42-track edit
+        took 220 s on one thread): every track over the whole finest level at once, the frames cut into chunks that are worked on side by side
+        (workers::forEach: as many threads as the role the program is in allows). A frame's row is written by one thread only, and a frame
+        takes the LOUDER of the tracks whatever their order, so the picture is byte for byte the one addTrack makes track after track.
+        'makeReader()' is called once for each chunk, on the chunk's own thread, and returns read (track, start, n, dst) - what it opens is
+        that chunk's alone. 'progress' (0 .. 1) and 'cancelled' are called from any of the threads. 'threads': how many (the tests ask
+        for a number; otherwise what the role allows). Returns "" or why it stopped. */
+    template <typename MakeReader>
+    juce::String addTracks (int tracks, MakeReader makeReader, const std::function<void (float)>& progress = {}, const std::function<bool()>& cancelled = {}, int* threadsUsed = nullptr,
+                            int threads = -1)
+    {
+        if (levels.empty() || tracks <= 0) return {};
+        const int frames = levels[0].frames;
+        const int nT = threads > 0 ? threads : workers::threadsFor (1 << 20);
+        const int run = 256;                                                          // (addTrack reads in runs of this many frames)
+        const int chunkFrames = juce::jmax (run, (((frames + nT * 4 - 1) / (nT * 4)) + run - 1) / run * run);
+        const int chunks = (frames + chunkFrames - 1) / chunkFrames;
+        if (threadsUsed != nullptr) *threadsUsed = juce::jmin (nT, chunks);
+        std::atomic<int> done { 0 };
+        return workers::forEach (chunks, [&] (int c) -> juce::String
+        {
+            const int f0 = c * chunkFrames, f1 = juce::jmin (frames, f0 + chunkFrames);
+            auto read = makeReader();
+            for (int t = 0; t < tracks; ++t)
+                if (! addTrack (f0, f1, [&read, t] (juce::int64 start, int n, float* dst) { read (t, start, n, dst); }, t == 0, cancelled)) return "Cancelled.";
+            if (progress) progress ((float) (done.fetch_add (1) + 1) / (float) chunks);
+            return {};
+        }, [&cancelled] { return cancelled && cancelled(); }, nT);
     }
     /** Makes the coarser levels again from the finest, over the finest frames [f0, f1) (or everything). */
     void settle (int f0 = 0, int f1 = -1)

@@ -14,6 +14,7 @@
 #include "RecPrePanel.h"
 #include "TakeMatchPanel.h"
 #include "TakeListWindow.h"
+#include "CpuCoresPanel.h"
 
 namespace td
 {
@@ -1351,6 +1352,7 @@ void MainComponent::showProjectMenu()
     }
     m.addItem (24, "Post-fader slots (one more insert slot under every fader)", app.hasProject(), app.project.postFaderSlots);     // 3.40.0
     m.addItem (26, "Audio settings...");                                         // 3.76.0: out of the top row (asked for on 28 November 2026), into this menu
+    m.addItem (29, "CPU cores...");                                              // 4.10.0 (asked for on 30 December 2026): a window of its own - it was a key of Audio settings
     m.addSeparator();
     const auto workKey = app.lastWorkWindowKey ? app.lastWorkWindowKey() : juce::String();
     m.addItem (28, "Import a session recorded in another program (all its audio files, into take windows)...", app.hasProject());      // 4.7.0
@@ -1408,6 +1410,7 @@ void MainComponent::showProjectMenu()
             return;
         }
         if (r == 26) { if (app.showAudioSettings) app.showAudioSettings(); return; }
+        if (r == 29) { showCpuCoresPanel (app); return; }
         if (r == 11) { if (*picked >= 0) pickColour (*picked); return; }
         if (r == 20 || r == 21) { pickStyle (r - 20); return; }
         if (r == 12) { chooseBackupFolder(); return; }

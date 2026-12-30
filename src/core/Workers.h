@@ -17,16 +17,39 @@ namespace td::workers
     the audio just now (CoreReservationSettings::when: they stand by until a track is armed) gives the work 23. What is "reserved" is what is IN
     FORCE at this moment (CoreReservation::reservedLogicalProcessors): 0 while the cores stand by. */
 constexpr int kMostThreads = 32;
-inline int threadsFor (int items, int hardwareThreads, int reservedForAudio)
+/** 4.10.0: 'sharePercent' - the part of those processors the work may have in the role the program is in (CoreReservationSettings: the
+    roles): all of them while nothing plays, what the CPU cores window says while something plays or a track is armed. */
+inline int threadsFor (int items, int hardwareThreads, int reservedForAudio, int sharePercent = 100)
 {
     int n = hardwareThreads - std::max (0, reservedForAudio) - 1;
+    if (sharePercent < 100) n = (n * std::max (1, sharePercent)) / 100;
     n = std::max (1, std::min (n, kMostThreads));
     return std::max (1, std::min (std::max (0, items), n));
 }
 inline int threadsFor (int items)
 {
-    return threadsFor (items, (int) std::thread::hardware_concurrency(), CoreReservation::get().reservedLogicalProcessors());
+    return threadsFor (items, (int) std::thread::hardware_concurrency(), CoreReservation::get().reservedLogicalProcessors(), CoreReservation::get().workSharePercent());
 }
+
+/** 4.10.0: what heavy work of Fermata's own is running at this moment, and on how many threads - for the line the log writes about a late
+    block ("... Fermata's own work then: a spectrogram picture, on 17 threads") and for the CPU cores window. A Busy stands for one piece of
+    work for as long as it lives; 'what' is a string literal (it is read from the audio thread: nothing is copied, nothing locked) or null
+    for work that has no name of its own. Any thread. */
+inline std::atomic<int> busyThreadCount { 0 };
+inline std::atomic<const char*> busyLabel { nullptr };
+struct Busy
+{
+    Busy (const char* what, int threads) noexcept : n (std::max (0, threads))
+    {
+        busyThreadCount.fetch_add (n, std::memory_order_relaxed);
+        if (what != nullptr) busyLabel.store (what, std::memory_order_relaxed);
+    }
+    ~Busy() { if (busyThreadCount.fetch_sub (n, std::memory_order_relaxed) - n <= 0) busyLabel.store (nullptr, std::memory_order_relaxed); }
+    Busy (const Busy&) = delete; Busy& operator= (const Busy&) = delete;
+    int n;
+};
+inline int busyThreads() noexcept { return std::max (0, busyThreadCount.load (std::memory_order_relaxed)); }
+inline const char* busyWhat() noexcept { return busyLabel.load (std::memory_order_relaxed); }
 
 /** 3.30.1: the threads for 'items' pieces of work of about 'bytesPerItem' each: as threadsFor, but never so many that their working memory together
     would pass half of the machine's (a fix over a long area on many tracks: the memory is multiplied by the threads, and running out used to be a
@@ -52,6 +75,7 @@ inline juce::String forEach (int items, Fn fn, Cancelled cancelled, int threads 
 {
     if (items <= 0) return {};
     const int nT = threads > 0 ? std::min (threads, items) : threadsFor (items);
+    const Busy busy (nullptr, nT);                                           // (4.10.0: counted, for the late-block line and the CPU cores window)
     std::atomic<int> next { 0 }; std::atomic<bool> stop { false };
     std::mutex errLock; juce::String firstError;
     auto fail = [&] (const juce::String& err) { std::lock_guard<std::mutex> g (errLock); if (firstError.isEmpty()) firstError = err; stop = true; };
@@ -105,7 +129,10 @@ inline juce::String coresLine()
             : why == CoresWhy::recMode ? " while Rec mode is on"
             : why == CoresWhy::pre ? " while Pre is on - switch Pre off and they are this work's"
             : why == CoresWhy::recording ? " while a take records"
-            : " (Audio settings > CPU cores: they can be kept only while a track is armed)");
+            : why == CoresWhy::playing ? " while it plays - stop, and they are this work's"                    // (4.10.0)
+            : " (Project > CPU cores: they can be kept only while a track is armed or something plays)");
+        if (const int share = CoreReservation::get().workSharePercent(); share < 100)                          // (4.10.0: the role's share)
+            t << "; and this work has " << share << "% of the others just now (Project > CPU cores)";
     }
     return t;
 }

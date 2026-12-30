@@ -5,6 +5,7 @@
  #define FERMATA_VERSION_STRING "dev"      // (the program gets its number from CMakeLists.txt; the tests build without it)
 #endif
 #include "CoreReservation.h"
+#include "Workers.h"
 #include <algorithm>
 #include <cstring>
 
@@ -278,6 +279,8 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
                 r.pull = (float) ((double) blk.pull * perTick); r.mix = (float) ((double) blk.mix * perTick); r.wait = (float) ((double) blk.wait * perTick);
                 r.slowMix = (float) ((double) blk.slowMix * perTick); r.plug = (float) ((double) blk.plug * perTick); r.worst = (float) ((double) blk.worst * perTick);
                 r.jobs = blk.jobs; r.sideBySide = blk.sideBySide; r.slowMixer = blk.slowMixer; r.worstSlot = blk.worstSlot;
+                r.workThreads = workers::busyThreads(); r.workWhat = workers::busyWhat();              // (4.10.0: atomics, nothing else)
+                r.keptProcessors = reserved; r.role = (int) cores.role();
                 lateFifo.finishedWrite (1);
             }
         }
@@ -317,6 +320,14 @@ juce::String AudioEngine::describeLateBlock (const LateBlock& b, const juce::Str
     else if (b.mix >= 0.7f * busy)                           t << " -> The mixers took the time but their plug-ins did not: fermata's own mixing, or the thread running a mixer was held up (its processor given to something else for a moment).";
     else if (b.pull >= 0.5f * busy)                          t << " -> Most of it went on fetching the playback's audio.";
     else                                                     t << " -> Most of it is OUTSIDE the mixers and the playback: the audio thread itself was held up, or the work before the mixers (the inputs, a recording).";
+    if (b.keptProcessors >= 0)                               // 4.10.0: the company it had
+    {
+        t << " Fermata's own background work then: ";
+        if (b.workThreads > 0) t << (b.workWhat != nullptr ? b.workWhat : "a fix tool's work") << ", on " << b.workThreads << (b.workThreads == 1 ? " thread" : " threads");
+        else t << "none";
+        t << ". CPU cores: " << (b.keptProcessors > 0 ? juce::String (b.keptProcessors) + " processors kept for the audio" : juce::String ("none kept for the audio"))
+          << " (" << (b.role == (int) CoreRole::recording ? "recording" : b.role == (int) CoreRole::playing ? "playing" : "editing") << ").";
+    }
     return t;
 }
 

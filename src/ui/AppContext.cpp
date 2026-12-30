@@ -1132,6 +1132,8 @@ void AppContext::tellPluginsTheirChannels()
 void AppContext::tickLoad()
 {
     lastLoad = engine.takeLoadStats();
+    lateSession += lastLoad.late;                                                  // (4.10.0: for the CPU cores window)
+    lateRecent[lateRecentAt = (lateRecentAt + 1) % 60] = lastLoad.late;
     // 4.5.1 (asked for on 29 December 2026): every late block, and where its time went, as a line of its own - at most ten a minute, the rest counted
     {
         int dropped = 0;
@@ -1152,7 +1154,8 @@ void AppContext::tickLoad()
                     plugName = "\"" + s.getName() + "\" on " + channel + " (" + m.name + ")";
                     return true;
                 });
-            juce::Logger::writeToLog (AudioEngine::describeLateBlock (b, when.formatted ("%H:%M:%S"), mixerName, plugName));
+            lastLateLine = AudioEngine::describeLateBlock (b, when.formatted ("%H:%M:%S"), mixerName, plugName);      // (4.10.0: kept for the CPU cores window)
+            juce::Logger::writeToLog (lastLateLine);
         }
     }
     quietSeconds = engine.isRunning() && lastLoad.blocks == 0 ? quietSeconds + 1 : 0;      // (the main window's status line says so while recording: 3.1.5)
@@ -2469,8 +2472,20 @@ void AppContext::updateCoreHold (bool aboutToRecord)
     auto& cr = CoreReservation::get();
     bool armed = false;
     for (auto& t : project.tracks) if (t.isArmed()) { armed = true; break; }
-    const auto why = coresNeededWhy (cr.when(), armed, recModeOn, aboutToRecord || engine.isRecording(), sessionMode());      // (4.2.20: Pre holds them too, and why is kept)
-    if (cr.setNeeded (why != CoresWhy::none, why))
+    // 4.10.0, the roles (CoreReservationSettings): something plays - and for three seconds after it stops, so that stop-and-start, a loop
+    // that begins again, or a click on another place does not hand the cores back and take them again each time
+    const auto nowMs = juce::Time::getMillisecondCounter();
+    if (engine.isPlaying()) { coresPlayedAt = nowMs; coresPlayed = true; }
+    const bool playing = coresPlayed && (engine.isPlaying() || nowMs - coresPlayedAt < 3000u);
+    if (! playing) coresPlayed = false;
+    const bool recording = aboutToRecord || engine.isRecording();
+    const auto before = cr.why();
+    const auto why = coresNeededWhy (cr.when(), armed, recModeOn, recording, sessionMode(), playing, coresWhilePlaying);      // (4.2.20: Pre holds them too, and why is kept)
+    cr.setRole (coreRoleNow (cr.when(), armed, recModeOn, recording, sessionMode(), playing));
+    const bool changed = cr.setNeeded (why != CoresWhy::none, why);
+    // (the log gets a line when what is in force changes - but not at every Play and Stop: the late-block lines say what was in force)
+    const auto quiet = [] (CoresWhy w) { return w == CoresWhy::none || w == CoresWhy::playing; };
+    if (changed && ! (quiet (before) && quiet (why)))
         juce::Logger::writeToLog ("CPU cores: " + cr.statusText().replace ("\n", " "));
 }
 
