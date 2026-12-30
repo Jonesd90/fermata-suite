@@ -1503,6 +1503,61 @@ BusState* Project::encoderBus (const MixerState& m) const
     return nullptr;
 }
 
+Project::AtmosLayout Project::atmosLayout (MixerState& m) const
+{
+    AtmosLayout L;
+    auto* enc = encoderBus (m);
+    if (enc == nullptr) return L;
+    const auto& bed = surround::layout (immersive::kBedFormat);
+    for (auto& s : encoderSources (m))
+    {
+        AtmosFeed f; f.send = s.send;
+        const bool wide = (s.kind == NodeKind::IntBus && surround::isSurround (s.format)) || (s.kind == NodeKind::Track && s.channels > 2);
+        if (! wide)
+        {
+            if (s.bed) { f.kind = AtmosFeed::Kind::Bed; ++L.bedSources; L.feeds.push_back (std::move (f)); continue; }
+            const int ch = juce::jlimit (1, 2, s.channels);
+            f.kind = AtmosFeed::Kind::Object; f.firstObject = (int) L.objects.size(); f.objects = ch;
+            for (int c = 0; c < ch; ++c)
+            {
+                AtmosObject o;
+                o.name = s.name + (ch == 2 ? (c == 0 ? " L" : " R") : "");
+                o.binaural = binaural::cleanMode (s.send->binMode.load());
+                o.source = s.id; o.kind = s.kind; o.sourceChannels = ch; o.sourceChannel = c; o.send = s.send;
+                L.objects.push_back (std::move (o));
+            }
+            L.feeds.push_back (std::move (f));
+            continue;
+        }
+        // a surround bus (or a track wider than stereo, which lies channel for channel across the encoder bus's own speakers)
+        const auto format = s.kind == NodeKind::IntBus ? s.format : busFormat (m, enc->busId);
+        const auto& lay = surround::layout (surround::speakersOf (format));
+        int modes[kMaxBusChannels] = {};
+        immersive::bedRoomModes (format, m.dolby, modes);
+        f.kind = AtmosFeed::Kind::Bus; f.firstObject = (int) L.objects.size();
+        const int n = juce::jmin (s.channels, lay.count);
+        f.channelMap.assign ((size_t) s.channels, -1);
+        for (int c = 0; c < n; ++c)
+        {
+            auto spk = lay.spk[c];
+            if (spk == surround::Spk::Ls) spk = surround::Spk::Lss;           // (a 5.1 layout's surrounds: the bed's side surrounds, as a 5.1 mix is played in a 7.1 room)
+            if (spk == surround::Spk::Rs) spk = surround::Spk::Rss;
+            if (const int b = bed.indexOf (spk); b >= 0) { f.channelMap[(size_t) c] = b; continue; }
+            if (surround::info (spk).phones) continue;
+            AtmosObject o;
+            o.name = s.name + " " + surround::info (spk).shortName;
+            o.binaural = modes[c]; o.fixed = true;
+            const auto& i = surround::info (spk); o.x = i.x; o.y = i.y; o.z = i.z;
+            o.source = s.id; o.kind = s.kind; o.sourceChannels = s.channels; o.sourceChannel = c; o.send = s.send;
+            f.channelMap[(size_t) c] = AtmosLayout::kBedChannels + (int) L.objects.size();
+            L.objects.push_back (std::move (o));
+            ++f.objects;
+        }
+        L.feeds.push_back (std::move (f));
+    }
+    return L;
+}
+
 std::vector<Project::EncoderSource> Project::encoderSources (MixerState& m) const
 {
     std::vector<EncoderSource> out;

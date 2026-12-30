@@ -50,6 +50,7 @@
 #include "../src/core/ScreenLayout.h"
 #include "../src/core/Workers.h"
 #include "../src/core/AdmWriter.h"
+#include "../src/core/DolbyMetadata.h"
 #include <stdexcept>
 #include "../src/core/Tuning.h"
 #include "../src/core/PitchPipe.h"
@@ -19097,6 +19098,7 @@ int main()
             ed.insertRegion (r);
             mp.mastering.sync (mp.edits);
             mp.mastering.vm.folder = tmp.getChildFile ("master2").getFullPathName();
+            mp.mastering.atmos.source = AtmosExportSettings::kFromBuses;                                // (4.5.0: the ticked buses, as 3.40.0 - a new project writes its immersive mixes)
             mp.mastering.atmos.busIds = { bed, verb };                                                  // (the file's order follows the project's buses: Verb first)
             mp.mastering.atmos.folder = tmp.getChildFile ("atmos").getFullPathName();
             mp.mastering.atmos.lfeHz = 120.0f;
@@ -19189,7 +19191,7 @@ int main()
             ed.insertRegion (r);
             sp.mastering.sync (sp.edits);
             sp.mastering.vm.folder = tmp.getChildFile ("master-only").getFullPathName();
-            sp.mastering.atmos.busIds = { bed };
+            sp.mastering.atmos.busIds = { bed }; sp.mastering.atmos.source = AtmosExportSettings::kFromBuses;
             sp.mastering.atmos.folder = tmp.getChildFile ("atmos-only").getFullPathName();
             MasterJobSpec fs;
             CHECK (makeFilesSpec (sp, sp.mastering, fs).contains ("nothing to render"));                // (the stereo master: as before)
@@ -22324,6 +22326,387 @@ int main()
                 CHECK (g.downmix51 == immersive::Down51LoRo && g.downmix20 == immersive::Down20LoRo);
                 CHECK (g.trims[immersive::Trim51].manual && g.trims[immersive::Trim51].surroundDb == -9.0f && g.trims[immersive::Trim51].heightDb == 0.0f && g.trims[immersive::Trim51].overhead == 1.0f);
                 CHECK (! g.trims[immersive::Trim71].manual && g.bedModes[0] == binaural::Far && g.bedModes[1] == binaural::Mid && g.bedModes[2] == binaural::Mid && g.bedModes[3] == binaural::Off && g.bedModes[4] == binaural::Mid);
+            }
+        }
+    } ();
+
+    SECTION ("4.5.0 the immersive mix, build 3: Dolby's metadata chunk written and read back; an ADM file with objects of their own that move; the limiter's gains never above what is needed; where an object is in the 5.1 re-render");
+    TEST_PART {
+        // ---- Dolby's own chunk (dbmd): everything set comes back; its three segments are sized and summed as the chunk's own rules say
+        {
+            dbmd::Settings s;
+            s.tool = "fermata"; s.versionMajor = 4; s.versionMinor = 5; s.versionPatch = 0;
+            s.warpMode = dbmd::WarpProLogicIIx; s.downmix5to2 = dbmd::DownLtRtProLogicII; s.phase90 = true;
+            s.trims[dbmd::Trim51].automatic = false; s.trims[dbmd::Trim51].surroundDb = -3.0f; s.trims[dbmd::Trim51].heightDb = -6.75f;
+            s.trims[dbmd::Trim51].overheadBalance = 0.5f; s.trims[dbmd::Trim51].listenerBalance = -0.25f;
+            s.trims[dbmd::Trim714].automatic = false; s.trims[dbmd::Trim714].centreDb = -1.5f;
+            for (int i = 0; i < 13; ++i) s.renderModes.push_back (i == 3 ? dbmd::ModeOff : i < 3 ? dbmd::ModeNear : i < 10 ? dbmd::ModeMid : dbmd::ModeFar);
+            const auto mb = dbmd::build (s);
+            const auto* b = static_cast<const juce::uint8*> (mb.getData());
+            CHECK (mb.getSize() > 300 && b[0] == 6 && b[1] == 0 && b[2] == 0 && b[3] == 1);                  // version 1.0.0.6
+            // the segments, one after another: 7 (96 bytes), 9 (248), 10 (7 + 9 x 15 + 2 for every channel), then the end
+            size_t at = 4; std::vector<int> ids, sizes;
+            while (at < mb.getSize() && b[at] != 0) { const int len = b[at + 1] | (b[at + 2] << 8); ids.push_back (b[at]); sizes.push_back (len); at += 3 + (size_t) len + 1; }
+            CHECK (ids == std::vector<int> ({ 7, 9, 10 }) && sizes == std::vector<int> ({ 96, 248, 7 + 9 * 15 + 2 * 13 }) && at == mb.getSize() - 1);
+            dbmd::Settings r; juce::String why;
+            CHECK (dbmd::parse (mb.getData(), mb.getSize(), r, why));
+            CHECK (r.tool == "fermata" && r.createdWith == "Created with fermata" && r.versionMajor == 4 && r.versionMinor == 5 && r.framesPerSecond == 2);
+            CHECK (r.warpMode == dbmd::WarpProLogicIIx && r.downmix5to2 == dbmd::DownLtRtProLogicII && r.phase90);
+            CHECK (! r.trims[dbmd::Trim51].automatic && r.trims[dbmd::Trim51].surroundDb == -3.0f && r.trims[dbmd::Trim51].heightDb == -6.75f
+                   && std::abs (r.trims[dbmd::Trim51].overheadBalance - 0.5f) < 0.005f && std::abs (r.trims[dbmd::Trim51].listenerBalance + 0.25f) < 0.005f);
+            CHECK (r.trims[dbmd::Trim20].automatic && r.trims[dbmd::Trim712].automatic && ! r.trims[dbmd::Trim714].automatic && r.trims[dbmd::Trim714].centreDb == -1.5f);
+            CHECK (r.renderModes == s.renderModes);
+            // one byte changed: the checksum says so; cut short: refused
+            juce::MemoryBlock bad (mb); static_cast<juce::uint8*> (bad.getData())[120] ^= 0x10;
+            CHECK (! dbmd::parse (bad.getData(), bad.getSize(), r, why) && why.contains ("checksum"));
+            CHECK (! dbmd::parse (mb.getData(), mb.getSize() - 40, r, why) && ! dbmd::parse (mb.getData(), 3, r, why));
+            // the defaults: Lo/Ro twice, every trim automatic
+            const auto plain = dbmd::build (dbmd::Settings());
+            CHECK (dbmd::parse (plain.getData(), plain.getSize(), r, why) && r.warpMode == dbmd::WarpLoRo && r.downmix5to2 == dbmd::DownLoRo && ! r.phase90 && r.renderModes.empty());
+            for (auto& t : r.trims) CHECK (t.automatic);
+        }
+        // ---- an ADM description with objects of their own
+        {
+            adm::Description d;
+            d.beds.push_back ({ "Bed", BusFormat::S712 });
+            adm::Object still; still.name = "Still"; still.blocks.push_back ({ 0, -1.0f, 1.0f, 0.0f, 0.0f });
+            adm::Object mover; mover.name = "Mover & Co";
+            mover.blocks.push_back ({ 0, -1.0f, 1.0f, 0.0f, 0.0f }); mover.blocks.push_back ({ 12000, 0.0f, 0.5f, 0.5f, 0.25f }); mover.blocks.push_back ({ 36000, 1.0f, -1.0f, 1.0f, 0.0f });
+            d.objects = { still, mover };
+            d.frames = 48000; d.sampleRate = 48000.0; d.programmeName = "Piece";
+            CHECK (adm::check (d).isEmpty() && d.totalTracks() == 12);
+            auto x = juce::XmlDocument::parse (adm::buildAxml (d));
+            CHECK (x != nullptr);
+            if (x != nullptr)
+            {
+                auto* afe = x->getChildByName ("coreMetadata")->getChildByName ("format")->getChildByName ("audioFormatExtended");
+                int objects = 0, bedChannels = 0, objectChannels = 0, uids = 0;
+                for (auto* e : afe->getChildIterator())
+                {
+                    if (e->hasTagName ("audioObject")) ++objects;
+                    if (e->hasTagName ("audioTrackUID")) ++uids;
+                    if (! e->hasTagName ("audioChannelFormat")) continue;
+                    if (e->getStringAttribute ("typeDefinition") == "DirectSpeakers") { ++bedChannels; continue; }
+                    ++objectChannels;
+                    const bool isMover = e->getStringAttribute ("audioChannelFormatName") == "Mover &amp; Co" || e->getStringAttribute ("audioChannelFormatName") == "Mover & Co";
+                    int blocks = 0; juce::StringArray jumps, rtimes, durs; bool sized = false, lastHasZ = false;
+                    for (auto* bk : e->getChildWithTagNameIterator ("audioBlockFormat"))
+                    {
+                        ++blocks; rtimes.add (bk->getStringAttribute ("rtime")); durs.add (bk->getStringAttribute ("duration"));
+                        CHECK (bk->getChildByName ("cartesian") != nullptr && bk->getChildByName ("cartesian")->getAllSubText() == "1");
+                        jumps.add (bk->getChildByName ("jumpPosition")->getStringAttribute ("interpolationLength"));
+                        sized = sized || (bk->getChildByName ("width") != nullptr && bk->getChildByName ("depth") != nullptr && bk->getChildByName ("height") != nullptr);
+                        lastHasZ = false; for (auto* ps : bk->getChildWithTagNameIterator ("position")) if (ps->getStringAttribute ("coordinate") == "Z") lastHasZ = true;
+                        CHECK (bk->getStringAttribute ("audioBlockFormatID").endsWith (juce::String::toHexString (blocks).paddedLeft ('0', 8)));
+                    }
+                    if (isMover)
+                    {
+                        CHECK (blocks == 3 && rtimes[0] == "00:00:00.00000" && durs[0] == "00:00:00.25000" && rtimes[1] == "00:00:00.25000" && durs[1] == "00:00:00.50000" && rtimes[2] == "00:00:00.75000" && durs[2] == "00:00:00.25000");
+                        CHECK (jumps[0] == "0.000000" && jumps[1] == "0.005208" && jumps[2] == "0.005208" && sized && lastHasZ);
+                    }
+                    else CHECK (blocks == 1 && durs[0] == "00:00:01.00000" && ! sized && ! lastHasZ);
+                }
+                CHECK (objects == 3 && bedChannels == 10 && objectChannels == 2 && uids == 12);
+            }
+            CHECK (adm::buildChna (d).getSize() == (size_t) 4 + 12 * 40);
+            // what is refused: moves out of order, a move past the end, no position at the start, too many objects
+            auto wrong = d; wrong.objects[1].blocks[2].start = 12000; CHECK (adm::check (wrong).isNotEmpty());
+            wrong = d; wrong.objects[1].blocks[2].start = 48000; CHECK (adm::check (wrong).isNotEmpty());
+            wrong = d; wrong.objects[0].blocks[0].start = 5; CHECK (adm::check (wrong).isNotEmpty());
+            wrong = d; wrong.objects.assign (119, still); CHECK (adm::check (wrong).contains ("118"));
+            wrong = d; wrong.objects.assign (118, still); CHECK (adm::check (wrong).isEmpty() && wrong.totalTracks() == 128);
+            // written: the chunks in Dolby's order, Dolby's own last, whole
+            d.dbmd = dbmd::build (dbmd::Settings());
+            const auto f = tmp.getChildFile ("adm-objects.wav");
+            {
+                adm::FileWriter w (f, d, false);
+                juce::AudioBuffer<float> buf (12, 48000); buf.clear();
+                for (int i = 0; i < 48000; ++i) buf.setSample (11, i, 0.25f);
+                std::vector<const float*> ptr; for (int c = 0; c < 12; ++c) ptr.push_back (buf.getReadPointer (c));
+                CHECK (w.ok() && w.write (ptr.data(), 48000) && w.finish());
+            }
+            juce::MemoryBlock mb; CHECK (f.loadFileAsData (mb));
+            const auto* b = static_cast<const juce::uint8*> (mb.getData());
+            auto u32 = [&b] (size_t at) { return (juce::uint32) b[at] | ((juce::uint32) b[at + 1] << 8) | ((juce::uint32) b[at + 2] << 16) | ((juce::uint32) b[at + 3] << 24); };
+            juce::StringArray order; size_t pos = 12, dbmdAt = 0, dbmdLen = 0;
+            while (pos + 8 <= mb.getSize()) { const auto id = juce::String::fromUTF8 ((const char*) b + pos, 4); const auto len = u32 (pos + 4); order.add (id); if (id == "dbmd") { dbmdAt = pos + 8; dbmdLen = len; } pos += 8 + len + (len & 1); }
+            CHECK (pos == mb.getSize() && order.joinIntoString (",") == "JUNK,fmt ,data,axml,chna,dbmd" && u32 (4) == mb.getSize() - 8);
+            dbmd::Settings back; juce::String why;
+            CHECK (dbmdLen == d.dbmd.getSize() && dbmd::parse (b + dbmdAt, dbmdLen, back, why));
+        }
+        // ---- the limiter: one gain for every cell, never above what that cell and its neighbours need; untouched where nothing is over
+        {
+            const float ceiling = 0.8912509f;                                                            // -1 dB
+            std::vector<float> quiet (2000, 0.5f);
+            for (float g : atmoslimit::gains (quiet, ceiling, 48000.0)) CHECK (g == 1.0f);
+            juce::Random rng (3);
+            std::vector<float> pk (6000, 0.3f);
+            for (auto& v : pk) v = 0.2f + 0.6f * rng.nextFloat();
+            for (int k = 0; k < 40; ++k) pk[(size_t) rng.nextInt (6000)] = 1.0f + rng.nextFloat();          // some cells over, up to 6 dB
+            pk[3000] = 4.0f; pk[3001] = 3.5f;
+            const auto g = atmoslimit::gains (pk, ceiling, 48000.0);
+            CHECK (g.size() == pk.size());
+            bool safe = true, glides = true, lets = false;
+            for (int c = 0; c < 6000; ++c)
+            {
+                for (int u = juce::jmax (0, c - 1); u <= juce::jmin (5999, c + 1); ++u) safe = safe && g[(size_t) c] * pk[(size_t) u] <= ceiling * 1.0001f;
+                for (int sIn = 0; sIn < atmoslimit::kCell; sIn += 5) glides = glides && atmoslimit::gainAt (g, (juce::int64) c * atmoslimit::kCell + sIn) * pk[(size_t) c] <= ceiling * 1.0001f;
+                if (c > 0) glides = glides && std::abs (g[(size_t) c] - g[(size_t) c - 1]) < 0.2f;      // (no jumps)
+                lets = lets || g[(size_t) c] > 0.999f;
+            }
+            CHECK (safe && glides && lets && g[3000] <= ceiling / 4.0f * 1.0001f);
+            CHECK (atmoslimit::gainAt ({}, 100) == 1.0f && atmoslimit::gainAt (g, 6000 * atmoslimit::kCell + 99) == g.back());
+        }
+        // ---- where an object is in the 5.1 re-render, by the mix's 5.1 downmix
+        {
+            immersive::DolbySettings d; float g[6];
+            atmosObjectGains51 (-1.0f, 1.0f, 0.0f, 0.0f, d, g);  CHECK (std::abs (g[0] - 1.0f) < 1.0e-5f && g[1] == 0.0f && g[4] == 0.0f);
+            atmosObjectGains51 (-1.0f, -1.0f, 0.0f, 0.0f, d, g); CHECK (std::abs (g[4] - 1.0f) < 1.0e-5f && g[5] == 0.0f && g[0] == 0.0f);
+            d.downmix51 = immersive::Down51ProLogicIIx;
+            atmosObjectGains51 (-1.0f, -1.0f, 0.0f, 0.0f, d, g); CHECK (std::abs (g[4] - 0.8710f) < 1.0e-4f && std::abs (g[5] - 0.4898f) < 1.0e-4f);
+            d.downmix51 = immersive::Down51Direct;
+            atmosObjectGains51 (-1.0f, 0.0f, 0.0f, 0.0f, d, g);  CHECK (std::abs (g[0] - 0.7071f) < 1.0e-4f && std::abs (g[4] - 0.7071f) < 1.0e-4f);
+            d.downmix51 = immersive::Down51DirectRoom;
+            atmosObjectGains51 (-1.0f, 0.0f, 0.0f, 0.0f, d, g);  CHECK (g[0] == 0.0f && std::abs (g[4] - 1.0f) < 1.0e-5f);
+        }
+    } ();
+
+    SECTION ("4.5.0 the immersive mix, build 3: the Dolby Atmos file of an immersive mix - a 7.1.2 bed and every object with its own sound and its moves; a surround bus as bed and fixed objects; Dolby's settings in it; the level, the limiter, the silence before and after, the stereo preview; the Virtual Master's file the same length");
+    TEST_PART {
+        using namespace td::surround;
+        Project q;
+        q.projectFile = tmp.getChildFile ("AtmosMix").getChildFile ("AtmosMix.fermata");
+        q.setInputCount (2); q.setOutputCount (16);
+        q.tracks.clear(); q.retireAllMixers();
+        const auto spot = q.addTrack ("Spot", TrackFormat::Mono, 0).id;
+        const auto pair = q.addTrack ("Pair", TrackFormat::Stereo, 1).id;
+        const auto amb  = q.addTrack ("Amb", TrackFormat::Mono, 2).id;
+        const auto verb = q.addBus ("Verb", false).id;
+        const auto out  = q.addBus ("Out", true).id;
+        q.addMixer ("Processing");
+        for (auto& t : q.tracks) { t.setArmed (false); t.setMonitor (Monitor::Session); }
+        const auto srcSpot = makeConstWav (tmp.getChildFile ("mixsrc-spot.wav"), 0.5, 4);
+        const auto srcPair = [&]
+        {
+            const auto f = tmp.getChildFile ("mixsrc-pair.wav");
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
+            auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (48000.0).withNumChannels (2).withBitsPerSample (24));
+            juce::AudioBuffer<float> b (2, 48000);
+            for (int i = 0; i < 48000; ++i) { b.setSample (0, i, 0.25f); b.setSample (1, i, 0.25f); }
+            for (int k = 0; k < 4; ++k) w->writeFromAudioSampleBuffer (b, 0, 48000);
+            w.reset();
+            return f;
+        }();
+        const auto srcAmb  = makeConstWav (tmp.getChildFile ("mixsrc-amb.wav"), 0.125, 4);
+        auto& ed = q.addEdit ("Kyrie", juce::Uuid::null());
+        const auto eid = ed.id;
+        {
+            EditRegion r; r.windowId = juce::Uuid::null(); r.takeId = juce::Uuid(); r.srcIn = 100; r.srcOut = 48100; r.sampleRate = 48000.0; r.takeName = "001 - Kyrie"; r.sourceLength = 192000;
+            RegionFile a; a.trackId = spot; a.trackName = "Spot"; a.file = srcSpot; r.files.push_back (a);
+            RegionFile b; b.trackId = pair; b.trackName = "Pair"; b.file = srcPair; r.files.push_back (b);
+            RegionFile c; c.trackId = amb; c.trackName = "Amb"; c.file = srcAmb; r.files.push_back (c);
+            ed.insertRegion (r);
+        }
+        auto* m = q.mixerOfEdit (eid);
+        CHECK (m != nullptr);
+        if (m == nullptr) return;
+        m->busFor (out)->isMain.set (true); m->busFor (out)->outFirst.store (0);
+        for (auto id : { spot, pair, amb }) { auto* st = m->stripFor (id); st->gainDb.set (0.0f); st->mute.set (false); st->outOn.set (true); }
+        q.mastering.sync (q.edits);
+        q.mastering.vm.folder = tmp.getChildFile ("mix-master").getFullPathName();
+        q.mastering.atmos.folder = tmp.getChildFile ("mix-atmos").getFullPathName();
+        // no immersive mix yet: the export says so, by name
+        {
+            AtmosJobSpec spec;
+            const auto err = makeAtmosSpec (q, q.mastering, spec);
+            CHECK (err.contains ("Kyrie") && err.contains ("immersive mix"));
+        }
+        CHECK (q.generateImmersiveMix (eid, BusFormat::S714).isEmpty());
+        // the mix: the spot an OBJECT that moves from the left wall to the right over the piece (a lane), at -6 dB; the pair in the BED, front left
+        // and right; the ambience through a 7.1.4 Int Bus, at its top front left; the encoder bus's own fader at -6 dB
+        auto* sSpot = m->stripFor (spot); auto* sPair = m->stripFor (pair); auto* sAmb = m->stripFor (amb);
+        sSpot->gainDb.set (-6.0206f);
+        sSpot->outSend.panFollow.set (false); sSpot->outSend.panY.set (0.0f); sSpot->outSend.binMode.store (binaural::Near);
+        { auto& lane = q.findEdit (eid)->addLane (spot, autoparam::posX, juce::Uuid::null()); AutoPoint a; a.time = ed.audibleStart(); a.value = -1.0f; AutoPoint b; b.time = ed.audibleEnd(); b.value = 1.0f; lane.pts = { a, b }; }
+        sPair->outSend.bed.set (true);
+        CHECK (q.setMixBusFormat (*m, verb, BusFormat::S714));
+        sAmb->outOn.set (false);
+        CHECK (q.setSendLevel (*m, amb, verb, 0.0f) != SendResult::Refused);
+        { auto* sd = sAmb->sends.find (verb); sd->panFollow.set (false); sd->panX.set (-1.0f); sd->panY.set (1.0f); sd->panZ.set (1.0f); }
+        m->busFor (verb)->outOn.set (true); m->busFor (verb)->gainDb.set (0.0f); m->busFor (verb)->mute.set (false);
+        m->busFor (out)->gainDb.set (-6.0206f);
+        m->dolby.bedModes[8] = binaural::Far; m->dolby.bedModes[9] = binaural::Far; m->dolby.downmix20 = immersive::Down20LtRt;
+        m->dolby.trims[immersive::Trim51].manual = true; m->dolby.trims[immersive::Trim51].surroundDb = -3.0f;
+        // what the file will hold: the spot (1 object), the bus's four tops (4 fixed objects); the pair is in the bed
+        {
+            const auto lay = q.atmosLayout (*m);
+            CHECK (lay.channels() == 15 && lay.objects.size() == 5 && lay.bedSources == 1 && lay.feeds.size() == 3);
+            CHECK (lay.objects[0].name == "Spot" && ! lay.objects[0].fixed && lay.objects[0].binaural == binaural::Near);
+            CHECK (lay.objects[1].name == "Verb Ltf" && lay.objects[1].fixed && lay.objects[1].x == -1.0f && lay.objects[1].y == 1.0f && lay.objects[1].z == 1.0f && lay.objects[1].binaural == binaural::Far);
+            CHECK (lay.objects[4].name == "Verb Rtr");
+        }
+        const auto frames = masterLengthSamples (*q.findEdit (eid), 0.0);
+        auto readFile = [&] (const juce::File& f, juce::MemoryBlock& mb, size_t& dataAt, int& channels, juce::String& axml, juce::MemoryBlock& dolby) -> bool
+        {
+            if (! f.loadFileAsData (mb)) return false;
+            const auto* b = static_cast<const juce::uint8*> (mb.getData());
+            auto u32 = [&b] (size_t at) { return (juce::uint32) b[at] | ((juce::uint32) b[at + 1] << 8) | ((juce::uint32) b[at + 2] << 16) | ((juce::uint32) b[at + 3] << 24); };
+            size_t pos = 12; dataAt = 0; channels = 0;
+            while (pos + 8 <= mb.getSize())
+            {
+                const auto id = juce::String::fromUTF8 ((const char*) b + pos, 4); const auto len = u32 (pos + 4);
+                if (id == "data") dataAt = pos + 8;
+                if (id == "fmt ") channels = b[pos + 8 + 2];
+                if (id == "axml") axml = juce::String::fromUTF8 ((const char*) b + pos + 8, (int) len);
+                if (id == "dbmd") dolby = juce::MemoryBlock (b + pos + 8, len);
+                pos += 8 + len + (len & 1);
+            }
+            return dataAt > 0 && pos == mb.getSize();
+        };
+        auto sampleOf = [] (const juce::MemoryBlock& mb, size_t dataAt, int channels, int track, juce::int64 frame)
+        {
+            const auto* b = static_cast<const juce::uint8*> (mb.getData());
+            const size_t at = dataAt + ((size_t) frame * (size_t) channels + (size_t) track) * 3;
+            const int v = (int) b[at] | ((int) b[at + 1] << 8) | ((int) ((juce::int8) b[at + 2]) * 65536);
+            return (float) v / 8388608.0f;
+        };
+        // ---- the export, as it is
+        {
+            AtmosJobSpec spec;
+            CHECK (makeAtmosSpec (q, q.mastering, spec).isEmpty());
+            CHECK (spec.fromMix && spec.ownMixers && spec.items.size() == 1 && spec.writeDolby && ! spec.limit);
+            spec.toolVersion = "4.5.0";
+            AtmosExportJob job (q, spec, nullptr, false);
+            auto res = job.execute();
+            if (res.error.isNotEmpty()) std::printf ("  the Atmos export said: %s\n", res.error.toRawUTF8());
+            CHECK (res.error.isEmpty() && res.files.size() == 1 && res.channels == 15 && res.fileObjects.size() == 1 && res.fileObjects[0] == 5 && res.wroteDolby);
+            CHECK (res.frames.size() == 1 && res.frames[0] == frames && res.lufs.size() == 1 && res.truePeakDb.size() == 1 && res.limitedDb[0] == 0.0);
+            if (res.files.size() == 1)
+            {
+                juce::MemoryBlock mb, dolby; size_t dataAt = 0; int ch = 0; juce::String axml;
+                CHECK (readFile (juce::File (res.files[0]), mb, dataAt, ch, axml, dolby) && ch == 15);
+                const juce::int64 mid = frames / 2;
+                const auto& bed = layout (BusFormat::S712);
+                // the bed: the pair on L and R (0.25, the encoder bus's fader on it: 0.125); nothing in the centre; the bus's sound is not in it
+                CHECK (std::abs (sampleOf (mb, dataAt, ch, bed.indexOf (Spk::L), mid) - 0.125f) < 0.002f && std::abs (sampleOf (mb, dataAt, ch, bed.indexOf (Spk::R), mid) - 0.125f) < 0.002f);
+                for (int c = 2; c < 10; ++c) CHECK (std::abs (sampleOf (mb, dataAt, ch, c, mid)) < 0.001f);
+                // the spot's own channel: its sound at its fader (0.25) and the bus's (0.125) - not panned: the place is in the description
+                CHECK (std::abs (sampleOf (mb, dataAt, ch, 10, mid) - 0.125f) < 0.002f && std::abs (sampleOf (mb, dataAt, ch, 10, frames / 8) - 0.125f) < 0.002f);
+                // the bus's top front left: the ambience (0.125 x the bus's fader: 0.0625); its other three tops silent
+                CHECK (std::abs (sampleOf (mb, dataAt, ch, 11, mid) - 0.0625f) < 0.002f);
+                for (int c = 12; c < 15; ++c) CHECK (std::abs (sampleOf (mb, dataAt, ch, c, mid)) < 0.001f);
+                // the description: the spot moves from left to right (many blocks, X rising from -1), the bus's tops stay
+                auto x = juce::XmlDocument::parse (axml);
+                CHECK (x != nullptr);
+                if (x != nullptr)
+                {
+                    auto* afe = x->getChildByName ("coreMetadata")->getChildByName ("format")->getChildByName ("audioFormatExtended");
+                    int spotBlocks = 0, fixedBlocks = 0; double firstX = 9.0, lastX = -9.0, prevX = -9.0; bool rising = true; juce::StringArray names;
+                    for (auto* e : afe->getChildWithTagNameIterator ("audioChannelFormat"))
+                    {
+                        if (e->getStringAttribute ("typeDefinition") != "Objects") continue;
+                        names.add (e->getStringAttribute ("audioChannelFormatName"));
+                        for (auto* bk : e->getChildWithTagNameIterator ("audioBlockFormat"))
+                        {
+                            if (names.size() > 1) { ++fixedBlocks; continue; }
+                            ++spotBlocks;
+                            for (auto* ps : bk->getChildWithTagNameIterator ("position"))
+                                if (ps->getStringAttribute ("coordinate") == "X") { const double v = ps->getAllSubText().getDoubleValue(); if (spotBlocks == 1) firstX = v; rising = rising && v >= prevX; prevX = v; lastX = v; }
+                        }
+                    }
+                    CHECK (names.size() == 5 && names[0] == "Spot" && names[1] == "Verb Ltf" && fixedBlocks == 4);
+                    CHECK (spotBlocks > 20 && spotBlocks <= 52 && std::abs (firstX + 1.0) < 0.02 && lastX > 0.9 && rising);           // (a move every 20 ms at the closest: a second of it)
+                }
+                // Dolby's own settings: there, and they are the mix's
+                dbmd::Settings ds; juce::String why;
+                CHECK (dolby.getSize() > 0 && dbmd::parse (dolby.getData(), dolby.getSize(), ds, why));
+                CHECK (ds.tool == "fermata" && ds.versionMajor == 4 && ds.versionMinor == 5 && ds.warpMode == dbmd::WarpLoRo && ds.downmix5to2 == dbmd::DownLtRtProLogicII && ! ds.phase90);
+                CHECK (ds.renderModes.size() == 15 && ds.renderModes[0] == dbmd::ModeMid && ds.renderModes[3] == dbmd::ModeOff && ds.renderModes[8] == dbmd::ModeFar && ds.renderModes[10] == dbmd::ModeNear && ds.renderModes[11] == dbmd::ModeFar);
+                CHECK (! ds.trims[dbmd::Trim51].automatic && ds.trims[dbmd::Trim51].surroundDb == -3.0f && ! ds.trims[dbmd::Trim20].automatic && ds.trims[dbmd::Trim71].automatic);
+                // the re-render's loudness and true peak are there and sensible (steady sound: the peak is its level, within the filter's ripple)
+                CHECK (res.truePeakDb[0] > -24.0 && res.truePeakDb[0] < -6.0 && res.lufs[0] <= -10.0);
+            }
+        }
+        // ---- the piece's own level, silence before and after, the limiter, the stereo preview, no Dolby chunk
+        {
+            auto* item = q.mastering.findItem (eid);
+            CHECK (item != nullptr);
+            if (item == nullptr) return;
+            item->atmosGainDb = 12.0f; item->padBeforeSeconds = 0.25; item->padAfterSeconds = 0.5;
+            q.mastering.atmos.limit = true; q.mastering.atmos.ceilingDbTp = -6.0f;
+            q.mastering.atmos.stereoPreview = true; q.mastering.atmos.writeDolby = false;
+            AtmosJobSpec spec;
+            CHECK (makeAtmosSpec (q, q.mastering, spec).isEmpty() && spec.limit && spec.stereoPreview && ! spec.writeDolby && spec.items[0].padBeforeSeconds == 0.25 && spec.items[0].atmosGainDb == 12.0f);
+            AtmosExportJob job (q, spec, nullptr, false);
+            auto res = job.execute();
+            if (res.error.isNotEmpty()) std::printf ("  the Atmos export said: %s\n", res.error.toRawUTF8());
+            const juce::int64 padB = padSamples (0.25, 48000.0), padA = padSamples (0.5, 48000.0);
+            CHECK (padB == 12000 && padA == 24000);
+            CHECK (res.error.isEmpty() && res.files.size() == 1 && res.frames.size() == 1 && res.frames[0] == frames + padB + padA && ! res.wroteDolby && res.previews.size() == 1);
+            if (res.files.size() == 1)
+            {
+                juce::MemoryBlock mb, dolby; size_t dataAt = 0; int ch = 0; juce::String axml;
+                CHECK (readFile (juce::File (res.files[0]), mb, dataAt, ch, axml, dolby) && ch == 15 && dolby.getSize() == 0);
+                // silence before and after, exactly; the piece between
+                bool before = true, after = true;
+                // (silence with the dither on it: a 24-bit step or two)
+                for (int c = 0; c < 15; ++c) { before = before && std::abs (sampleOf (mb, dataAt, ch, c, padB - 1)) < 1.0e-6f && std::abs (sampleOf (mb, dataAt, ch, c, 10)) < 1.0e-6f; after = after && std::abs (sampleOf (mb, dataAt, ch, c, padB + frames + 10)) < 1.0e-6f; }
+                CHECK (before && after);
+                // 12 dB up, the re-render would peak well over -6 dBTP: the limiter holds it there (and says by how much); every channel got the same gain
+                CHECK (res.truePeakDb[0] <= -6.0 + 0.05 && res.truePeakDb[0] > -7.5 && res.limitedDb[0] < -1.0);
+                const float bedL = sampleOf (mb, dataAt, ch, 0, padB + frames / 2), obj = sampleOf (mb, dataAt, ch, 10, padB + frames / 2);
+                CHECK (bedL > 0.05f && std::abs (bedL - obj) < 0.004f);                                  // (the pair's side and the spot were the same level before: still are)
+                // the spot's moves start after the silence
+                CHECK (axml.contains ("rtime=\"00:00:00.00000\"") && ! axml.contains ("rtime=\"00:00:00.1") && axml.contains ("rtime=\"00:00:00.27"));
+                // the stereo preview: beside it, stereo, 24-bit, the same length to the sample; silent in the silence
+                const juce::File pv (res.previews[0]);
+                CHECK (pv.getFileName() == "01 - Kyrie (Atmos stereo preview).wav");
+                juce::AudioFormatManager fm; fm.registerBasicFormats();
+                std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (pv));
+                CHECK (rd != nullptr && rd->numChannels == 2 && rd->bitsPerSample == 24 && rd->lengthInSamples == frames + padB + padA);
+                if (rd != nullptr)
+                {
+                    juce::AudioBuffer<float> all (2, (int) rd->lengthInSamples); rd->read (&all, 0, (int) rd->lengthInSamples, 0, true, true);
+                    CHECK (all.getMagnitude (0, 0, (int) padB) < 1.0e-6f && all.getMagnitude (0, (int) (padB + frames) + 1, (int) padA - 1) < 1.0e-6f && all.getMagnitude (0, (int) padB + 100, (int) frames - 200) > 0.05f);
+                }
+            }
+            // ---- the Virtual Master's file of the piece: the same silence, the same length to the sample
+            {
+                MasterJobSpec vs;
+                q.mastering.vm.format = MasterFormat::Wav; q.mastering.vm.bitDepth = 24; q.mastering.vm.normalise = false; q.mastering.vm.sampleRate = 0.0;
+                CHECK (makeFilesSpec (q, q.mastering, vs).isEmpty() && vs.items.size() == 1 && vs.items[0].padBeforeSeconds == 0.25 && vs.items[0].padAfterSeconds == 0.5);
+                MasterJobSpec forms;
+                CHECK (makeFilesSpec (q, q.mastering, forms, true).isEmpty() && forms.items[0].padBeforeSeconds == 0.0);        // (a listening copy has none)
+                MasterExportJob vj (q, vs, nullptr, false);
+                auto vr = vj.execute();
+                if (vr.error.isNotEmpty()) std::printf ("  the Virtual Master said: %s\n", vr.error.toRawUTF8());
+                CHECK (vr.error.isEmpty() && vr.files.size() >= 1);
+                if (vr.error.isEmpty() && vr.files.size() >= 1)
+                {
+                    juce::AudioFormatManager fm; fm.registerBasicFormats();
+                    std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (juce::File (vr.files[0])));
+                    CHECK (rd != nullptr && res.frames.size() == 1 && rd->lengthInSamples == res.frames[0]);                        // the stereo master and the Atmos file: the same length
+                    if (rd != nullptr)
+                    {
+                        juce::AudioBuffer<float> all (2, (int) rd->lengthInSamples); rd->read (&all, 0, (int) rd->lengthInSamples, 0, true, true);
+                        CHECK (all.getMagnitude (0, 0, (int) padB) < 1.0e-6f && all.getMagnitude (0, (int) (padB + frames) + 1, (int) padA - 1) < 1.0e-6f);
+                    }
+                }
+            }
+            // saved and read back: the piece's level and silence, the tab's choices
+            {
+                const auto v = q.mastering.toVar();
+                MasteringDef back; back.fromVar (v);
+                auto* bi = back.findItem (eid);
+                CHECK (bi != nullptr && bi->atmosGainDb == 12.0f && bi->padBeforeSeconds == 0.25 && bi->padAfterSeconds == 0.5);
+                CHECK (back.atmos.source == AtmosExportSettings::kFromMix && back.atmos.limit && back.atmos.ceilingDbTp == -6.0f && back.atmos.stereoPreview && ! back.atmos.writeDolby);
+                // a project from 3.40.0 with buses ticked and nothing said about the source: it goes on writing those buses
+                juce::var old = juce::JSON::parse (juce::JSON::toString (v, true));
+                if (auto* ao = old["atmos"].getDynamicObject()) { ao->removeProperty ("source"); juce::Array<juce::var> ids; ids.add (verb.toString()); ao->setProperty ("buses", ids); }
+                MasteringDef was; was.fromVar (old);
+                CHECK (was.atmos.source == AtmosExportSettings::kFromBuses);
+                MasteringDef fresh; CHECK (fresh.atmos.source == AtmosExportSettings::kFromMix && fresh.atmos.writeDolby && ! fresh.atmos.limit);
             }
         }
     } ();

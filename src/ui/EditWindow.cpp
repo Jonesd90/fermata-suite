@@ -1834,7 +1834,8 @@ public:
                 const double rt = juce::jmax (1.0, e->sampleRate);
                 const int rowTop = top + autoDragRow * rowH;
                 const juce::String txt = autoValueText (*L, pt.value) + "   " + juce::String ((double) pt.time / rt, 2) + " s";
-                const int bw = 120, bh = 20;
+                const juce::Font boxFont (juce::FontOptions (12.5f, juce::Font::bold));
+                const int bw = juce::jlimit (120, 300, juce::GlyphArrangement::getStringWidthInt (boxFont, txt) + 16), bh = 20;      // (4.5.0: as wide as a plug-in's own words need)
                 const float cx = (float) xOf ((double) pt.time / rt), cy = yOfValue (*L, pt.value, rowTop);
                 if (autoCaught)                                                     // 3.60.0: caught on another point's value - a line right across the lane at it
                 {
@@ -1848,8 +1849,8 @@ public:
                 if (box.getY() < (float) rowTop) box.setY ((float) rowTop + 2.0f);
                 g.setColour (juce::Colour (0xf0101418)); g.fillRoundedRectangle (box, 4.0f);
                 g.setColour (autoCaught ? juce::Colours::white : juce::Colour (0xffffc83d)); g.drawRoundedRectangle (box, 4.0f, autoCaught ? 1.8f : 1.2f);
-                g.setFont (juce::FontOptions (12.5f, juce::Font::bold)); g.setColour (juce::Colours::white);
-                g.drawText (txt, box.toNearestInt(), juce::Justification::centred, false);
+                g.setFont (boxFont); g.setColour (juce::Colours::white);
+                g.drawText (txt, box.toNearestInt(), juce::Justification::centred, true);
             }
 
         profPieces.next ("names and flags");
@@ -3202,6 +3203,12 @@ private:
             const juce::String word = processorOfLane (lane, idx) != nullptr ? processorOfLane (lane, idx)->paramText (idx, q) : juce::String();
             const int pos = (int) std::lround (q * (float) (steps - 1)) + 1;
             return word.isNotEmpty() ? word + "  (" + juce::String (pos) + " of " + juce::String (steps) + ")" : juce::String (pos) + " of " + juce::String (steps);
+        }
+        if (lane.isPlugin())                                            // 4.5.0: the plug-in's own words for the value ("+3.0 dB"), as the small boxes beside the
+        {                                                               // points have it - the box of the point in the hand said 0.501 for it
+            int idx = 0;
+            if (auto* pr = processorOfLane (lane, idx); pr != nullptr && idx < pr->numParams())
+                if (const auto w = pr->paramText (idx, v).trim(); w.isNotEmpty()) return w;
         }
         return autoValueTextPlain (lane, v);
     }

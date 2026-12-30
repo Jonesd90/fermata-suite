@@ -4,6 +4,10 @@
 #include "../core/EditVersions.h"
 #include "KeyMap.h"
 
+#ifndef FERMATA_VERSION_STRING
+ #define FERMATA_VERSION_STRING "dev"
+#endif
+
 namespace td
 {
 struct MasterField
@@ -635,7 +639,7 @@ MasteringComponent::MasteringComponent (AppContext& a)
     // ---------------- Virtual Master
     vmList = std::make_unique<MasterListPanel> (true);
     addChildComponent (*vmList);
-    vmList->onSelect = [this] (const juce::Uuid& id) { def().selectedItem = id; vmList->setSelected (id); refreshFields(); updateRenderButtons(); };
+    vmList->onSelect = [this] (const juce::Uuid& id) { def().selectedItem = id; vmList->setSelected (id); refreshFields(); updateRenderButtons(); if (def().view == 3) refreshAtmosControls(); };
     vmList->onInclude = [this] (const juce::Uuid& id, bool on) { if (auto* it = def().findItem (id)) { it->include = on; touched(); scheduleRecheck(); } };
     vmList->onRename = [this] (const juce::Uuid& id, const juce::String& t) { if (auto* it = def().findItem (id)) { it->fileName = t; touched(); } };
     vmList->onMove = [this] (int from, int to) { moveItem (from, to, false); };
@@ -1494,6 +1498,8 @@ void MasteringComponent::setBusy (bool busy)
         c->setEnabled (! busy);
     prepareBox.setEnabled (! busy && def().prepareOn);
     for (juce::Component* c : std::initializer_list<juce::Component*> { &atmosBusesButton, &atmosLfeToggle, &atmosLfeSlider, &atmosDitherToggle, &atmosFolderEditor, &atmosChoose }) c->setEnabled (! busy);
+    for (auto* c : atmosMore()) c->setEnabled (! busy);
+    if (! busy && def().view == 3) refreshAtmosControls();               // (4.5.0: which of them make sense depends on the source)
     atmosExport.setButtonText (busy && atmosJob != nullptr ? "Cancel" : "Export Atmos files");
     atmosExport.setEnabled (! busy || atmosJob != nullptr);
     exportButton.setButtonText (busy && lastJobKind == 0 ? "Cancel" : "Export");
@@ -1831,6 +1837,7 @@ void MasteringComponent::setView (int v)
     for (juce::Component* c : std::initializer_list<juce::Component*> { &atmosCaption, &atmosIntro, &atmosBusesCaption, &atmosBusesButton, &atmosLfeToggle, &atmosLfeSlider, &atmosLfeUnit, &atmosDitherToggle,
                                                                          &atmosNotes, &atmosFolderCaption, &atmosFolderEditor, &atmosChoose, &atmosStatus, &atmosProgress, &atmosExport })
         c->setVisible (at);
+    for (auto* c : atmosMore()) c->setVisible (at);
     atmosShow.setVisible (at && atmosShow.isVisible());
     if (at) refreshAtmosControls();
     for (juce::Component* c : std::initializer_list<juce::Component*> { &vmSettings, &vmProgress, &vmStatus, &exportButton })
@@ -1914,15 +1921,55 @@ void MasteringComponent::buildAtmosTab()
 {
     auto cap = [this] (juce::Label& l, const juce::String& t, bool bold = false) { styleCaption (l, t, bold); addChildComponent (l); };
     cap (atmosCaption, "Dolby Atmos master files (ADM BWF)", true);
-    cap (atmosIntro, "The same pieces as the Virtual Master, each written as one Dolby Atmos master file (ADM BWF, 24-bit, named \"... (Atmos).wav\"), covering exactly the "
-                     "stretch the Virtual Master's stereo file covers, so the two line up to the sample. Every ticked surround bus goes into the file as its own bed and "
-                     "objects (a 9.1.6 bus: a 7.1.2 bed plus the wides and the front and rear tops as fixed objects), as it leaves its own fader - so a reverb bus and the dry "
-                     "sound can be given different binaural settings afterwards. Fermata writes the audio and the ADM description; open the files in the Fiedler Mastering "
-                     "Console to set the binaural render modes, the downmix and trims, measure the loudness (-18 LKFS, -1 dBTP) and write the delivery files.");
+    cap (atmosIntro, "The same pieces as the Virtual Master, each written as one Dolby Atmos master file (ADM BWF, 24-bit, named \"... (Atmos).wav\"), exactly as long as "
+                     "its Virtual Master file, so the two line up to the sample. From each piece's immersive mix: one 7.1.2 bed and every object with its own sound "
+                     "and its moves - what feeds the mix's encoder bus - with Dolby's settings (binaural modes, downmixes, trims) in the file. The loudness and true "
+                     "peak of each file's 5.1 re-render are measured (Apple and Dolby: no louder than -18 LKFS, no higher than -1 dBTP). Check the files in the "
+                     "Fiedler Mastering Console before they are delivered: fermata's measurements and its Dolby settings have not been tried against Dolby's own tools.");
     atmosIntro.setJustificationType (juce::Justification::topLeft); atmosIntro.setMinimumHorizontalScale (1.0f);
     cap (atmosBusesCaption, "Buses in the file"); cap (atmosFolderCaption, "Folder"); cap (atmosStatus, ""); cap (atmosNotes, ""); cap (atmosLfeUnit, "Hz");
     atmosStatus.setJustificationType (juce::Justification::topLeft); atmosNotes.setJustificationType (juce::Justification::topLeft); atmosNotes.setMinimumHorizontalScale (1.0f);
     atmosNotes.setColour (juce::Label::textColourId, theme::warn);
+    // 4.5.0
+    cap (atmosSourceCaption, "Made from"); cap (atmosCeilingUnit, "dBTP"); cap (atmosPieceCaption, "", true); cap (atmosGainCaption, "Level in the Atmos file");
+    cap (atmosBeforeCaption, "Silence before"); cap (atmosAfterCaption, "Silence after"); cap (atmosPadNote, "");
+    atmosPadNote.setMinimumHorizontalScale (1.0f);
+    atmosSourceBox.addItem ("Each piece's immersive mix: one bed and its objects", 1);
+    atmosSourceBox.addItem ("The ticked surround buses, each as its own bed (as before 4.5.0)", 2);
+    atmosSourceBox.setTooltip ("The immersive mix: what feeds each edit's encoder bus - a 7.1.2 bed, and every object with its own sound and its moves (the edit needs an immersive mix: Generate Immersive Mixer in its mixer). "
+                               "The ticked surround buses: each bus written whole, as a bed and fixed objects, from whichever mix the edit has.");
+    atmosSourceBox.onChange = [this] { if (updating) return; def().atmos.source = atmosSourceBox.getSelectedId() == 2 ? AtmosExportSettings::kFromBuses : AtmosExportSettings::kFromMix; touched(); refreshAtmosControls(); };
+    addChildComponent (atmosSourceBox);
+    atmosDolbyToggle.setButtonText ("Write Dolby's settings into the file (binaural modes, downmixes, trims)");
+    atmosDolbyToggle.setTooltip ("The settings of each mix's Dolby page (Room > Dolby settings) and every object's binaural mode, in Dolby's own metadata chunk (dbmd). Dolby does not publish that chunk's layout: "
+                                 "fermata writes it as public readers take it apart, and it has not been tried against Dolby's own tools. If the Mastering Console will not open a file, untick this and export again.");
+    atmosDolbyToggle.onClick = [this] { def().atmos.writeDolby = atmosDolbyToggle.getToggleState(); touched(); };
+    atmosLimitToggle.setButtonText ("Limit the true peak of the 5.1 re-render to");
+    atmosLimitToggle.setTooltip ("A limiter on each file: the same gain on every channel, worked out on the file's 5.1 re-render, so that re-render never passes the ceiling (Apple and Dolby ask for -1 dBTP there). "
+                                 "It only turns down, for a few milliseconds at a time; a file that is far too loud should have its level lowered instead.");
+    atmosLimitToggle.onClick = [this] { def().atmos.limit = atmosLimitToggle.getToggleState(); touched(); refreshAtmosControls(); };
+    atmosPreviewToggle.setButtonText ("Also write a stereo preview of each piece (Dolby's downmix of the file)");
+    atmosPreviewToggle.setTooltip ("A 24-bit stereo file beside each Atmos file (\"... (Atmos stereo preview).wav\"), the same length to the sample: the file's 5.1 re-render brought down to stereo by the mix's own downmix settings - what a stereo player makes of the Atmos file.");
+    atmosPreviewToggle.onClick = [this] { def().atmos.stereoPreview = atmosPreviewToggle.getToggleState(); touched(); };
+    auto slider = [this] (juce::Slider& sl, double lo, double hi, double step, const juce::String& suffix, const juce::String& tip, std::function<void (double)> set)
+    {
+        sl.setSliderStyle (juce::Slider::LinearHorizontal);
+        sl.setTextBoxStyle (juce::Slider::TextBoxRight, false, 64, grid::btnH);
+        sl.setRange (lo, hi, step); sl.setTextValueSuffix (suffix); sl.setDoubleClickReturnValue (true, 0.0); sl.setScrollWheelEnabled (false); sl.setTooltip (tip);
+        sl.onValueChange = [this, &sl, set] { if (updating) return; set (sl.getValue()); touched(); };
+        addChildComponent (sl);
+    };
+    slider (atmosCeilingSlider, AtmosExportSettings::kMinCeiling, AtmosExportSettings::kMaxCeiling, 0.1, "", "The ceiling of the limiter (-1.0 dBTP is what Apple and Dolby ask for)",
+            [this] (double v) { def().atmos.ceilingDbTp = (float) v; });
+    atmosCeilingSlider.setDoubleClickReturnValue (true, -1.0);
+    auto piece = [this] () -> MasterItem* { return def().findItem (def().selectedItem); };
+    slider (atmosGainSlider, AtmosExportSettings::kMinGainDb, AtmosExportSettings::kMaxGainDb, 0.1, " dB", "The chosen piece's level in its Atmos file: every channel alike. (The stereo master has its own levels.)",
+            [piece] (double v) { if (auto* it = piece()) it->atmosGainDb = (float) v; });
+    slider (atmosBeforeSlider, 0.0, MasterItem::kMaxPadSeconds, 0.01, " s", "Silence before the chosen piece's first sound - in its Atmos file AND in its Virtual Master file, so the two stay the same length. Not the CD: the DDP has its own gaps.",
+            [piece] (double v) { if (auto* it = piece()) it->padBeforeSeconds = v; });
+    slider (atmosAfterSlider, 0.0, MasterItem::kMaxPadSeconds, 0.01, " s", "Silence after the chosen piece's end (after the tail) - in its Atmos file AND in its Virtual Master file. Not the CD.",
+            [piece] (double v) { if (auto* it = piece()) it->padAfterSeconds = v; });
+    for (auto* c : std::initializer_list<juce::Component*> { &atmosDolbyToggle, &atmosLimitToggle, &atmosPreviewToggle }) addChildComponent (c);
     atmosBusesButton.setTooltip ("Which surround buses are written into every file, each as its own bed and objects. The file's channels follow the order of the buses in the project.");
     atmosBusesButton.onClick = [this] { chooseAtmosBuses(); };
     atmosLfeToggle.setButtonText ("Low-pass the LFE at");
@@ -1956,6 +2003,24 @@ void MasteringComponent::refreshAtmosControls()
         if (surround::isSurround (b.format) && std::find (a.busIds.begin(), a.busIds.end(), b.id) != a.busIds.end()) { names.add (b.name + " (" + surround::name (b.format) + ")"); channels += surround::channels (surround::speakersOf (b.format)); }
     atmosBusesButton.setButtonText (names.isEmpty() ? juce::String ("None - choose the surround buses to write...")
                                                     : juce::String (names.size()) + (names.size() == 1 ? " bus: " : " buses: ") + names.joinIntoString (", ") + "   (" + juce::String (channels) + " channels)");
+    // 4.5.0
+    const bool fromMix = a.source == AtmosExportSettings::kFromMix, idle = atmosJob == nullptr && job == nullptr && renderJob == nullptr;
+    atmosSourceBox.setSelectedId (fromMix ? 1 : 2, juce::dontSendNotification);
+    atmosBusesButton.setEnabled (! fromMix && idle);
+    atmosDolbyToggle.setToggleState (a.writeDolby, juce::dontSendNotification); atmosDolbyToggle.setEnabled (fromMix && idle);
+    atmosLimitToggle.setToggleState (a.limit, juce::dontSendNotification); atmosLimitToggle.setEnabled (fromMix && idle);
+    atmosCeilingSlider.setValue (a.ceilingDbTp, juce::dontSendNotification); atmosCeilingSlider.setEnabled (fromMix && a.limit && idle);
+    atmosPreviewToggle.setToggleState (a.stereoPreview, juce::dontSendNotification); atmosPreviewToggle.setEnabled (fromMix && idle);
+    {
+        const auto* it = def().findItem (def().selectedItem);
+        juce::String name;
+        if (it != nullptr) { if (auto* e = app.project.findEdit (it->editId)) name = it->fileName.trim().isNotEmpty() ? it->fileName.trim() : e->name; }
+        atmosPieceCaption.setText (it != nullptr ? "The chosen piece: " + name : juce::String ("Choose a piece in the list for its own level and silence"), juce::dontSendNotification);
+        atmosGainSlider.setValue (it != nullptr ? it->atmosGainDb : 0.0, juce::dontSendNotification); atmosGainSlider.setEnabled (it != nullptr && fromMix && idle);
+        atmosBeforeSlider.setValue (it != nullptr ? it->padBeforeSeconds : 0.0, juce::dontSendNotification); atmosBeforeSlider.setEnabled (it != nullptr && idle);
+        atmosAfterSlider.setValue (it != nullptr ? it->padAfterSeconds : 0.0, juce::dontSendNotification); atmosAfterSlider.setEnabled (it != nullptr && idle);
+        atmosPadNote.setText ("The silence is in the piece's Virtual Master file too (not on the CD)" + juce::String (fromMix ? "." : "; from the ticked buses the Atmos file has none: choose the immersive mix."), juce::dontSendNotification);
+    }
     atmosLfeToggle.setToggleState (a.lfeLowPass, juce::dontSendNotification);
     atmosLfeSlider.setValue (a.lfeHz, juce::dontSendNotification); atmosLfeSlider.setEnabled (a.lfeLowPass);
     atmosDitherToggle.setToggleState (a.dither, juce::dontSendNotification);
@@ -2011,6 +2076,7 @@ void MasteringComponent::startAtmosExport()
     if (app.engine.isRecording()) { showError ("Exports", "Stop recording first."); return; }
     AtmosJobSpec spec;
     const auto err = makeAtmosSpec (app.project, def(), spec);
+    spec.toolVersion = FERMATA_VERSION_STRING;                             // (4.5.0: goes into the file with Dolby's settings)
     if (err.isNotEmpty()) { atmosStatus.setColour (juce::Label::textColourId, theme::warn); atmosStatus.setText (err, juce::dontSendNotification); return; }
     {   // 3.18.0: asks first while Rec is on
         juce::Component::SafePointer<MasteringComponent> safe (this);
@@ -2042,7 +2108,9 @@ void MasteringComponent::atmosFinished (const AtmosExportResult& r)
     }
     else
     {
-        atmosStatus.setColour (juce::Label::textColourId, r.clipped ? theme::warn : theme::text);
+        bool loud = false;
+        for (size_t i = 0; i < r.lufs.size(); ++i) loud = loud || r.lufs[i] > -18.0 || r.truePeakDb[i] > -1.0;
+        atmosStatus.setColour (juce::Label::textColourId, r.clipped || loud ? theme::warn : theme::text);
         atmosStatus.setText ("Done: " + juce::String (r.files.size()) + " Atmos file" + (r.files.size() == 1 ? "" : "s") + " of " + juce::String (r.channels) + " channels, loudest sample " + juce::String (r.peakDb, 1) + " dBFS"
                              + (r.clipped ? "   -  THIS CLIPPED: a bus went over 0 dB (lower its fader and export again)." : "") + "\n" + juce::File (r.files[0]).getFileName() + (r.files.size() > 1 ? "  ..." : ""), juce::dontSendNotification);
         lastAtmosOutput = juce::File (r.files[0]); atmosShow.setVisible (true);
@@ -2050,8 +2118,26 @@ void MasteringComponent::atmosFinished (const AtmosExportResult& r)
              << juce::String (r.sampleRate / 1000.0, r.sampleRate == 48000.0 ? 0 : 1) << " kHz, 24-bit), each exactly as long as its Virtual Master file.\n\nFolder: " << lastAtmosOutput.getParentDirectory().getFullPathName()
              << "\nLoudest sample: " << juce::String (r.peakDb, 1) << " dBFS" << (r.clipped ? "  -  THIS CLIPPED" : "") << "."
              << (r.peakDb < -60.0f ? "\n\nThe ticked buses carried next to nothing: are the sends to them turned up, and the pieces' tracks going to them?" : "")
-             << "\n\nNext: open the files in the Fiedler Mastering Console - set the binaural render mode of each bed and object, the downmix (Direct Render; Lo/Ro), "
-                "measure the loudness (-18 LKFS integrated, -1 dBTP) and let it write the delivery files.";
+             ;
+        if (! r.lufs.empty())
+        {   // 4.5.0, from the immersive mix: each file's objects, and the loudness and true peak of its 5.1 re-render
+            text << "\n\nEach file: one 7.1.2 bed and its objects" << (r.wroteDolby ? ", with Dolby's settings (binaural modes, downmixes, trims)" : ", without Dolby's settings") << ". Its 5.1 re-render, as fermata measures it:";
+            for (int i = 0; i < r.files.size() && i < (int) r.lufs.size(); ++i)
+            {
+                const bool tooLoud = r.lufs[(size_t) i] > -18.0, tooHigh = r.truePeakDb[(size_t) i] > -1.0;
+                text << "\n   " << juce::File (r.files[i]).getFileNameWithoutExtension() << ":  " << r.fileObjects[(size_t) i] << (r.fileObjects[(size_t) i] == 1 ? " object,  " : " objects,  ")
+                     << (r.lufs[(size_t) i] <= -99.0 ? juce::String ("silence") : juce::String (r.lufs[(size_t) i], 1) + " LKFS") << (tooLoud ? "  (LOUDER than -18)" : "")
+                     << ",  true peak " << (r.truePeakDb[(size_t) i] <= -99.0 ? juce::String ("-") : juce::String (r.truePeakDb[(size_t) i], 1) + " dBTP") << (tooHigh ? "  (HIGHER than -1)" : "")
+                     << (r.limitedDb[(size_t) i] < -0.05 ? ",  limited by up to " + juce::String (-r.limitedDb[(size_t) i], 1) + " dB" : juce::String());
+            }
+            if (loud) text << "\n\nA file over -18 LKFS: lower that piece's level here (choose it in the list). Over -1 dBTP: lower it, or tick the limiter.";
+            if (! r.previews.isEmpty()) text << "\n\nStereo previews written beside them (" << r.previews.size() << "), the same length to the sample.";
+            if (! r.notes.isEmpty()) text << "\n\nNot in the files:\n   " << r.notes.joinIntoString ("\n   ");
+            text << "\n\nNext: open the files in the Fiedler Mastering Console and check them there - the objects, the binaural modes, the loudness - before they are delivered.";
+        }
+        else
+            text << "\n\nNext: open the files in the Fiedler Mastering Console - set the binaural render mode of each bed and object, the downmix (Direct Render; Lo/Ro), "
+                    "measure the loudness (-18 LKFS integrated, -1 dBTP) and let it write the delivery files.";
     }
     resized();
     if (r.error.isEmpty())
@@ -2095,12 +2181,27 @@ void MasteringComponent::layoutAtmos (juce::Rectangle<int> area)
     {
         atmosCaption.setBounds (row (20));
         atmosIntro.setBounds (row (juce::jmax (48, juce::roundToInt (atmosIntro.getFont().getHeight() * 1.2f) * lines + 4)));
+        { auto x = row (grid::btnH + 2); atmosSourceCaption.setBounds (x.removeFromLeft (110)); atmosSourceBox.setBounds (x.reduced (0, 1)); }                 // 4.5.0
         { auto x = row (grid::btnH + 2); atmosBusesCaption.setBounds (x.removeFromLeft (110)); atmosBusesButton.setBounds (x); }
+        atmosDolbyToggle.setBounds (row (grid::btnH + 2));
+        { auto x = row (grid::btnH + 2); atmosLimitToggle.setBounds (x.removeFromLeft (286)); atmosCeilingUnit.setBounds (x.removeFromRight (44)); atmosCeilingSlider.setBounds (x.removeFromLeft (juce::jmin (x.getWidth(), 240))); }
+        atmosPreviewToggle.setBounds (row (grid::btnH + 2));
         { auto x = row (grid::btnH + 2); atmosLfeToggle.setBounds (x.removeFromLeft (170)); atmosLfeUnit.setBounds (x.removeFromRight (30)); atmosLfeSlider.setBounds (x.removeFromLeft (juce::jmin (x.getWidth(), 260))); }
         atmosDitherToggle.setBounds (row (grid::btnH + 2));
         { auto x = row (grid::btnH + 2); atmosFolderCaption.setBounds (x.removeFromLeft (60)); atmosChoose.setBounds (x.removeFromRight (136)); x.removeFromRight (4); atmosFolderEditor.setBounds (x); }
-        atmosNotes.setBounds (row (70));
+        atmosPieceCaption.setBounds (row (20));                              // 4.5.0: the chosen piece
+        { auto x = row (grid::btnH + 2); atmosGainCaption.setBounds (x.removeFromLeft (150)); atmosGainSlider.setBounds (x.removeFromLeft (juce::jmin (x.getWidth(), 300))); }
+        { auto x = row (grid::btnH + 2); atmosBeforeCaption.setBounds (x.removeFromLeft (150)); atmosBeforeSlider.setBounds (x.removeFromLeft (juce::jmin (x.getWidth(), 300))); }
+        { auto x = row (grid::btnH + 2); atmosAfterCaption.setBounds (x.removeFromLeft (150)); atmosAfterSlider.setBounds (x.removeFromLeft (juce::jmin (x.getWidth(), 300))); }
+        atmosPadNote.setBounds (row (18));
+        atmosNotes.setBounds (row (50));
     });
+}
+
+std::vector<juce::Component*> MasteringComponent::atmosMore()
+{
+    return { &atmosSourceCaption, &atmosSourceBox, &atmosDolbyToggle, &atmosLimitToggle, &atmosCeilingSlider, &atmosCeilingUnit, &atmosPreviewToggle,
+             &atmosPieceCaption, &atmosGainCaption, &atmosGainSlider, &atmosBeforeCaption, &atmosBeforeSlider, &atmosAfterCaption, &atmosAfterSlider, &atmosPadNote };
 }
 
 void MasteringComponent::layoutForms (juce::Rectangle<int> area)

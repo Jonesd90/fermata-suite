@@ -36,12 +36,12 @@ The answers to the three design questions (the same day):
 
 ## The three builds
 
-1. **4.3.0 (this one): the mix.** Generate Immersive Mixer; the Stereo / Immersive switch; the encoder bus (the mixer's main output as a
+1. **4.3.0: the mix.** Generate Immersive Mixer; the Stereo / Immersive switch; the encoder bus (the mixer's main output as a
    surround bus) with its monitor switch (speaker layouts and stereo); object / bed per source; the 3D panner, with its position as
    automation lanes; the room view; "Convert to surround bus".
-2. **Headphones and Dolby's settings.** fermata's own binaural for the monitor switch; the binaural mode (Off / Near / Mid / Far) of
+2. **4.4.0: headphones and Dolby's settings.** fermata's own binaural for the monitor switch; the binaural mode (Off / Near / Mid / Far) of
    every bed and object; the trims and downmix settings.
-3. **The file and the Atmos tab.** Real objects in the ADM file (each source's own audio and its moving position), Dolby's own metadata
+3. **4.5.0: the file and the Atmos tab.** Real objects in the ADM file (each source's own audio and its moving position), Dolby's own metadata
    chunk (dbmd) written as Dolby's tools write it, loudness on a 5.1 re-render, and the Atmos tab's own per-track level, true-peak
    limiting and stereo preview, with the starts and ends shared with the Virtual Master.
 
@@ -130,12 +130,45 @@ source's panner; HEARD AS on the encoder bus's strip or in the room view; CONVER
 | Front / back balances | not applied (law not published) | yes |
 | Trims of 2.0 Direct and 5.1.2 | fermata has no such monitor layout | yes |
 
-## Still to do after 4.3.0
+## Built in 4.5.0 (build 3: the Dolby Atmos file)
 
-- Build 3 above.
+- `src/core/DolbyMetadata.h` (new, pure): `dbmd::Settings`, `dbmd::build` (Dolby's metadata chunk: the Dolby Digital Plus segment, the
+  Dolby Atmos segment, the supplemental one with the trims and the binaural modes), `dbmd::parse` (for the tests; checks the checksums).
+- `src/core/AdmWriter.*`: `adm::Object` / `ObjectBlock` (an object with a sound of its own and its moves), `Description::objects`,
+  `Description::dbmd`; the `dbmd` chunk after `chna`.
+- `src/core/Project.*`: `AtmosLayout` / `AtmosFeed` / `AtmosObject`, `Project::atmosLayout` - which channel of the file is what.
+- `src/core/AudioEngine.*`: `setOfflineFeeds`, `offlineFeedChannels`; `SendPlan::cap...` - the capture of what feeds the encoder bus.
+- `src/core/Bounce.*`: `BounceSettings::encoderFeeds`, `BounceFeeds` (the feeds file, the objects' moves, the mix's Dolby settings, notes).
+  `src/core/MasterRender.*`: the batch with feeds (`feedsFor`).
+- `src/core/MasterDef.*`: `MasterItem::padBeforeSeconds / padAfterSeconds / atmosGainDb`, `padSamples`; `AtmosExportSettings::source /
+  writeDolby / limit / ceilingDbTp / stereoPreview`.
+- `src/core/MasterExport.*`: `AtmosExportJob::executeFromMix`, `atmoslimit`, `atmosObjectGains51`; the Virtual Master's padded copies.
+- `src/ui/MasteringWindow.*`: the Atmos tab's new controls and its box at the end.
+- Tests: `tests/core_test.cpp`, two sections "4.5.0 the immersive mix, build 3".
+
+**What is in the file and what is not:**
+
+| In the mix | In the Dolby file |
+|---|---|
+| An object (mono / stereo source into the encoder bus) | its own channel(s) after its fader, with its moves and its size |
+| A source "in the bed" | panned into the 7.1.2 bed |
+| A surround Int Bus into the encoder bus | its bed speakers in the bed; the others fixed objects |
+| The encoder bus's fader and mute | yes |
+| The encoder bus's plug-ins | NO (they work on the room's channels) - the export says so |
+| A plug-in on an output / send into the encoder bus | NO - the export says so |
+| An object's Centre setting | NO (Dolby's objects have none) - the export says so |
+| Dolby's settings and binaural modes | yes (the dbmd chunk), unless unticked |
+| The trims, the balances | as settings only: Dolby's player applies them, the file's sound is untouched |
+
+## Still to do after 4.5.0
+
+- **On the user's side first**: open a file in the Fiedler Mastering Console (and Dolby's Renderer if at hand): are the objects where
+  they are in fermata, do they move, are the settings and binaural modes read, what loudness does it show against fermata's figure?
+  If the dbmd chunk is refused: see `docs/DEVELOPMENT-NOTES.md`, 4.5.0, "Dolby's chunk".
 - After the user has LISTENED to the headphone render: tune `binaural::detail::distance` (how loud the room is at each distance) and the
   two ear filters. Nothing of it has been heard by anyone yet.
 - The swap could keep a plug-in that both mixes have in the same slot with the same settings running, instead of starting it again.
 - The frozen versions belong to the STEREO mix (4.3.0): a version frozen while the immersive mix is loaded keeps the stereo mix and its
   automation, and "+ Mixer" / the mixer-changes panel work on the stereo mix only. Versions of the immersive mix would be a feature of
   their own.
+- A "Measure" key in the Atmos tab (the loudness without writing the files), and a Play key for the stereo preview.

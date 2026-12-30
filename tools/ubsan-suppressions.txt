@@ -6,3 +6,6 @@ signed-integer-overflow:*/modules/juce_*
 shift-base:*/modules/juce_*
 shift-exponent:*/modules/juce_*
 bounds:*/libvorbis-*/lib/psy.c
+# 4.5.0: juce::MemoryBlock::operator= copies with memcpy even when both blocks are empty (two null pointers, nothing to copy): met when an
+# adm::Description with no Dolby chunk is assigned.
+nonnull-attribute:*/modules/juce_core/memory/juce_MemoryBlock.cpp

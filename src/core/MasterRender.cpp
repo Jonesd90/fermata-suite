@@ -390,8 +390,8 @@ void MasterRenders::removeTemps() const
 
 // ----------------------------------------------------------------------------- the batch
 MasterRenderBatch::MasterRenderBatch (const Project& live, const std::vector<juce::Uuid>& editIds, const RenderParams& rp, bool force,
-                                      const std::vector<juce::Uuid>& stemIds, const juce::File& stemFolder, bool keepSurroundStems, bool stemsOnly)
-    : folder (MasterRenders::folderFor (live)), stems (stemIds), stemDir (stemFolder), onlyStems (stemsOnly)
+                                      const std::vector<juce::Uuid>& stemIds, const juce::File& stemFolder, bool keepSurroundStems, bool stemsOnly, bool encoderFeeds)
+    : folder (MasterRenders::folderFor (live)), stems (stemIds), stemDir (stemFolder), onlyStems (stemsOnly), withFeeds (encoderFeeds)
 {
     if (! keepSurroundStems)      // (3.39.0: the Virtual Master's stems are stereo files; 3.40.0: the Atmos export keeps its surround buses, at their full width)
         stems.erase (std::remove_if (stems.begin(), stems.end(), [&live] (const juce::Uuid& id) { return surround::isSurround (live.busFormat (id)); }), stems.end());
@@ -421,7 +421,7 @@ MasterRenderBatch::MasterRenderBatch (const Project& live, const std::vector<juc
     for (int i = 0; i < (int) items.size(); ++i)
     {
         const bool master = items[(size_t) i].stale;
-        if (! master && stems.empty()) continue;
+        if (! master && stems.empty() && ! withFeeds) continue;
         Group* g = nullptr;
         for (auto& gr : groups) if (std::abs (gr.rate - items[(size_t) i].rate) < 0.5 && gr.master == master) g = &gr;
         if (g == nullptr) { groups.emplace_back(); g = &groups.back(); g->rate = items[(size_t) i].rate; g->master = master; }
@@ -433,7 +433,8 @@ MasterRenderBatch::MasterRenderBatch (const Project& live, const std::vector<juc
         bs.folder = folder; bs.mixerId = rp.mixerId;
         // 4.3.0: a stereo deliverable (the Virtual Master, a listening copy, the DDP) is the STEREO mix of each edit, even while its immersive mix
         // is the one loaded; the Atmos export (keepSurroundStems) goes through the immersive one
-        bs.mix = keepSurroundStems ? Project::MixChoice::Immersive : Project::MixChoice::Stereo;
+        bs.mix = (keepSurroundStems || withFeeds) ? Project::MixChoice::Immersive : Project::MixChoice::Stereo;
+        bs.encoderFeeds = withFeeds;                                 // (4.5.0: the Dolby Atmos file's own channels, one more file per piece)
         if (g.master) bs.sources.push_back (rp.sourceId);
         for (auto& sid : stems) bs.sources.push_back (sid);         // (one pass of the mixer makes them all: each output is captured into its own file)
         bs.addOutputName = false; bs.floatFiles = true; bs.normalise = false; bs.tailSeconds = rp.tailSeconds; bs.sampleRate = g.rate;
@@ -470,7 +471,7 @@ juce::String MasterRenderBatch::run (std::atomic<float>* progress, const std::at
     MasterRenders store (folder);
     juce::AudioFormatManager fm; td::registerAudioFormats (fm);
     juce::String problem;
-    if (! stems.empty() && ! stemDir.createDirectory()) return "Cannot create the folder " + stemDir.getFullPathName();
+    if ((! stems.empty() || withFeeds) && ! stemDir.createDirectory()) return "Cannot create the folder " + stemDir.getFullPathName();
     for (auto& g : groups)
     {
         if (g.bouncer == nullptr) continue;
@@ -479,8 +480,8 @@ juce::String MasterRenderBatch::run (std::atomic<float>* progress, const std::at
         // expect to be released on the thread that made them - 3.27.1)
         if (br.cancelled) { store.removeTemps(); return "Cancelled."; }
         if (br.error.isNotEmpty()) { store.removeTemps(); return br.error; }
-        const int perItem = (g.master ? 1 : 0) + (int) stems.size();     // (the files come piece by piece, each piece's outputs in the order asked for)
-        if (br.files.size() != (int) g.idx.size() * perItem) { store.removeTemps(); return "The renderer made a different number of files than expected."; }
+        const int perItem = (g.master ? 1 : 0) + (int) stems.size() + (withFeeds ? 1 : 0);     // (the files come piece by piece, each piece's outputs in the order asked for)
+        if (br.files.size() != (int) g.idx.size() * perItem || (withFeeds && br.feeds.size() != g.idx.size())) { store.removeTemps(); return "The renderer made a different number of files than expected."; }
         for (int k = 0; k < (int) g.idx.size(); ++k)
         {
             const int i = g.idx[(size_t) k];
@@ -509,12 +510,22 @@ juce::String MasterRenderBatch::run (std::atomic<float>* progress, const std::at
                 if (! produced.moveFileTo (dest)) { store.removeTemps(); return "Cannot move a stem render to " + stemDir.getFullPathName() + " (is the drive full?)"; }
                 it.stemFiles.push_back (dest);
             }
+            if (withFeeds)                                               // 4.5.0: the encoder's feeds, the piece's last file
+            {
+                const juce::File produced (br.files[f++]);
+                const auto dest = stemDir.getChildFile ("feeds-" + juce::String (i + 1) + ".wav");
+                dest.deleteFile();
+                if (! produced.moveFileTo (dest)) { store.removeTemps(); return "Cannot move a render to " + stemDir.getFullPathName() + " (is the drive full?)"; }
+                it.feeds = br.feeds[(size_t) k];
+                it.feeds.file = dest;
+            }
         }
     }
     store.removeTemps();
     for (auto& it : items)
     {
         if (! onlyStems && (it.stale || ! it.file.existsAsFile())) problem = "A render is missing.";
+        if (withFeeds && ! it.feeds.file.existsAsFile()) problem = "A render is missing.";
         if (! stems.empty()) { if ((int) it.stemFiles.size() != (int) stems.size()) problem = "A stem render is missing."; else for (auto& f : it.stemFiles) if (! f.existsAsFile()) problem = "A stem render is missing."; }
     }
     return problem;

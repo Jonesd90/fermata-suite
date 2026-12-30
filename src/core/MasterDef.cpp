@@ -72,14 +72,24 @@ var MasteringDef::toVar() const
         var o = newObj();
         put (o, "edit", i.editId.toString()); put (o, "include", i.include); put (o, "fileName", i.fileName); put (o, "tags", tagsToVar (i.tags));
         if (i.formVersion > 0) put (o, "formVersion", i.formVersion);       // (3.52.0: written only when an older version is chosen)
+        if (i.padBeforeSeconds > 0.0) put (o, "padBefore", i.padBeforeSeconds);        // 4.5.0 (only when set)
+        if (i.padAfterSeconds > 0.0)  put (o, "padAfter", i.padAfterSeconds);
+        if (i.atmosGainDb != 0.0f)    put (o, "atmosGainDb", (double) i.atmosGainDb);
         its.add (o);
     }
     put (root, "items", its);
-    if (! atmos.busIds.empty() || ! atmos.lfeLowPass || atmos.lfeHz != 120.0f || ! atmos.dither || atmos.folder.isNotEmpty())      // 3.40.0 (only once it differs from the defaults)
+    if (! atmos.busIds.empty() || ! atmos.lfeLowPass || atmos.lfeHz != 120.0f || ! atmos.dither || atmos.folder.isNotEmpty()
+        || atmos.source != AtmosExportSettings::kFromMix || ! atmos.writeDolby || atmos.limit || atmos.ceilingDbTp != -1.0f || atmos.stereoPreview)      // 3.40.0 (only once it differs from the defaults)
     {
         var a = newObj();
         juce::Array<var> bs; for (auto& id : atmos.busIds) bs.add (id.toString());
         put (a, "buses", bs); put (a, "lfeLowPass", atmos.lfeLowPass); put (a, "lfeHz", (double) atmos.lfeHz); put (a, "dither", atmos.dither); put (a, "folder", atmos.folder);
+        // 4.5.0 ("source" always, so that a file with buses ticked and no "source" is known to be 3.40.0's)
+        put (a, "source", juce::String (atmos.source == AtmosExportSettings::kFromBuses ? "buses" : "mix"));
+        if (! atmos.writeDolby) put (a, "writeDolby", false);
+        if (atmos.limit) put (a, "limit", true);
+        if (atmos.ceilingDbTp != -1.0f) put (a, "ceilingDbTp", (double) atmos.ceilingDbTp);
+        if (atmos.stereoPreview) put (a, "stereoPreview", true);
         put (root, "atmos", a);
     }
     {
@@ -142,6 +152,10 @@ void MasteringDef::fromVar (const var& root)
             MasterItem i; i.editId = idOf (v["edit"]); i.include = v["include"].isVoid() ? true : (bool) v["include"];
             i.fileName = v["fileName"].toString(); i.tags = tagsFromVar (v["tags"]);
             i.formVersion = juce::jlimit (0, 100000, (int) v["formVersion"]);
+            auto secs = [&v] (const char* k) { const double x = v.hasProperty (k) ? (double) v[k] : 0.0; return std::isfinite (x) ? juce::jlimit (0.0, MasterItem::kMaxPadSeconds, x) : 0.0; };
+            i.padBeforeSeconds = secs ("padBefore"); i.padAfterSeconds = secs ("padAfter");                      // 4.5.0
+            { const double g = v.hasProperty ("atmosGainDb") ? (double) v["atmosGainDb"] : 0.0;
+              i.atmosGainDb = std::isfinite (g) ? juce::jlimit (AtmosExportSettings::kMinGainDb, AtmosExportSettings::kMaxGainDb, (float) g) : 0.0f; }
             if (! i.editId.isNull()) items.push_back (i);
         }
     if (const auto a = root["atmos"]; a.isObject())                             // 3.40.0
@@ -152,6 +166,14 @@ void MasteringDef::fromVar (const var& root)
         atmos.lfeHz = a["lfeHz"].isVoid() ? 120.0f : juce::jlimit (AtmosExportSettings::kMinLfeHz, AtmosExportSettings::kMaxLfeHz, (float) (double) a["lfeHz"]);
         atmos.dither = a["dither"].isVoid() ? true : (bool) a["dither"];
         atmos.folder = a["folder"].toString();
+        // 4.5.0 (a file from 3.40.0 .. 4.4.0 has no "source": with buses ticked it goes on writing those buses)
+        atmos.source = a.hasProperty ("source") ? (a["source"].toString() == "buses" ? AtmosExportSettings::kFromBuses : AtmosExportSettings::kFromMix)
+                                                : (atmos.busIds.empty() ? AtmosExportSettings::kFromMix : AtmosExportSettings::kFromBuses);
+        atmos.writeDolby = a["writeDolby"].isVoid() ? true : (bool) a["writeDolby"];
+        atmos.limit = (bool) a.getProperty ("limit", false);
+        { const double c = a.hasProperty ("ceilingDbTp") ? (double) a["ceilingDbTp"] : -1.0;
+          atmos.ceilingDbTp = std::isfinite (c) ? juce::jlimit (AtmosExportSettings::kMinCeiling, AtmosExportSettings::kMaxCeiling, (float) c) : -1.0f; }
+        atmos.stereoPreview = (bool) a.getProperty ("stereoPreview", false);
     }
     const auto d = root["ddp"];
     if (d.isObject())

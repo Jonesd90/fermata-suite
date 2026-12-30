@@ -3278,6 +3278,7 @@ private:
         }
         std::thread ([tr, rq, rate, cancel, self]
         {
+            td::CoreReservation::lowerThisThread();                              // (4.5.0: below the playback and the windows - see picture::render)
             try                                                                  // (nothing may escape a thread: out of memory leaves the quick picture, nothing worse)
             {
                 picture::RenderPart part; part.c0 = rq.c0; part.c1 = rq.c1;             // (3.38.0: a part, when only some columns are out of date)

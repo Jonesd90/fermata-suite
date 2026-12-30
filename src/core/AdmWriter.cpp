@@ -55,12 +55,18 @@ juce::String timeText (juce::int64 frames, double sampleRate)
 
 juce::String check (const Description& d)
 {
-    if (d.beds.empty()) return "Nothing to write: no bus is ticked.";
+    if (d.beds.empty() && d.objects.empty()) return "Nothing to write: no bus is ticked.";
     if (std::abs (d.sampleRate - 48000.0) > 0.5 && std::abs (d.sampleRate - 96000.0) > 0.5) return "A Dolby Atmos master is 48 or 96 kHz only (the project runs at " + juce::String (d.sampleRate / 1000.0, 1) + " kHz).";
     if (d.bitDepth != 24) return "A Dolby Atmos master is 24-bit.";
     if (d.beds.size() > 64) return "At most 64 beds.";
-    int objects = 0;
+    int objects = (int) d.objects.size();
     for (auto& b : d.beds) objects += layoutFor (b.format).objects();
+    for (auto& o : d.objects)                                         // (4.5.0: an object of its own - its blocks start at 0 and rise, inside the programme)
+    {
+        if (o.blocks.empty() || o.blocks.front().start != 0) return "An object has no position at the start of the piece.";
+        for (size_t i = 1; i < o.blocks.size(); ++i)
+            if (o.blocks[i].start <= o.blocks[i - 1].start || o.blocks[i].start >= d.frames) return "An object's moves are out of order.";
+    }
     if (objects > 118) return "At most 118 objects (" + juce::String (objects) + " asked for).";
     if ((int) d.beds.size() + objects > 123) return "At most 123 beds and objects together.";
     if (d.totalTracks() > 128) return "At most 128 channels in one file (" + juce::String (d.totalTracks()) + " asked for: fewer buses).";
@@ -108,7 +114,7 @@ namespace
     struct Ids
     {
         struct Obj { bool bed; int ao; int pack; juce::String name; std::vector<int> trackIdx; };     // pack: the xxxx of AP_ / AC_ (one per bed; one per object)
-        struct Trk { bool bed; int packIdx; int chan; int uid; int streamIdx; juce::String channelName; Spk spk; };    // chan: AC_ xxxx; streamIdx: AS_ / AT_ xxxx
+        struct Trk { bool bed; int packIdx; int chan; int uid; int streamIdx; juce::String channelName; Spk spk; int own = -1; };    // chan: AC_ xxxx; streamIdx: AS_ / AT_ xxxx; own: an object of its own (Description::objects)
         std::vector<Obj> objs;
         std::vector<Trk> trks;
         static Ids of (const Description& d)
@@ -139,6 +145,14 @@ namespace
                     o.trackIdx.push_back ((int) ids.trks.size()); ids.trks.push_back (k);
                     ids.objs.push_back (o);
                 }
+            }
+            if (aoNext < 0x100b) aoNext = 0x100b;
+            for (size_t k = 0; k < d.objects.size(); ++k)                 // 4.5.0: the objects of their own, after every bed's
+            {
+                Obj o; o.bed = false; o.ao = aoNext++; o.pack = objPack++; o.name = xmlName (d.objects[k].name, "Atmos_Obj_" + juce::String ((int) ids.trks.size() + 1));
+                Trk t; t.bed = false; t.packIdx = (int) ids.objs.size(); t.chan = objChan++; t.uid = uid++; t.streamIdx = t.chan; t.channelName = o.name; t.spk = Spk::L; t.own = (int) k;
+                o.trackIdx.push_back ((int) ids.trks.size()); ids.trks.push_back (t);
+                ids.objs.push_back (o);
             }
             return ids;
         }
@@ -194,6 +208,29 @@ juce::String buildAxml (const Description& d)
               << "\t\t\t\t\t\t<position coordinate=\"Y\">" << coord (py) << "</position>\n"
               << "\t\t\t\t\t\t<position coordinate=\"Z\">" << coord (pz) << "</position>\n"
               << "\t\t\t\t\t</audioBlockFormat>\n";
+        }
+        else if (t.own >= 0)
+        {   // 4.5.0: an object of its own - a block for every stretch it stays where it is. The first block jumps (interpolationLength 0);
+            // every later one is reached over 0.005208 s, as the profile has it. Size: width, depth and height, all three alike.
+            const auto& blocks = d.objects[(size_t) t.own].blocks;
+            for (size_t b = 0; b < blocks.size(); ++b)
+            {
+                const auto& k = blocks[b];
+                const juce::int64 until = b + 1 < blocks.size() ? blocks[b + 1].start : d.frames;
+                x << "\t\t\t\t\t<audioBlockFormat audioBlockFormatID=\"AB_" << hex4 (3) << hex4 (t.chan) << "_" << hex8 ((int) b + 1) << "\" rtime=\"" << timeText (k.start, d.sampleRate)
+                  << "\" duration=\"" << timeText (juce::jmax ((juce::int64) 0, until - k.start), d.sampleRate) << "\">\n"
+                  << "\t\t\t\t\t\t<cartesian>1</cartesian>\n"
+                  << "\t\t\t\t\t\t<position coordinate=\"X\">" << coord (juce::jlimit (-1.0f, 1.0f, k.x)) << "</position>\n"
+                  << "\t\t\t\t\t\t<position coordinate=\"Y\">" << coord (juce::jlimit (-1.0f, 1.0f, k.y)) << "</position>\n";
+                if (std::abs (k.z) > 1.0e-6f) x << "\t\t\t\t\t\t<position coordinate=\"Z\">" << coord (juce::jlimit (-1.0f, 1.0f, k.z)) << "</position>\n";
+                if (k.size > 1.0e-4f)
+                {
+                    const auto sz = coord (juce::jlimit (0.0f, 1.0f, k.size));
+                    x << "\t\t\t\t\t\t<width>" << sz << "</width>\n\t\t\t\t\t\t<depth>" << sz << "</depth>\n\t\t\t\t\t\t<height>" << sz << "</height>\n";
+                }
+                x << "\t\t\t\t\t\t<jumpPosition interpolationLength=\"" << (b == 0 ? "0.000000" : "0.005208") << "\">1</jumpPosition>\n"
+                  << "\t\t\t\t\t</audioBlockFormat>\n";
+            }
         }
         else
         {   // one block for the whole programme (a fixed object): as Dolby's tools write a static object - Z only when it is not 0
@@ -275,7 +312,7 @@ FileWriter::FileWriter (const juce::File& f, const Description& d, bool dith, ju
     channels = d.totalTracks();
     dataBytes = (juce::int64) channels * 3 * d.frames;
     {   // RF64 once the whole RIFF body - the audio, the metadata chunks (built now, so their size is exact) and the headers - would not fit a 32-bit size
-        const auto metaBytes = (juce::int64) std::strlen (buildAxml (d).toRawUTF8()) + (juce::int64) buildChna (d).getSize() + 4 * 8 + 2;
+        const auto metaBytes = (juce::int64) std::strlen (buildAxml (d).toRawUTF8()) + (juce::int64) buildChna (d).getSize() + (juce::int64) d.dbmd.getSize() + 5 * 8 + 3;
         rf64 = dataBytes + metaBytes + 12 + 8 + 64 + 8 + 16 + 8 + 1 >= rf64At;
     }
     file.deleteFile();
@@ -354,6 +391,7 @@ bool FileWriter::finish()
     const auto axml = buildAxml (desc);
     juce::MemoryBlock ax (axml.toRawUTF8(), std::strlen (axml.toRawUTF8()));
     if (! putChunk ("axml", ax) || ! putChunk ("chna", buildChna (desc))) return false;
+    if (desc.dbmd.getSize() > 0 && ! putChunk ("dbmd", desc.dbmd)) return false;      // 4.5.0: Dolby's own settings (DolbyMetadata.h), last, as Dolby's tools have it
     const juce::int64 total = out->getPosition();
     out->flush();
     // 3.46.0: what the stream still held (the end of the audio, the axml and chna chunks) reaches the disk only now, and a drive that fills at this

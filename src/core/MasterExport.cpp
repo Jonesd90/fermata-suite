@@ -205,6 +205,8 @@ juce::String makeFilesSpec (const Project& p, const MasteringDef& def, MasterJob
         MasterJobItem j; j.editId = edits[i]->id; j.trackNo = n;
         j.editName = edits[i]->name; j.projectName = p.name;
         j.editOffsetSeconds = edits[i]->sampleRate > 0.0 ? (double) edits[i]->audibleStart() / edits[i]->sampleRate : 0.0;     // (where the render starts on the edit's timeline)
+        if (! listeningCopies) { j.padBeforeSeconds = its[i]->padBeforeSeconds; j.padAfterSeconds = its[i]->padAfterSeconds; }      // 4.5.0: the piece's silence before / after
+        j.atmosGainDb = its[i]->atmosGainDb;
         auto base = its[i]->fileName.trim().isNotEmpty() ? its[i]->fileName.trim() : edits[i]->name;
         auto title = its[i]->tags.title.isNotEmpty() ? its[i]->tags.title : base;
         if (listeningCopies)
@@ -602,6 +604,51 @@ MasterExportResult MasterExportJob::executeInner()
     // ---- 2. sample rate, and the peak of every file
     stage = 1; sub = 0.0f;
     juce::AudioFormatManager fm; td::registerAudioFormats (fm);
+    // 4.5.0: a piece's silence before and after (MasterItem::padBeforeSeconds / padAfterSeconds) - a copy of its render with that much
+    // digital silence round it takes the render's place from here on (and its stems' the same), so everything below - the rate, the level,
+    // the formats - is of the padded piece. The render itself is the DDP's too and is not touched. The Atmos file of the piece gets the
+    // same number of samples (padSamples), so the two stay the same length.
+    spec.workFolder.createDirectory();
+    {
+        auto padded = [&] (const juce::File& src, double before, double after, const juce::String& tag) -> juce::File
+        {
+            std::unique_ptr<juce::AudioFormatReader> r (fm.createReaderFor (src));
+            if (r == nullptr) return {};
+            const auto pb = padSamples (before, r->sampleRate), pa = padSamples (after, r->sampleRate);
+            if (pb == 0 && pa == 0) return src;
+            const auto out = spec.workFolder.getChildFile ("pad-" + tag + ".wav");
+            const int ch = (int) r->numChannels;
+            auto w = audioops::makeWavWriter (out, r->sampleRate, ch, true);
+            if (w == nullptr) return {};
+            juce::AudioBuffer<float> buf (ch, 65536);
+            auto silence = [&] (juce::int64 n) { buf.clear(); for (juce::int64 d = 0; d < n; d += 65536) if (! w->writeFromAudioSampleBuffer (buf, 0, (int) juce::jmin ((juce::int64) 65536, n - d))) return false; return true; };
+            if (! silence (pb)) return {};
+            for (juce::int64 pos = 0; pos < r->lengthInSamples; pos += 65536)
+            {
+                const int m = (int) juce::jmin ((juce::int64) 65536, r->lengthInSamples - pos);
+                r->read (&buf, 0, m, pos, true, true);
+                if (! w->writeFromAudioSampleBuffer (buf, 0, m)) return {};
+            }
+            if (! silence (pa)) return {};
+            w.reset();
+            return out;
+        };
+        for (int i = 0; i < n; ++i)
+        {
+            const auto& item = spec.items[(size_t) i];
+            if (item.padBeforeSeconds <= 0.0 && item.padAfterSeconds <= 0.0) continue;
+            if (cancelFlag.load()) { R.cancelled = true; return R; }
+            const auto f = padded (juce::File (rendered[(size_t) i]), item.padBeforeSeconds, item.padAfterSeconds, juce::String (i + 1));
+            if (f == juce::File()) { R.error = "Cannot add the silence before or after \"" + item.baseName + "\" (is the drive full?)"; return R; }
+            rendered[(size_t) i] = f;
+            for (size_t st = 0; st < stemProc[(size_t) i].size(); ++st)
+            {
+                const auto sf = padded (stemProc[(size_t) i][st], item.padBeforeSeconds, item.padAfterSeconds, juce::String (i + 1) + "-" + juce::String ((int) st + 1));
+                if (sf == juce::File()) { R.error = "Cannot add the silence before or after a stem of \"" + item.baseName + "\" (is the drive full?)"; return R; }
+                stemProc[(size_t) i][st] = sf;
+            }
+        }
+    }
     std::vector<juce::File> proc; std::vector<float> peaks ((size_t) n, 0.0f); std::vector<double> rates ((size_t) n, 0.0);
     R.frames.assign ((size_t) n, 0);
     for (int i = 0; i < n; ++i)
@@ -807,7 +854,7 @@ MasterExportResult MasterExportJob::executeInner()
                 ps.audio = audioFile; ps.mime = fmtForm == MasterFormat::Mp3 ? "audio/mpeg" : fmtForm == MasterFormat::Flac ? "audio/flac" : "audio/wav";
                 ps.piece = item.tags.title.isNotEmpty() ? item.tags.title : item.editName; ps.project = item.projectName; ps.editId = item.editId.toString(); ps.version = item.editVersion; ps.history = item.history;
                 ps.editor = spec.editorName;                                   // (3.61.0)
-                ps.offsetSeconds = item.editOffsetSeconds; ps.durationSeconds = (double) R.frames[(size_t) i] / juce::jmax (1.0, rates[(size_t) i]);
+                ps.offsetSeconds = item.editOffsetSeconds - item.padBeforeSeconds; ps.durationSeconds = (double) R.frames[(size_t) i] / juce::jmax (1.0, rates[(size_t) i]);
                 ps.peaks = reviewpage::computePeaks (proc[(size_t) i], gain, reviewpage::peakColumnsFor (ps.durationSeconds), &cancelFlag);
                 if (single) onePage.push_back (ps);                                   // written once every piece is ready (below); its audio waits till then
                 else
@@ -877,6 +924,8 @@ MasterExportResult MasterExportJob::executeInner()
 
 // ----------------------------------------------------------------------------- 3.40.0: the Atmos export
 #include "AdmWriter.h"
+#include "DolbyMetadata.h"
+#include <array>
 
 namespace td
 {
@@ -899,6 +948,30 @@ juce::String makeAtmosSpec (const Project& p, const MasteringDef& def, AtmosJobS
         if (const auto err = makeFilesSpec (p, d, files, false, false); err.isNotEmpty()) return err;
     }
     spec.items = files.items; spec.mixerId = files.mixerId; spec.sourceId = files.sourceId; spec.ownMixers = files.ownMixers; spec.tailSeconds = files.tailSeconds;
+    spec.lfeLowPass = def.atmos.lfeLowPass; spec.lfeHz = juce::jlimit (AtmosExportSettings::kMinLfeHz, AtmosExportSettings::kMaxLfeHz, def.atmos.lfeHz);
+    spec.dither = def.atmos.dither;
+    spec.destFolder = def.atmos.folder.trim().isNotEmpty() ? juce::File (def.atmos.folder.trim()) : p.masteredFolder().getChildFile ("Atmos");
+    spec.workFolder = spec.destFolder.getChildFile ("_fermata_work");
+    if (def.atmos.source == AtmosExportSettings::kFromMix)
+    {
+        // 4.5.0: each piece is its edit's immersive mix - through the edit's own mixer, whatever the Virtual Master renders through
+        spec.fromMix = true; spec.ownMixers = true;
+        spec.writeDolby = def.atmos.writeDolby; spec.limit = def.atmos.limit; spec.stereoPreview = def.atmos.stereoPreview;
+        spec.ceilingDbTp = juce::jlimit (AtmosExportSettings::kMinCeiling, AtmosExportSettings::kMaxCeiling, def.atmos.ceilingDbTp);
+        juce::StringArray without;
+        for (auto& it : spec.items) if (! p.hasImmersiveMix (it.editId)) without.add (it.editName);
+        if (! without.isEmpty())
+            return (without.size() == 1 ? "\"" + without[0] + "\" has no immersive mix" : juce::String (without.size()) + " pieces have no immersive mix (" + without.joinIntoString (", ") + ")")
+                   + ": open its mixer and press Generate Immersive Mixer - or untick it, or choose \"the ticked surround buses\" here.";
+        // (the render wants one mixer that exists for a piece without its own: there is no such piece here - every one has an immersive mix, so a
+        // mixer of its own - and the first piece's stands in)
+        if (auto* m0 = p.mixerOfEdit (spec.items.front().editId)) spec.mixerId = m0->id;
+        auto* e0 = const_cast<Project&> (p).findEdit (spec.items.front().editId);
+        const double r = e0 != nullptr ? e0->sampleRate : 0.0;
+        if (std::abs (r - 48000.0) > 0.5 && std::abs (r - 96000.0) > 0.5)
+            return "A Dolby Atmos master is 48 or 96 kHz only; these pieces are at " + juce::String (r / 1000.0, 1) + " kHz. (Apple and the delivery spec want 48 kHz.)";
+        return {};
+    }
     for (auto& b : p.buses)                                               // the ticked buses in the settings' order, gone ones and stereo ones left out
         if (surround::isSurround (b.format) && std::find (def.atmos.busIds.begin(), def.atmos.busIds.end(), b.id) != def.atmos.busIds.end())
         {
@@ -916,16 +989,13 @@ juce::String makeAtmosSpec (const Project& p, const MasteringDef& def, AtmosJobS
         if (std::abs (r - 48000.0) > 0.5 && std::abs (r - 96000.0) > 0.5)
             return "A Dolby Atmos master is 48 or 96 kHz only; these pieces are at " + juce::String (r / 1000.0, 1) + " kHz. (Apple and the delivery spec want 48 kHz.)";
     }
-    spec.lfeLowPass = def.atmos.lfeLowPass; spec.lfeHz = juce::jlimit (AtmosExportSettings::kMinLfeHz, AtmosExportSettings::kMaxLfeHz, def.atmos.lfeHz);
-    spec.dither = def.atmos.dither;
-    spec.destFolder = def.atmos.folder.trim().isNotEmpty() ? juce::File (def.atmos.folder.trim()) : p.masteredFolder().getChildFile ("Atmos");
-    spec.workFolder = spec.destFolder.getChildFile ("_fermata_work");
     return {};
 }
 
 juce::StringArray atmosExportNotes (const Project& p, const MasteringDef& def)
 {
     juce::StringArray notes;
+    if (def.atmos.source == AtmosExportSettings::kFromMix) return notes;      // (4.5.0: what of an immersive mix is not in its file is said after the render, piece by piece)
     std::vector<const BusDef*> ticked;
     for (auto& b : p.buses) if (surround::isSurround (b.format) && std::find (def.atmos.busIds.begin(), def.atmos.busIds.end(), b.id) != def.atmos.busIds.end()) ticked.push_back (&b);
     if (ticked.empty()) return notes;
@@ -987,7 +1057,8 @@ AtmosExportJob::AtmosExportJob (const Project& live, const AtmosJobSpec& s, std:
     {
         RenderParams rp; rp.sourceId = spec.sourceId; rp.mixerId = spec.mixerId; rp.ownMixers = spec.ownMixers; rp.tailSeconds = spec.tailSeconds;
         // (3.46.0, the last 'true': the surround buses only - the stereo master render is neither needed nor made here)
-        batch = std::make_unique<MasterRenderBatch> (live, ids, rp, false, spec.busIds, spec.workFolder.getChildFile ("atmos"), true, true);
+        if (spec.fromMix) batch = std::make_unique<MasterRenderBatch> (live, ids, rp, false, std::vector<juce::Uuid>(), spec.workFolder.getChildFile ("atmos"), true, true, true);      // 4.5.0: the encoder's feeds
+        else batch = std::make_unique<MasterRenderBatch> (live, ids, rp, false, spec.busIds, spec.workFolder.getChildFile ("atmos"), true, true);
         if (batch->getPrepareError().isNotEmpty()) earlyError = batch->getPrepareError();
     }
     if (startNow) startThread (juce::Thread::Priority::normal);
@@ -1005,8 +1076,300 @@ void AtmosExportJob::run()
     juce::MessageManager::callAsync ([fn, result] { if (fn) fn (result); });
 }
 
+// ----------------------------------------------------------------------------- 4.5.0: the immersive mix as a bed and objects
+namespace atmoslimit
+{
+std::vector<float> gains (const std::vector<float>& peaks, float ceiling, double sampleRate)
+{
+    const int n = (int) peaks.size();
+    std::vector<float> need ((size_t) n, 1.0f), low ((size_t) n, 1.0f), out ((size_t) n, 1.0f);
+    bool any = false;
+    for (int c = 0; c < n; ++c) if (peaks[(size_t) c] > ceiling) { need[(size_t) c] = ceiling / peaks[(size_t) c]; any = true; }
+    if (! any) return out;
+    // the lowest that this cell, the two before it and the kLook + 1 after it need (the peak filter is a few samples late: a cell's peak may
+    // be the cell before's); then let go slowly; then the mean of the last kLook + 1 - which is still no higher than any of them needs
+    for (int c = 0; c < n; ++c)
+    {
+        float m = 1.0f;
+        for (int u = juce::jmax (0, c - 2); u <= juce::jmin (n - 1, c + kLook + 1); ++u) m = juce::jmin (m, need[(size_t) u]);
+        low[(size_t) c] = m;
+    }
+    const float k = (float) (1.0 - std::exp (-(double) kCell / (0.08 * juce::jmax (8000.0, sampleRate))));
+    float r = 1.0f;
+    for (int c = 0; c < n; ++c) { r = juce::jmin (low[(size_t) c], r + (1.0f - r) * k); low[(size_t) c] = r; }
+    double sum = 0.0;
+    for (int c = 0; c < n; ++c)
+    {
+        sum += low[(size_t) c];
+        if (c > kLook) sum -= low[(size_t) (c - kLook - 1)];
+        out[(size_t) c] = (float) (sum / (double) juce::jmin (c + 1, kLook + 1));
+    }
+    return out;
+}
+}
+
+void atmosObjectGains51 (float x, float y, float z, float size, const immersive::DolbySettings& d, float* six) noexcept
+{
+    if (d.downmix51 == immersive::Down51Direct || d.downmix51 == immersive::Down51DirectRoom)
+    {
+        surround::pointGains (BusFormat::S51, x, d.downmix51 == immersive::Down51DirectRoom ? immersive::roomBalanceY (y) : y, z, size, 1.0f, six);
+        return;
+    }
+    float g8[8] = {}, m[8 * 6] = {};
+    surround::pointGains (BusFormat::S71, x, y, z, size, 1.0f, g8);
+    immersive::detail::sevenToFive (BusFormat::S71, BusFormat::S51, d.downmix51, m);
+    immersive::multiply (g8, 1, 8, m, 6, six);
+}
+
+namespace
+{
+    /** The true peak of a block of channels, sample by sample: the highest of the four points a 4 x oversampler puts round each sample
+        (the same filter as LoudnessMeter's), over every channel. */
+    struct PeakWatch
+    {
+        static constexpr int kTaps = 12;
+        double phase[4][kTaps] {};
+        std::vector<std::array<double, kTaps>> hist;
+        void prepare (int channels)
+        {
+            for (int p = 0; p < 4; ++p)
+            {
+                double sum = 0.0;
+                for (int t = 0; t < kTaps; ++t)
+                {
+                    const double m = (double) (4 * t + p) - (double) (4 * kTaps - 1) * 0.5, x = m / 4.0;
+                    const double sinc = std::abs (x) < 1.0e-9 ? 1.0 : std::sin (juce::MathConstants<double>::pi * x) / (juce::MathConstants<double>::pi * x);
+                    phase[p][t] = sinc * (0.5 + 0.5 * std::cos (juce::MathConstants<double>::pi * m / ((double) (4 * kTaps) * 0.5))); sum += phase[p][t];
+                }
+                for (int t = 0; t < kTaps; ++t) phase[p][t] /= sum;
+            }
+            hist.assign ((size_t) channels, {});
+        }
+        float push (const juce::AudioBuffer<float>& b, int i) noexcept
+        {
+            double top = 0.0;
+            for (int c = 0; c < juce::jmin (b.getNumChannels(), (int) hist.size()); ++c)
+            {
+                auto& h = hist[(size_t) c];
+                for (int t = kTaps - 1; t > 0; --t) h[(size_t) t] = h[(size_t) t - 1];
+                h[0] = (double) b.getSample (c, i);
+                top = juce::jmax (top, std::abs (h[0]));
+                for (int p = 0; p < 4; ++p) { double y = 0.0; for (int t = 0; t < kTaps; ++t) y += phase[p][t] * h[(size_t) t]; top = juce::jmax (top, std::abs (y)); }
+            }
+            return (float) top;
+        }
+    };
+}
+
+AtmosExportResult AtmosExportJob::executeFromMix()
+{
+    juce::ScopedNoDenormals noDenormals;
+    AtmosExportResult R;
+    auto setStatus = [this] (const juce::String& t) { const juce::ScopedLock sl (lock); status = t; };
+    if (earlyError.isNotEmpty()) { R.error = earlyError; return R; }
+    if (! spec.destFolder.createDirectory()) { R.error = "Cannot create the folder " + spec.destFolder.getFullPathName(); return R; }
+    spec.workFolder.createDirectory();
+    struct Tidy { juce::File f; ~Tidy() { f.deleteRecursively(); } } tidy { spec.workFolder };
+    stage = 0; setStatus ("Rendering the immersive mixes...");
+    {
+        const auto err = batch->run (&sub, &cancelFlag);
+        if (err == "Cancelled.") { R.cancelled = true; return R; }
+        if (err.isNotEmpty()) { R.error = err; return R; }
+    }
+    stage = 1;
+    juce::AudioFormatManager fm; td::registerAudioFormats (fm);
+    const int total = batch->total();
+    const int kBed = Project::AtmosLayout::kBedChannels, kLfe = immersive::DolbySettings::kBedLfe, block = 4096, step = 256;
+    for (int i = 0; i < total; ++i)
+    {
+        if (cancelFlag) { R.cancelled = true; break; }
+        const auto& item = spec.items[(size_t) i];
+        const auto& feeds = batch->feedsFor (i);
+        setStatus ("Measuring " + atmosBaseName (item) + "...");
+        std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (feeds.file));
+        if (rd == nullptr) { R.error = "Cannot read the render of " + item.baseName; return R; }
+        const int channels = (int) rd->numChannels, nObj = channels - kBed;
+        if (channels != feeds.channels || nObj != (int) feeds.objects.size() || nObj < 0) { R.error = "The render of " + item.baseName + " is not what was asked for (" + juce::String (channels) + " channels)."; return R; }
+        const juce::int64 frames = rd->lengthInSamples;
+        const double rate = rd->sampleRate > 0.0 ? rd->sampleRate : batch->rateFor (i);
+        if (frames <= 0) { R.error = "A render is missing for " + item.baseName + "."; return R; }
+        const juce::int64 padB = padSamples (item.padBeforeSeconds, rate), padA = padSamples (item.padAfterSeconds, rate), whole = padB + frames + padA;
+        const auto& dolby = feeds.dolby;
+
+        // what the file is: one 7.1.2 bed, then every object, each with where it is over the piece (the piece starts after the silence before)
+        adm::Description d;
+        d.beds.push_back ({ "Bed", immersive::kBedFormat });
+        for (auto& o : feeds.objects)
+        {
+            adm::Object ob; ob.name = o.name;
+            for (auto& mv : o.moves)
+            {
+                const juce::int64 at = ob.blocks.empty() ? 0 : padB + mv.at;
+                if (! ob.blocks.empty() && (at <= ob.blocks.back().start || at >= whole)) continue;
+                ob.blocks.push_back ({ at, mv.x, mv.y, mv.z, mv.size });
+            }
+            if (ob.blocks.empty()) ob.blocks.push_back ({});
+            d.objects.push_back (std::move (ob));
+        }
+        d.frames = whole; d.sampleRate = rate; d.bitDepth = 24; d.programmeName = item.baseName;
+        if (const auto e = adm::check (d); e.isNotEmpty()) { R.error = "\"" + item.baseName + "\": " + e; return R; }
+        if (spec.writeDolby)
+        {
+            dbmd::Settings ds;
+            const auto ver = juce::StringArray::fromTokens (spec.toolVersion, ".", "");
+            ds.versionMajor = ver[0].getIntValue(); ds.versionMinor = ver[1].getIntValue(); ds.versionPatch = ver[2].getIntValue();
+            ds.warpMode = dolby.downmix51 == immersive::Down51Direct ? dbmd::WarpDirect : dolby.downmix51 == immersive::Down51DirectRoom ? dbmd::WarpDirectRoomBalance
+                        : dolby.downmix51 == immersive::Down51ProLogicIIx ? dbmd::WarpProLogicIIx : dbmd::WarpLoRo;
+            ds.downmix5to2 = dolby.downmix20 == immersive::Down20LoRo ? dbmd::DownLoRo : dbmd::DownLtRtProLogicII;
+            ds.phase90 = dolby.downmix20 == immersive::Down20LtRtPhase90;
+            auto trim = [&] (int to, int from)
+            {
+                const auto& t = dolby.trims[from]; auto& o = ds.trims[to];
+                o.automatic = ! t.manual; o.surroundDb = t.surroundDb; o.heightDb = t.heightDb; o.overheadBalance = t.overhead; o.listenerBalance = t.listener;
+            };
+            trim (dbmd::Trim20, immersive::Trim51); trim (dbmd::Trim51, immersive::Trim51); trim (dbmd::Trim71, immersive::Trim71);
+            trim (dbmd::Trim512, immersive::Trim512); trim (dbmd::Trim514, immersive::Trim514);
+            auto mode = [] (int m) { return m == binaural::Off ? dbmd::ModeOff : m == binaural::Near ? dbmd::ModeNear : m == binaural::Far ? dbmd::ModeFar : dbmd::ModeMid; };
+            for (int c = 0; c < kBed; ++c) ds.renderModes.push_back (mode (c == kLfe ? (int) binaural::Off : dolby.bedModes[c]));
+            for (auto& o : feeds.objects) ds.renderModes.push_back (mode (o.binaural));
+            d.dbmd = dbmd::build (ds);
+            R.wroteDolby = true;
+        }
+
+        // the 5.1 re-render (what loudness and true peak are judged on): the bed by the mix's 5.1 downmix, every object where it is then
+        const auto bedTo5 = immersive::downmixMatrix (immersive::kBedFormat, BusFormat::S51, [&] { auto q = dolby; for (auto& t : q.trims) t.manual = false; return q; }());
+        float two[6 * 2]; immersive::detail::fiveToTwo (dolby.downmix20, two);
+        const float pieceGain = juce::Decibels::decibelsToGain (juce::jlimit (AtmosExportSettings::kMinGainDb, AtmosExportSettings::kMaxGainDb, item.atmosGainDb));
+        juce::AudioBuffer<float> src (channels, block), five (6, block);
+        std::vector<size_t> at ((size_t) nObj, 0);
+        std::vector<std::array<float, 6>> og ((size_t) nObj);
+        adm::LfeLowPass lfe;
+        // one block of the piece's own audio (file position pos - padB): read, the LFE low-passed, the piece's level and the limiter's gain
+        // put on every channel, and its 5.1 re-render made in 'five'
+        auto startPass = [&] { std::fill (at.begin(), at.end(), (size_t) 0); for (int k = 0; k < nObj; ++k) { const auto& b = d.objects[(size_t) k].blocks[0]; atmosObjectGains51 (b.x, b.y, b.z, b.size, dolby, og[(size_t) k].data()); } lfe.design (spec.lfeHz, rate); };
+        auto makeBlock = [&] (juce::int64 pos, int n, const std::vector<float>* limiter) -> bool
+        {
+            if (! rd->read (&src, 0, n, pos, true, true)) return false;
+            if (spec.lfeLowPass) lfe.process (src.getWritePointer (kLfe), n);
+            for (int c = 0; c < channels; ++c)
+            {
+                float* x = src.getWritePointer (c);
+                if (limiter == nullptr || limiter->empty()) { if (pieceGain != 1.0f) juce::FloatVectorOperations::multiply (x, pieceGain, n); }
+                else for (int s = 0; s < n; ++s) x[s] *= pieceGain * atmoslimit::gainAt (*limiter, pos + s);
+            }
+            five.clear (0, n);
+            for (int c = 0; c < kBed; ++c)
+                for (int j = 0; j < 6; ++j)
+                    if (const float g = bedTo5[(size_t) (c * 6 + j)]; g != 0.0f) five.addFrom (j, 0, src, c, 0, n, g);
+            for (int s0 = 0; s0 < n; s0 += step)
+            {
+                const int m = juce::jmin (step, n - s0);
+                const juce::int64 filePos = padB + pos + s0;
+                for (int k = 0; k < nObj; ++k)
+                {
+                    const auto& blocks = d.objects[(size_t) k].blocks;
+                    auto& bi = at[(size_t) k];
+                    bool moved = false;
+                    while (bi + 1 < blocks.size() && blocks[bi + 1].start <= filePos) { ++bi; moved = true; }
+                    if (moved) atmosObjectGains51 (blocks[bi].x, blocks[bi].y, blocks[bi].z, blocks[bi].size, dolby, og[(size_t) k].data());
+                    for (int j = 0; j < 6; ++j)
+                        if (const float g = og[(size_t) k][(size_t) j]; g != 0.0f) five.addFrom (j, s0, src, kBed + k, s0, m, g);
+                }
+            }
+            return true;
+        };
+        // 1. the limiter's gains (only when asked for): the re-render's true peak, cell by cell
+        std::vector<float> limiter;
+        if (spec.limit)
+        {
+            std::vector<float> cells ((size_t) (frames / atmoslimit::kCell + 1), 0.0f);
+            PeakWatch watch; watch.prepare (6);
+            startPass();
+            for (juce::int64 pos = 0; pos < frames; pos += block)
+            {
+                if (cancelFlag) { R.cancelled = true; return R; }
+                const int n = (int) juce::jmin ((juce::int64) block, frames - pos);
+                if (! makeBlock (pos, n, nullptr)) { R.error = "Cannot read the render of " + item.baseName + "."; return R; }
+                for (int s = 0; s < n; ++s) { auto& cell = cells[(size_t) ((pos + s) / atmoslimit::kCell)]; cell = juce::jmax (cell, watch.push (five, s)); }
+                sub = ((float) i + 0.4f * (float) (pos + n) / (float) frames) / (float) juce::jmax (1, total);
+            }
+            limiter = atmoslimit::gains (cells, juce::Decibels::decibelsToGain (spec.ceilingDbTp), rate);
+        }
+        // 2. the file: silence before, the piece, silence after - and the loudness and true peak of what was written, on its re-render
+        setStatus ("Writing " + atmosBaseName (item) + "...");
+        const auto dest = spec.destFolder.getChildFile (juce::File::createLegalFileName (atmosBaseName (item)) + ".wav");
+        adm::FileWriter w (dest, d, spec.dither, rf64At);
+        if (! w.ok()) { R.error = w.getError(); return R; }
+        juce::File previewFile;
+        std::unique_ptr<juce::AudioFormatWriter> pw; std::unique_ptr<DitherOut> pd;
+        if (spec.stereoPreview)
+        {
+            previewFile = spec.destFolder.getChildFile (juce::File::createLegalFileName (item.baseName + " (Atmos stereo preview)") + ".wav");
+            previewFile.deleteFile();
+            pw = audioops::makeWavWriter (previewFile, rate, 2, false);
+            if (pw == nullptr) { R.error = "Cannot write " + previewFile.getFullPathName(); return R; }
+            pd = std::make_unique<DitherOut> (*pw, spec.dither);
+        }
+        juce::AudioBuffer<float> zeros (channels, block), stereo (2, block);
+        zeros.clear();
+        std::vector<const float*> ptrs ((size_t) channels);
+        auto silence = [&] (juce::int64 count) -> bool
+        {
+            stereo.clear();
+            for (juce::int64 dn = 0; dn < count; dn += block)
+            {
+                const int n = (int) juce::jmin ((juce::int64) block, count - dn);
+                for (int c = 0; c < channels; ++c) ptrs[(size_t) c] = zeros.getReadPointer (c);
+                if (! w.write (ptrs.data(), n)) return false;
+                if (pd != nullptr && ! pd->write (stereo, 0, n)) return false;
+            }
+            return true;
+        };
+        LoudnessMeter meter; meter.prepare (rate, 6);
+        float peak = 0.0f, least = 1.0f;
+        if (! silence (padB)) { R.error = w.ok() ? "Could not write " + previewFile.getFileName() : w.getError(); return R; }
+        startPass();
+        for (juce::int64 pos = 0; pos < frames; pos += block)
+        {
+            if (cancelFlag) { R.cancelled = true; return R; }
+            const int n = (int) juce::jmin ((juce::int64) block, frames - pos);
+            if (! makeBlock (pos, n, &limiter)) { R.error = "Cannot read the render of " + item.baseName + "."; return R; }
+            meter.process (five.getArrayOfReadPointers(), 6, n);
+            for (int c = 0; c < channels; ++c) { ptrs[(size_t) c] = src.getReadPointer (c); peak = juce::jmax (peak, src.getMagnitude (c, 0, n)); }
+            if (! w.write (ptrs.data(), n)) { R.error = w.getError(); return R; }
+            if (pd != nullptr)
+            {
+                stereo.clear (0, n);
+                for (int c = 0; c < 6; ++c) for (int j = 0; j < 2; ++j) if (const float g = two[c * 2 + j]; g != 0.0f) stereo.addFrom (j, 0, five, c, 0, n, g);
+                if (! pd->write (stereo, 0, n)) { R.error = "Could not write " + previewFile.getFileName() + ": the drive did not take it (is it full?)"; return R; }
+            }
+            sub = ((float) i + (spec.limit ? 0.4f : 0.0f) + (spec.limit ? 0.6f : 1.0f) * (float) (pos + n) / (float) frames) / (float) juce::jmax (1, total);
+        }
+        for (float g : limiter) least = juce::jmin (least, g);
+        if (! silence (padA)) { R.error = w.ok() ? "Could not write " + previewFile.getFileName() : w.getError(); return R; }
+        if (! w.finish()) { R.error = w.getError(); return R; }
+        pd.reset(); pw.reset();
+        if (previewFile != juce::File())
+        {
+            if (const auto e = audioops::checkWrittenLength (&fm, previewFile, whole); e.isNotEmpty()) { R.error = e; return R; }
+            R.previews.add (previewFile.getFullPathName());
+        }
+        R.files.add (dest.getFullPathName()); R.frames.push_back (whole); R.sampleRate = rate;
+        R.fileChannels.push_back (channels); R.fileObjects.push_back (nObj); R.channels = juce::jmax (R.channels, channels);
+        R.lufs.push_back (meter.integratedLufs()); R.truePeakDb.push_back (meter.truePeakDb());
+        R.limitedDb.push_back (least < 1.0f ? (double) juce::Decibels::gainToDecibels (least) : 0.0);
+        R.peakDb = juce::jmax (R.peakDb, peak > 0.0f ? juce::Decibels::gainToDecibels (peak) : -100.0f);
+        if (peak >= 1.0f) R.clipped = true;
+        R.notes.addArray (feeds.notes);
+    }
+    R.notes.removeDuplicates (false);
+    sub = 1.0f;
+    return R;
+}
+
 AtmosExportResult AtmosExportJob::execute()
 {
+    if (spec.fromMix) return executeFromMix();
     juce::ScopedNoDenormals noDenormals;
     AtmosExportResult R;
     auto setStatus = [this] (const juce::String& t) { const juce::ScopedLock sl (lock); status = t; };

@@ -539,3 +539,12 @@ copies it like everything else, which is fine.
     goes through Dolby's downmixes (Lo/Ro by default), where 4.3.0 panned straight into that layout - the mix itself is the same.
     Shared files touched: `src/core/Mixer.h`, `Immersive.h`, `Project.cpp`, `AudioEngine.h` / `.cpp`, new `src/core/Binaural.h`;
     `tests/core_test.cpp`.
+  - Still contract 3 (fermata 4.5.0, fermata:Live 0.10.72): **the immersive mix, build 3** - the Dolby Atmos file. New keys, all
+    optional, all in a project file's `"mastering"`: on a piece of the list `padBefore` and `padAfter` (seconds of silence, only when
+    set) and `atmosGainDb` (only when not 0); in `"atmos"`: `source` (`"mix"` or `"buses"`), `writeDolby` (only when false), `limit`
+    (only when true), `ceilingDbTp` (only when not -1), `stereoPreview` (only when true). A file with buses ticked and no `source` is
+    3.40.0 - 4.4.0's and goes on writing those buses. fermata:Live reads none of them and keeps them when it saves (rule 3); an
+    older fermata drops them when it saves and writes its Virtual Master without the silence. No engine value changed: the capture of
+    what feeds the encoder bus exists only in an offline render that asks for it. Shared files touched: `src/core/AudioEngine.h` /
+    `.cpp`, `Project.h` / `.cpp`, `Bounce.h` / `.cpp`, `MasterRender.h` / `.cpp`, `MasterDef.h` / `.cpp`, `MasterExport.h` / `.cpp`,
+    `AdmWriter.h` / `.cpp`, new `src/core/DolbyMetadata.h`; `tests/core_test.cpp`.

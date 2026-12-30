@@ -437,7 +437,7 @@ std::unique_ptr<AudioEngine::Plan> AudioEngine::buildPlan() const
                     mainNode.encoder = true;
                     const int heardAs = mainNode.bus->monitor.load (std::memory_order_relaxed);
                     mainNode.monitorFormat = immersive::monitorFormat (mainNode.format, heardAs);
-                    if (immersive::monitorIsBinaural (heardAs))
+                    if (immersive::monitorIsBinaural (heardAs) && offlineMixerId.isNull())       // (4.5.0: not in an offline render - nothing there is heard)
                     {
                         // 4.4.0: on headphones - the bus mixes for the room's own speakers (monitorFormat is the room's), and everything sent to
                         // it is gathered again by binaural mode for fermata's own headphone render (Headphones)
@@ -515,7 +515,7 @@ std::unique_ptr<AudioEngine::Plan> AudioEngine::buildPlan() const
                     else              { sp.kind = SendPlan::Kind::Across; sp.srcCh = trackCh; }
                 }
                 else if (! surround::isSurround (src.format)) { sp.kind = SendPlan::Kind::Pan; sp.srcCh = 2; sp.stripPans = false; }
-                else if (src.format == dst.format && ! (dst.encoder && (dst.monitorFormat != dst.format || immersive::activeTrim (dst.monitorFormat, m->dolby) != nullptr || immersive::detail::fiveFamily (dst.monitorFormat))))
+                else if (src.format == dst.format && ! (dst.encoder && (dst.monitorFormat != dst.format || immersive::activeTrim (dst.monitorFormat, m->dolby) != nullptr || immersive::detail::fiveFamily (dst.monitorFormat) || offlineFeeds)))       // (4.5.0: or its channels are being captured for the file - a copy has none to give)
                                                               { sp.kind = SendPlan::Kind::Direct; sp.srcCh = src.width; }
                 else                                          { sp.kind = SendPlan::Kind::Fold; sp.srcCh = src.width; }
                 if (sp.kind == SendPlan::Kind::Fold)
@@ -562,6 +562,30 @@ std::unique_ptr<AudioEngine::Plan> AudioEngine::buildPlan() const
                 nd->tapIdx = it != offlineTaps.end() ? idxOf[(size_t) (it - offlineTaps.begin())] : -1;
                 const auto ip = std::find (offlinePreTaps.begin(), offlinePreTaps.end(), id);
                 nd->tapPreIdx = ip != offlinePreTaps.end() ? (int) offlineTaps.size() + (int) (ip - offlinePreTaps.begin()) : -1;
+            }
+            // 4.5.0 (the Dolby Atmos file): the feeds of an immersive mix's encoder bus, as the file holds them (Project::atmosLayout) - one
+            // more capture after the taps. Every send into the encoder bus is told what it is there.
+            if (offlineFeeds && m->immersive)
+            {
+                Node* enc = nullptr;
+                for (auto& nd : mp->order) if (nd->encoder) enc = nd.get();
+                if (enc != nullptr)
+                {
+                    const auto lay = project.atmosLayout (*m);
+                    mp->feedIdx = (int) offlineTaps.size() + (int) offlinePreTaps.size();
+                    mp->feedChannels = lay.channels();
+                    mp->capTmp.setSize (kMaxBusChannels, maxBlock);
+                    for (auto& nd : mp->order)
+                        for (auto& sp : nd->sends)
+                        {
+                            if (sp.dest != enc) continue;
+                            const auto* f = lay.feedOf (sp.st);
+                            if (f == nullptr) continue;
+                            if (f->kind == Project::AtmosFeed::Kind::Object && sp.kind == SendPlan::Kind::Pan) { sp.capKind = 1; sp.capFirst = Project::AtmosLayout::kBedChannels + f->firstObject; }
+                            else if (f->kind == Project::AtmosFeed::Kind::Bed && sp.kind == SendPlan::Kind::Pan) sp.capKind = 2;
+                            else if (f->kind == Project::AtmosFeed::Kind::Bus && (sp.kind == SendPlan::Kind::Fold || sp.kind == SendPlan::Kind::Across)) { sp.capKind = 3; sp.capMap = f->channelMap; }
+                        }
+                }
             }
         }
         // ---- delay compensation: every path through the mixer is made equally long, so a plug-in that holds the sound back (look-ahead,
@@ -648,10 +672,13 @@ std::unique_ptr<AudioEngine::Plan> AudioEngine::buildPlan() const
                 if (nd->tapIdx >= 0)    tapLongest = juce::jmax (tapLongest, nd->postOutLat());
                 if (nd->tapPreIdx >= 0) tapLongest = juce::jmax (tapLongest, nd->outLat);
             }
+            if (mp->feedIdx >= 0) for (auto& nd : mp->order) if (nd->encoder) tapLongest = juce::jmax (tapLongest, nd->inLat);       // (4.5.0: the feeds are taken where they arrive at the encoder bus)
             for (auto& nd : mp->order)
             {
                 if (nd->tapIdx >= 0)    nd->tapDelay.init (tapLongest - nd->postOutLat(), nd->width);
                 if (nd->tapPreIdx >= 0) nd->tapDelayPre.init (tapLongest - nd->outLat, nd->width);
+                for (auto& sp : nd->sends)
+                    if (sp.capKind != 0) sp.capDelay.init (sp.delay.len + tapLongest - sp.dest->inLat, sp.capKind == 2 ? Project::AtmosLayout::kBedChannels : sp.srcCh);
             }
             mp->tapLatency = tapLongest;
         }
@@ -753,6 +780,13 @@ double AudioEngine::heardDelaySeconds (const juce::Uuid& editId) const
 {
     const double sr = sampleRate > 0.0 ? sampleRate : 48000.0;
     return (double) playMixerLatency (editId) / sr + devOutLatency.load (std::memory_order_relaxed) + 0.001 * converterMs.load (std::memory_order_relaxed);
+}
+
+int AudioEngine::offlineFeedChannels() const
+{
+    if (auto* pl = plan.load (std::memory_order_acquire))
+        for (auto& mp : pl->mixers) if (mp->mixer->id == offlineMixerId) return mp->feedIdx >= 0 ? mp->feedChannels : 0;
+    return 0;
 }
 
 int AudioEngine::offlineLatency() const
@@ -1554,7 +1588,7 @@ void AudioEngine::processMixer (const Plan& pl, MixerPlan& mp, const float* cons
         {
             nd->srcDelay.clear(); nd->alignDelay.clear(); nd->outDelay.clear(); nd->tapDelay.clear(); nd->tapDelayPre.clear();
             if (nd->phones != nullptr) { nd->phones->renderer.reset(); nd->phones->delay.clear(); }
-            for (auto& sp : nd->sends) sp.delay.clear();
+            for (auto& sp : nd->sends) { sp.delay.clear(); sp.capDelay.clear(); }
         }
     }
 
@@ -1948,6 +1982,49 @@ void AudioEngine::processMixer (const Plan& pl, MixerPlan& mp, const float* cons
                 }
                 else                                                 // Across: channel for channel, as far as both go
                     for (int c = 0; c < juce::jmin (sc, dc); ++c) mp.sendTmp.copyFromWithRamp (c, 0, sp_[c], n, a0, a1);
+                // 4.5.0 (the Dolby Atmos file; an offline render only: AudioEngine::setOfflineFeeds): this source as the file holds it - an
+                // object's own channels, a bed source panned into the 7.1.2 bed, a surround bus channel by channel - with the source's own
+                // level (the ramp above), the send's, and the encoder bus's input gain, fader and mute; then held back like the send itself,
+                // so every feed and every other capture are in step.
+                if (sp.capKind != 0 && captureBufs != nullptr && mp.feedIdx >= 0 && mp.feedIdx < (int) captureBufs->size())
+                {
+                    auto& cap = (*captureBufs)[(size_t) mp.feedIdx];
+                    const auto* eb = sp.dest->bus;
+                    const float e1 = eb == nullptr ? 1.0f : eb->mute.get() ? 0.0f : dbToGain (eb->gainDb.get()) * dbToGain (eb->inGainDb.get());
+                    const float e0 = sp.capEncSet ? sp.capLastEnc : e1;
+                    sp.capLastEnc = e1; sp.capEncSet = true;
+                    const float s0 = sd->lastGain, s1 = st1;
+                    const int cw = juce::jmin ((int) kMaxBusChannels, sp.capKind == 2 ? (int) Project::AtmosLayout::kBedChannels : sc);
+                    float* tp[kMaxBusChannels];
+                    for (int j = 0; j < cw; ++j) { tp[j] = mp.capTmp.getWritePointer (j); juce::FloatVectorOperations::clear (tp[j], n); }
+                    auto level = [&] (int i) { const float t = (float) (i + 1) * invN; return (a0 + (a1 - a0) * t) * (s0 + (s1 - s0) * t) * (e0 + (e1 - e0) * t); };
+                    if (sp.capKind == 2)
+                    {
+                        float xs2[2] = { 0.0f, 0.0f }, mb[2 * kMaxBusChannels] = {};
+                        const auto pos2 = sd->panPos();
+                        if (sp.stripPans) surround::sourceXs (pos2, sc, nd.strip->pan.get(), nd.strip->panL.get(), nd.strip->panR.get(), xs2);
+                        else              surround::sourceXs (pos2, sc, 0.0f, -1.0f, 1.0f, xs2);
+                        surround::sourceMatrix (immersive::kBedFormat, sc, xs2, pos2, mb);
+                        const float* mb0 = sp.capHasLast ? sp.capLastM : mb;
+                        for (int c = 0; c < juce::jmin (sc, 2); ++c)
+                            for (int j = 0; j < cw; ++j)
+                            {
+                                const float g0b = mb0[c * cw + j], g1b = mb[c * cw + j];
+                                if (g0b == 0.0f && g1b == 0.0f) continue;
+                                const float* x = sp_[c];
+                                for (int i = 0; i < n; ++i) tp[j][i] += x[i] * level (i) * (g0b + (g1b - g0b) * (float) (i + 1) * invN);
+                            }
+                        std::copy (mb, mb + 2 * cw, sp.capLastM); sp.capHasLast = true;
+                    }
+                    else
+                        for (int c = 0; c < cw; ++c) { const float* x = sp_[c]; for (int i = 0; i < n; ++i) tp[c][i] = x[i] * level (i); }
+                    if (sp.capDelay.len > 0) sp.capDelay.run (tp, cw, n);
+                    for (int c = 0; c < cw; ++c)
+                    {
+                        const int to = sp.capKind == 1 ? sp.capFirst + c : sp.capKind == 2 ? c : c < (int) sp.capMap.size() ? sp.capMap[(size_t) c] : -1;
+                        if (to >= 0 && to < cap.getNumChannels()) cap.addFrom (to, 0, tp[c], n);
+                    }
+                }
                 src = &mp.sendTmp;
             }
             bool hasInserts = false;

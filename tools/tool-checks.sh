@@ -67,7 +67,11 @@ run_asan ()
     echo "== address and undefined-behaviour checks ($O)"
     build_core "$O" "$CXX"
     local L="-fsanitize=address,undefined -lpthread -ldl -lrt"
-    for t in core_test stress_test timeformat_test remote_hub_test; do $CXX -c "$HERE/tests/$t.cpp" -o "$O/t_$t.o" 2>"$O/t_$t.log" || echo "FAILED $t"; done
+    # 4.5.0: the test programs with line numbers only (-g1) and no variable tracking - tests/core_test.cpp is one very large file, and with
+    # full debug information the compiler needed more than 6 GB for it under these checkers (it was killed for memory on an 8 GB machine).
+    # A report still names the function, the file and the line.
+    local CXXT="${CXX/ -g / -g1 -fno-var-tracking }"
+    for t in core_test stress_test timeformat_test remote_hub_test; do $CXXT -c "$HERE/tests/$t.cpp" -o "$O/t_$t.o" 2>"$O/t_$t.log" || echo "FAILED $t"; done
     g++ "$O/t_core_test.o" $CORE_OBJS $JUCE_OBJS -o "$O/core_test" $L
     g++ "$O/t_stress_test.o" $CORE_OBJS $JUCE_OBJS -o "$O/stress_test" $L
     g++ "$O/t_timeformat_test.o" "$O/core_Ltc.o" $JUCE_OBJS -o "$O/timeformat_test" $L

@@ -208,8 +208,10 @@ inline DetailPicture render (const std::vector<std::vector<float>>& tracks, doub
             if (progress) progress ((float) (doneTracks.fetch_add (1) + 1) / (float) tracks.size());
         }
     };
+    // 4.5.0: the helpers run a step below the rest of the program, as the fix tools' have since 4.2.18 (workers::forEach) - a picture is made
+    // while the music plays (every page turn of a window that follows the playhead), and the playback and the windows come first.
     std::vector<std::thread> pool;
-    for (int i = 1; i < nT; ++i) pool.emplace_back (worker, i);
+    for (int i = 1; i < nT; ++i) pool.emplace_back ([&worker, i] { CoreReservation::lowerThisThread(); worker (i); });
     worker (0);
     for (auto& th : pool) th.join();
     if (stop.load()) return DetailPicture();

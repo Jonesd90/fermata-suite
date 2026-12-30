@@ -48,6 +48,29 @@ struct BounceSettings
     /** 4.3.0 (docs/IMMERSIVE.md): which of an Edit mixer's two mixes the render goes through - the one loaded (a bounce is of what is heard), or
         one of the two whatever is loaded (a stereo deliverable: the stereo mix; an Atmos file: the immersive one). */
     Project::MixChoice mix = Project::MixChoice::AsLoaded;
+    /** 4.5.0 (the Dolby Atmos file): every piece also gets ONE more file, after its other outputs - what feeds the encoder bus of the
+        immersive mix it is rendered through, as the Dolby file holds it (Project::atmosLayout: the 7.1.2 bed's ten channels, then every
+        object's own channel), 32-bit float - and BounceResult::feeds says what its channels are and where each object was, block by block.
+        A piece whose mixer holds no immersive mix stops the render. */
+    bool encoderFeeds = false;
+};
+
+/** 4.5.0: where an object of a rendered piece was from sample 'at' of its file on (see BounceSettings::encoderFeeds). */
+struct BounceFeedMove { juce::int64 at = 0; float x = 0.0f, y = 1.0f, z = 0.0f, size = 0.0f; };
+struct BounceFeedObject
+{
+    juce::String name;
+    int binaural = binaural::kDefaultMode;
+    bool fixed = false;                       // a surround bus's speaker: one move, at 0
+    std::vector<BounceFeedMove> moves;        // the first at 0; a new one only when it has moved (20 ms apart at the closest)
+};
+struct BounceFeeds
+{
+    juce::File file;
+    int channels = 0, bedSources = 0;
+    std::vector<BounceFeedObject> objects;    // channel 10 + i of the file
+    immersive::DolbySettings dolby;           // the mix's own Dolby settings, as the render copy had them
+    juce::StringArray notes;                  // what of the mix is NOT in the file (plug-ins on the encoder bus, on an output into it)
 };
 
 struct BounceResult
@@ -58,6 +81,7 @@ struct BounceResult
     bool cancelled = false;
     bool clipped = false;                    // went over 0 dBFS (only possible without normalising)
     juce::StringArray notes;                 // (3.81.1) what the render had to do about plug-ins that were not ready: waited for one, rendered a piece again (also in the log)
+    std::vector<BounceFeeds> feeds;          // 4.5.0: one per piece, in the order of the items (BounceSettings::encoderFeeds)
 };
 
 /** Renders audio through a private copy of the project (so the live mixers, their plug-ins and the audio device are never disturbed),

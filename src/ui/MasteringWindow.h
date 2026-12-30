@@ -172,6 +172,13 @@ private:
     juce::ToggleButton atmosLfeToggle, atmosDitherToggle;
     juce::Slider atmosLfeSlider;
     juce::TextEditor atmosFolderEditor;
+    // 4.5.0 (the immersive mix, build 3): what the files are made from, Dolby's settings in them, the limiter, the stereo preview - and
+    // the chosen piece's own level and its silence before and after (that silence is the Virtual Master's file's too)
+    juce::Label atmosSourceCaption, atmosCeilingUnit, atmosPieceCaption, atmosGainCaption, atmosBeforeCaption, atmosAfterCaption, atmosPadNote;
+    juce::ComboBox atmosSourceBox;
+    juce::ToggleButton atmosDolbyToggle, atmosLimitToggle, atmosPreviewToggle;
+    juce::Slider atmosCeilingSlider, atmosGainSlider, atmosBeforeSlider, atmosAfterSlider;
+    std::vector<juce::Component*> atmosMore();
     double atmosProgressValue = 0.0;
     juce::ProgressBar atmosProgress { atmosProgressValue };
     std::unique_ptr<AtmosExportJob> atmosJob;

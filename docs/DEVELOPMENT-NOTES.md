@@ -2620,6 +2620,96 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.5.0 - the immersive mix, build 3: the Dolby Atmos file (30 December 2026, built with Fable)
+
+The plan and the user's words: `docs/IMMERSIVE.md`; what the profile and the delivery spec ask of the file: `docs/ATMOS-EXPORT.md`.
+
+**What the file is** (`Project::atmosLayout`): ONE 7.1.2 bed (ten channels, always there, as the delivery specs ask), then one channel
+per object in the order of `encoderSources`. A mono / stereo source that is an object: one / two objects with their own sound. A bed
+source: panned into the bed. A surround Int Bus (or a track wider than stereo): its bed speakers into the bed (5.1's Ls / Rs into the
+side surrounds), every other speaker a FIXED object at that speaker. The engine and the writer both go by this one function, so they
+cannot disagree about which channel is what.
+
+**How the sound gets there** (`AudioEngine::setOfflineFeeds`, `SendPlan::capKind`): no new nodes and no wider buffers. An offline
+render that asks for the feeds gets ONE more capture after the taps; every send INTO the encoder bus adds its share to it at the moment
+it is mixed - an object's own channels (before the panner), a bed source through `surround::sourceMatrix (7.1.2)` with the gains
+crossfaded from the block before, a bus channel by channel through `capMap` - times the source's fader ramp, the send's level ramp and
+the encoder bus's own input gain x fader x mute. `capDelay` (the send's own compensation delay plus what the taps wait) lines it up
+with everything else; `offlineLatency()` covers it. Considered and not done: making the encoder node as wide as the file (up to 128
+channels) - every fixed array in the engine is `kMaxBusChannels` (18) wide.
+- A surround bus into the encoder bus is never `Direct` in such a render (a `Direct` send has no channels of its own to give).
+- The headphone render is never set up in an offline render (`Headphones`): nothing there is heard.
+- NOT in the capture: the encoder bus's plug-ins, a plug-in on an output / send into it (both run on the room's channels, after the
+  panner), an object's Centre setting. `BounceFeeds::notes` says so for the piece, and the Atmos tab's box at the end shows it.
+
+**Where the objects are** (`Bouncer::render`: `noteMoves`): the Bouncer already applies the edit's automation to its render copy block
+by block (512 samples). After each block's automation the object's place is read from the copy - the send's panner and, while it
+follows it, the channel's own pan - and kept as a move when it differs from the last by more than 0.001 and the last is at least 20 ms
+old. The time of a move is the block's own position: the feeds are in step with it. So the file's moves are what the render really did,
+whatever drives the panner. `adm::Object::blocks` -> one `audioBlockFormat` each (`jumpPosition` 1, interpolation 0 on the first,
+0.005208 s on the rest, as the profile has it; `width` / `depth` / `height` all three when it has a size).
+
+**Dolby's chunk** (`src/core/DolbyMetadata.h`): see its top. The layout is from MediaInfoLib's reader (BSD) and EBU 3285 s6; the Atmos
+segment is written 248 bytes long with the fields that reader names at the offsets it reads them (168 bytes), the rest zero. The
+binaural modes there are numbered Off 0, Near 1, Far 2, Mid 3 - not fermata's order. The nine trim layouts are 2.0, 5.1, 7.1, 2.1.2,
+5.1.2, 7.1.2, 2.1.4, 5.1.4, 7.1.4: fermata's "5.1 and 2.0" goes into the first two, 7.1, 5.1.2 and 5.1.4 into theirs, the rest stay
+automatic; "2.0 Direct" has no place in this layout and is not written. UNTRIED against anything of Dolby's: if a tool refuses a file,
+the first things to look at are the Atmos segment's length, the first 32 bytes ("Created with fermata": Dolby's own tools write their
+own words there) and the Dolby Digital Plus segment's values.
+
+**The export** (`AtmosExportJob::executeFromMix`): the feeds file (32-bit float, 10 + objects channels) is read twice when the limiter
+is on (once to find the gains, once to write), once otherwise. `makeBlock` does the same thing in both passes: the LFE low-pass, the
+piece's level and the limiter's gain on EVERY channel, and the 5.1 re-render (the bed through `immersive::downmixMatrix (7.1.2, 5.1)`
+without trims; each object through `atmosObjectGains51`, its place looked up every 256 samples). `LoudnessMeter` on the re-render gives
+the figures in the box. The stereo preview is that re-render through `immersive::detail::fiveToTwo`.
+- **The limiter** (`atmoslimit`): because the re-render is a SUM of the file's channels, one gain on every channel limits the re-render
+  exactly. The re-render's true peak (4 x oversampled, the meter's own filter) is kept per cell of 16 samples; `gains()` takes the
+  least any cell near needs, lets go over 80 ms, and averages - proved in its comment never to exceed what a cell and its two neighbours
+  need, so the glide between cells is safe. Checked by a test on random peaks, and by the export test (a file 12 dB too hot held at its
+  ceiling within 0.05 dB).
+- **The silence** (`MasterItem::padBeforeSeconds / padAfterSeconds`, `padSamples`): written as silence round the piece in the Atmos
+  file; in the Virtual Master a padded COPY of the render takes the render's place right after the renders are known
+  (`MasterExportJob::execute`, before "2. sample rate"), stems too - the render itself is the DDP's as well and is not touched, and a
+  listening copy never has it. Both use `padSamples` at the render's own rate, so the two files are the same length.
+
+**Leads.**
+- The Atmos tab shows the loudness only after an export. A "Measure" key (the render without the files) would be cheap now.
+- The preview is a file; a Play key in the tab would need a small player there.
+- A stereo source is two objects with one name + " L" / " R": Dolby's tools would let them be one "stereo object" pair in the
+  description. Not needed for the sound.
+- The object count is checked when the file is described (118); the tab could say it before the render.
+
+**Also in 4.5.0, not Atmos.**
+- `EditWindow::autoValueText`: a plug-in lane's value in the dragged point's box is `paramText` (as `shortValueText` had it), and the box
+  is as wide as the text (120 to 300).
+- **Clicks at the Noise window's page turns** (reported 29 December, the user working in the window with a network audio interface):
+  not reproduced - no audio here. What a page turn does: `pollPlay` -> `view.showFrom` -> on the message thread `sliceForView`
+  (the pyramid's slice) and `rebuildImage`; and `startDetail` -> a detached thread -> `sharpOfRender` (opens the render, reads the page,
+  `picture::render` on up to 8 threads, one per channel). None of those threads was lowered (`CoreReservation::lowerThisThread`, 4.2.18,
+  was only in `workers::forEach`); all are now. The audio callback and the mixer helpers are in MMCSS "Pro Audio" and the playback
+  reader is `Priority::high`, so on paper they already came first - which is why this is "likely", not "found". **If it still clicks**,
+  the log's minute line says which counter moved: "blocks late" (the callback itself was slow: look at what shares its cores),
+  "driver xruns" (the driver was not served in time: suspect the REDRAW - a whole-window picture and waveform painted at once - and
+  spread it, or make the next page's picture before the turn), "playback underruns" (the reader was late: the drive).
+  Unticking "Sharp picture" in Picture... takes `startDetail` out altogether: the quickest test.
+
+**Checks, and what they found.**
+- First run of the tests: `dbmd::parse` read the two text fields with `String::fromUTF8 (ptr, 32)` and cut at a zero with
+  `upToFirstOccurrenceOf (charToString (0))` - an empty needle; it counts to the first zero itself now. `makeAtmosSpec` left
+  `spec.mixerId` null for "from the mix" and the Bouncer refuses a null fallback mixer ("The mixer to bounce through no longer exists"):
+  the first piece's own mixer stands in. A Bouncer with no sources is allowed when it is asked for the feeds. The preview's name
+  had a comma, which `createLegalFileName` takes out: "(Atmos stereo preview)".
+- The six pre-delivery checks pass in full (compat, live, Windows, tool-checks live, sandbox, the syntax of all 50 UI files). asan
+  (tool-checks asan: stress, timeformat, remote hub, both ReHarmoniSer programs 0 reports; core_test built and run on its own, see
+  next line), rtcheck 0 reports, the long session passes, fuzz 13 targets nothing, keymap passes.
+- **`tests/core_test.cpp` no longer compiles under asan with `-g` on this 8 GB rig** (cc1plus killed at 6.3 GB). `tools/tool-checks.sh`
+  builds the test programs with `-g1 -fno-var-tracking` (4.3 GB at the most). The file should be split in two before long: it is
+  22,700 lines in one translation unit, and every build of it is the slowest step of every check.
+- ubsan, 2 reports, both `juce_MemoryBlock.cpp:89` (`memcpy (nullptr, nullptr, 0)` in `MemoryBlock::operator=`, from assigning an
+  `adm::Description` whose `dbmd` is empty): JUCE's, harmless, added to `tools/ubsan-suppressions.txt`. Not run again with it for 4.5.0.
+- Off-screen: 214 windows, the 3 known problems; the Atmos tab's limiter tick box was 3 px short (270 -> 286).
+- A background chain is stopped by this rig after two hours: keep the six checks and the long ones in two chains.
+
 ## 4.4.0 - the immersive mix, build 2: headphones and Dolby's settings (29 December 2026, built with Fable)
 
 The plan and the user's words: `docs/IMMERSIVE.md`. What was built is listed there ("Built in 4.4.0"); this is how, and why.

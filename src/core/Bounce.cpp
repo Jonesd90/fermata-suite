@@ -13,7 +13,7 @@ Bouncer::Bouncer (const Project& live, const BounceSettings& s) : settings (s)
     bool haveMixer = false;
     for (auto& m : live.mixers) haveMixer = haveMixer || m->id == s.mixerId;
     if (! haveMixer) { prepareError = "The mixer to bounce through no longer exists."; return; }
-    if (s.sources.empty() && s.sourcesPre.empty()) { prepareError = "Choose at least one output to bounce (an Ext bus, an Int bus or an audio track)."; return; }
+    if (s.sources.empty() && s.sourcesPre.empty() && ! s.encoderFeeds) { prepareError = "Choose at least one output to bounce (an Ext bus, an Int bus or an audio track)."; return; }
     if (s.items.empty()) { prepareError = "Nothing to bounce."; return; }
     // The mixers the render goes through: each piece's own, or the one in the settings for a piece without one (or whose mixer has gone) - as render()
     // picks them. 3.45.1: only their plug-ins are started in the copy (each can take seconds, on the main thread: a big reverb on every Edit's mixer
@@ -111,6 +111,7 @@ Bouncer::Bouncer (const Project& live, const BounceSettings& s) : settings (s)
     }
     engine = std::make_unique<AudioEngine> (*shadow);
     engine->setOfflineTarget (s.mixerId, s.sources, s.sourcesPre);
+    engine->setOfflineFeeds (s.encoderFeeds);                    // 4.5.0: the encoder bus's feeds, for the Dolby Atmos file
     engine->prepare (s.sampleRate, kBlock);
 }
 
@@ -171,7 +172,11 @@ BounceResult Bouncer::render (std::atomic<float>* progress, const std::atomic<bo
     auto nameOf = [&] (const juce::Uuid& id) { const auto f = formatOf (id); return shadow->nodeName (id) + (surround::isSurround (f) ? " (" + surround::name (f) + ")" : juce::String()); };
     for (auto& id : settings.sources)    { outNames.push_back (nameOf (id)); outFormats.push_back (formatOf (id)); }
     for (auto& id : settings.sourcesPre) { outNames.push_back (nameOf (id) + " (before fader)"); outFormats.push_back (formatOf (id)); }       // (captured after the post-fader ones, as the engine orders them)
+    // 4.5.0: the encoder bus's feeds are one more output, the last (the engine captures them after the taps); its width is each piece's own
+    if (settings.encoderFeeds) { outNames.push_back ("feeds"); outFormats.push_back (BusFormat::Stereo); }
     const int numOut = (int) outNames.size();
+    const int feedOut = settings.encoderFeeds ? numOut - 1 : -1;
+    int feedChannels = 0;
     const bool several = numOut > 1;
     std::vector<juce::AudioBuffer<float>> captures;
     for (int i = 0; i < numOut; ++i) captures.emplace_back (surround::channels (outFormats[(size_t) i]), kBlock);
@@ -183,10 +188,14 @@ BounceResult Bouncer::render (std::atomic<float>* progress, const std::atomic<bo
     if (totalAll <= 0.0) { res.error = "The range to bounce is empty."; return res; }
 
     juce::WavAudioFormat wav;
-    auto makeWriter = [&] (const juce::File& f, int bits, BusFormat fmt) -> std::unique_ptr<juce::AudioFormatWriter>
+    auto makeWriter = [&] (const juce::File& f, int bits, BusFormat fmt, int plainChannels = 0) -> std::unique_ptr<juce::AudioFormatWriter>
     {
         std::unique_ptr<juce::OutputStream> os (f.createOutputStream().release());
         if (os == nullptr) return nullptr;
+        if (plainChannels > 0)                                    // (4.5.0: the encoder's feeds - so many plain channels, 32-bit float)
+            return wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (settings.sampleRate).withNumChannels (plainChannels).withBitsPerSample (32)
+                                                .withChannelLayout (juce::AudioChannelSet::discreteChannels (plainChannels))
+                                                .withSampleFormat (juce::AudioFormatWriterOptions::SampleFormat::floatingPoint));
         // a surround file: its channels in fermata's order, which is the Dolby Atmos Renderer's. 5.1 gets the standard WAV channel mask (the same order).
         // The others are written as plain ("discrete") channels: the WAV mask has no bits for the wides or the top middles, and JUCE would otherwise
         // guess 8 channels to be 7.1 SDDS - so the reader is told nothing it could get wrong, and the file's name says the format.
@@ -244,6 +253,51 @@ BounceResult Bouncer::render (std::atomic<float>* progress, const std::atomic<bo
         if (const auto owner = it.alignOwner.isNotEmpty() ? it.alignOwner : settings.alignOwner; owner != shadow->alignActive)
         { shadow->alignActive = owner; replan = true; }                         // each piece with its own spot-mic alignment
         if (replan) engine->rebuildPlan();
+
+        // 4.5.0: the encoder bus's feeds of THIS piece's mixer - how wide the capture is, what its channels are, and where its objects
+        // are as the render goes (looked at after each block's automation: a move is kept when the object has moved, 20 ms apart at most)
+        Project::AtmosLayout feedLayout;
+        MixerState* feedMixer = nullptr;
+        std::vector<BounceFeedObject> feedObjects;
+        const juce::int64 moveGap = juce::jmax ((juce::int64) kBlock, (juce::int64) (settings.sampleRate / 50.0));
+        if (feedOut >= 0)
+        {
+            feedChannels = engine->offlineFeedChannels();
+            feedMixer = shadow->mixerById (renderedMixer);
+            if (feedChannels <= 0 || feedMixer == nullptr)
+            { res.error = "\"" + it.name + "\" has no immersive mix to make a Dolby Atmos file of (its mixer: Generate Immersive Mixer)."; return res; }
+            feedLayout = shadow->atmosLayout (*feedMixer);
+            if (feedLayout.channels() != feedChannels) { res.error = "The immersive mix of \"" + it.name + "\" changed while it was being rendered."; return res; }
+            captures[(size_t) feedOut].setSize (feedChannels, kBlock);
+        }
+        auto startMoves = [&]
+        {
+            feedObjects.clear();
+            for (auto& o : feedLayout.objects)
+            {
+                BounceFeedObject b; b.name = o.name; b.binaural = o.binaural; b.fixed = o.fixed;
+                if (o.fixed) b.moves.push_back ({ 0, o.x, o.y, o.z, 0.0f });
+                feedObjects.push_back (std::move (b));
+            }
+        };
+        auto noteMoves = [&] (juce::int64 at)
+        {
+            for (size_t k = 0; k < feedObjects.size(); ++k)
+            {
+                const auto& o = feedLayout.objects[k];
+                if (o.fixed || o.send == nullptr || feedMixer == nullptr) continue;
+                const auto pos = o.send->panPos();
+                float xs[2] = { 0.0f, 0.0f };
+                if (o.kind == NodeKind::Track) { const auto* st = feedMixer->stripFor (o.source); surround::sourceXs (pos, o.sourceChannels, st->pan.get(), st->panL.get(), st->panR.get(), xs); }
+                else surround::sourceXs (pos, o.sourceChannels, 0.0f, -1.0f, 1.0f, xs);
+                const BounceFeedMove now { at, juce::jlimit (-1.0f, 1.0f, xs[juce::jlimit (0, 1, o.sourceChannel)]), juce::jlimit (-1.0f, 1.0f, pos.y), juce::jlimit (0.0f, 1.0f, pos.z), juce::jlimit (0.0f, 1.0f, pos.spread) };
+                auto& mv = feedObjects[k].moves;
+                if (mv.empty()) { mv.push_back ({ 0, now.x, now.y, now.z, now.size }); continue; }
+                const auto& last = mv.back();
+                const bool moved = std::abs (now.x - last.x) > 0.001f || std::abs (now.y - last.y) > 0.001f || std::abs (now.z - last.z) > 0.001f || std::abs (now.size - last.size) > 0.001f;
+                if (moved && at > 0 && at - last.at >= moveGap) mv.push_back (now);
+            }
+        };
 
         // ---- 3.81.1: a render that checks itself against plug-ins that are not ready.
         // The render's copy of the project has plug-ins of its own, started a moment before the render begins, and the render runs many times
@@ -378,13 +432,14 @@ BounceResult Bouncer::render (std::atomic<float>* progress, const std::atomic<bo
                 const auto finalFile = uniqueFile (fileName (it, outNames[(size_t) o], several));
                 const auto tmpFile = settings.folder.getNonexistentChildFile ("bounce-working", ".wav", false);
                 finals.push_back (finalFile); tmps.push_back (tmpFile);
-                auto w = makeWriter (settings.normalise ? tmpFile : finalFile, (settings.normalise || settings.floatFiles) ? 32 : 24, outFormats[(size_t) o]);
+                auto w = makeWriter (settings.normalise ? tmpFile : finalFile, (settings.normalise || settings.floatFiles) ? 32 : 24, outFormats[(size_t) o], o == feedOut ? feedChannels : 0);
                 if (w == nullptr) { dropFiles(); res.error = "Cannot write " + finalFile.getFullPathName(); return res; }
                 toClean.add (settings.normalise ? tmpFile : finalFile);
                 writers.push_back (std::move (w));
                 douts.push_back (std::make_unique<DitherOut> (*writers.back(), true, 0x2545F491u + (juce::uint32) o * 7919u));
             }
             for (auto& c : counted) c.slot->countRestart();
+            startMoves();
             juce::int64 done = 0, firstSound = -1, markedAt = -1;
             juce::StringArray sleepers;
             while (done < renderTotal)
@@ -392,6 +447,7 @@ BounceResult Bouncer::render (std::atomic<float>* progress, const std::atomic<bo
                 if (cancel != nullptr && cancel->load()) { dropFiles(); res.cancelled = true; return res; }
                 const int n = (int) juce::jmin ((juce::int64) kBlock, renderTotal - done);
                 if (! feed (done, n)) { dropFiles(); res.error = readProblem; return res; }
+                if (feedOut >= 0 && done < total) noteMoves (done);          // (the sound of this block is sample 'done' of the file: the lead-in of the delay is thrown away below)
                 const int from = (int) juce::jlimit ((juce::int64) 0, (juce::int64) n, skip - done);          // the first 'skip' samples of the render are the lead-in of the delay
                 if (from < n)
                     for (int o = 0; o < numOut; ++o)
@@ -490,6 +546,35 @@ BounceResult Bouncer::render (std::atomic<float>* progress, const std::atomic<bo
         writers.clear();
         for (int o = 0; o < numOut; ++o)                              // each file read back: it holds every sample that was written (3.1.3)
             if (const auto e = audioops::checkWrittenLength (&formats, settings.normalise ? tmps[(size_t) o] : finals[(size_t) o], total); e.isNotEmpty()) { cleanUp(); res.error = e; return res; }
+
+        if (feedOut >= 0)                                             // 4.5.0: what this piece's feed file holds
+        {
+            BounceFeeds bf;
+            bf.file = settings.normalise ? tmps[(size_t) feedOut] : finals[(size_t) feedOut];
+            bf.channels = feedChannels; bf.bedSources = feedLayout.bedSources; bf.objects = feedObjects;
+            for (auto& o : bf.objects) if (o.moves.empty()) o.moves.push_back ({});
+            if (feedMixer != nullptr)
+            {
+                bf.dolby = feedMixer->dolby;
+                if (auto* enc = shadow->encoderBus (*feedMixer))
+                {
+                    bool plugs = false;
+                    for (int i = 0; i < kChanSlots; ++i) plugs = plugs || (enc->slots[i].isLoaded() && ! enc->slots[i].bypass.get());
+                    if (plugs) bf.notes.add ("\"" + it.name + "\": the plug-ins on " + shadow->nodeName (enc->busId) + " (the encoder bus) are not in the file - it is made from what feeds that bus.");
+                }
+                for (auto& f : feedLayout.feeds)
+                    if (f.send != nullptr)
+                    {
+                        bool plugs = false;
+                        for (int i = 0; i < kSendSlots; ++i) plugs = plugs || (f.send->slots[i].isLoaded() && ! f.send->slots[i].bypass.get());
+                        if (f.kind == Project::AtmosFeed::Kind::Object && f.send->panCentre.get() < 0.995f)
+                            bf.notes.add ("\"" + it.name + "\": an object's Centre setting (in its 3D panner) is not in the file - Dolby's objects have none, so a player uses its centre speaker for it.");
+                        if (plugs && f.kind != Project::AtmosFeed::Kind::Bus) bf.notes.add ("\"" + it.name + "\": a plug-in on an output or send into the encoder bus is not in the file (it works on the speaker channels).");
+                    }
+                bf.notes.removeDuplicates (false);
+            }
+            res.feeds.push_back (std::move (bf));
+        }
 
         float loudest = 0.0f;
         for (auto pk : peaks) loudest = juce::jmax (loudest, pk);

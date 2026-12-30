@@ -1666,6 +1666,9 @@ struct SpecEditComponent::Impl
         const auto f = file; juce::Component::SafePointer<SpecEditComponent> safe (&owner);
         std::thread ([f, rq, cancel, safe]
         {
+            // 4.5.0 (29 December 2026: "almost EVERY single time the page turns with the music I get a digital click/dropout"): this thread - it
+            // reads the page from the render and makes its sharp picture - ran level with the playback's own threads. One step below them now.
+            td::CoreReservation::lowerThisThread();
             try                                                                  // (nothing may escape a thread: out of memory leaves the quick picture, nothing worse)
             {
                 if (auto p = sharpOfRender (f, rq, cancel))

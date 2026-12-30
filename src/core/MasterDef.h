@@ -26,7 +26,21 @@ struct MasterItem
     MasterTags   tags;                // per-file tags (empty fields fall back to the album tags)
     int          formVersion = 0;     // 3.52.0: the version of the edit its LISTENING COPY is made of ("Edit 2": 2). 0 = the newest, which is the edit as
                                       //         its window has it now. A frozen version is made from its own pieces, automation and mixer settings.
+    /** 4.5.0 (asked for on 29 December 2026: "the start stop position of each track ... MUST be the EXACT same sample length of the stereo
+        versions ... timing and positioning changes affect both the virtual master timings AND the Atmos exports. CD is totally separate"):
+        silence BEFORE the first audio of this piece's file and AFTER its end (after the tail), in seconds - for the Virtual Master's file
+        and the Atmos file of the piece alike, so the two stay the same length to the sample. Not the DDP: the disc has its own gaps.
+        Both 0 unless set (0 .. kMaxPadSeconds). */
+    double       padBeforeSeconds = 0.0, padAfterSeconds = 0.0;
+    static constexpr double kMaxPadSeconds = 60.0;
+    /** 4.5.0: this piece's level in its ATMOS file (dB, every channel alike; -24 .. +12). The stereo master has its own levels. */
+    float        atmosGainDb = 0.0f;
 };
+/** 4.5.0: a pad as samples at a rate (the same sum everywhere, so every file of a piece gets the same number). */
+inline juce::int64 padSamples (double seconds, double sampleRate) noexcept
+{
+    return seconds > 0.0 && sampleRate > 0.0 ? (juce::int64) std::llround (juce::jmin (seconds, MasterItem::kMaxPadSeconds) * sampleRate) : 0;
+}
 
 struct MasterExportSettings
 {
@@ -104,6 +118,21 @@ struct AtmosExportSettings
     bool         dither = true;       // TPDF dither when the 32-bit float render is cut to 24 bits
     juce::String folder;              // where the files go (empty = the project's Mastered Audio / Atmos folder)
     static constexpr float kMinLfeHz = 100.0f, kMaxLfeHz = 150.0f;
+    /** 4.5.0 (the immersive mix, build 3). source: kFromMix - each piece's IMMERSIVE MIX, as one 7.1.2 bed and its objects (what feeds the
+        mix's encoder bus: Project::atmosLayout); kFromBuses - the ticked surround buses, each as its own bed + fixed objects, as 3.40.0
+        (a project saved by 3.40.0 with buses ticked opens so).
+        writeDolby: Dolby's own settings in the file (the dbmd chunk: DolbyMetadata.h) - from the mix only.
+        limit / ceilingDbTp: a true-peak limiter on each file: the same gain on every channel, worked out on the file's 5.1 re-render, so
+        that re-render never passes the ceiling (Apple and Dolby: -1 dBTP on the 5.1 re-render).
+        stereoPreview: each piece's stereo downmix (Dolby's, by the mix's own downmix settings) written beside its Atmos file - the same
+        length to the sample - to listen to what the file gives in stereo. */
+    static constexpr int kFromMix = 0, kFromBuses = 1;
+    int          source = kFromMix;
+    bool         writeDolby = true;
+    bool         limit = false;
+    float        ceilingDbTp = -1.0f;
+    bool         stereoPreview = false;
+    static constexpr float kMinCeiling = -6.0f, kMaxCeiling = 0.0f, kMinGainDb = -24.0f, kMaxGainDb = 12.0f;
 };
 
 struct MasteringDef

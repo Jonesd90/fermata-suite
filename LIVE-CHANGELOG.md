@@ -8,6 +8,19 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.72
+Built 30 December 2026 (the conversation for both programs), with fermata 4.5.0. Nothing of fermata:Live's own changed: this build has the
+shared code of the immersive mix's third build (the Dolby Atmos file: docs/IMMERSIVE.md).
+
+- **Shared:** the mastering settings of a project gained optional keys (a piece's silence before and after and its level in the Atmos
+  file; what the Atmos tab writes and how) (`src/core/MasterDef.h` / `.cpp`). fermata:Live keeps them when it saves and uses none.
+- **Shared:** an offline render can capture what feeds an immersive mix's encoder bus (`src/core/AudioEngine.cpp`, `Bounce.cpp`,
+  `MasterRender.cpp`, `MasterExport.cpp`, `AdmWriter.cpp`, `Project.cpp`, new `src/core/DolbyMetadata.h`). fermata:Live's own bounce
+  never asks for it, and the recorder and its mixer are not touched: built in, not used.
+- The tests: fermata:Live's check passes; its tool checks (the recorder under the thread checker and the real-time check)
+  report nothing; the compatibility check passes; the syntax of fermata:Live's windows is clean; the core tests (shared code) all
+  pass, plain, under the address checker and under the real-time check; the long session passes.
+
 ## 0.10.71
 Built 29 December 2026 (the conversation for both programs), with fermata 4.4.0. Nothing of fermata:Live's own changed: this build has the
 shared code of the immersive mix's second build (headphones and Dolby's settings: docs/IMMERSIVE.md), so that a project keeps those

@@ -81,7 +81,10 @@ public:
         pass of their own: an up-to-date master render and its backup are never touched). The stem renders are not kept with the master renders: they go
         to 'stemFolder' (stemFileFor), for the caller to use and delete. */
     MasterRenderBatch (const Project& live, const std::vector<juce::Uuid>& editIds, const RenderParams&, bool force = false,
-                       const std::vector<juce::Uuid>& stems = {}, const juce::File& stemFolder = {}, bool keepSurroundStems = false, bool stemsOnly = false);
+                       const std::vector<juce::Uuid>& stems = {}, const juce::File& stemFolder = {}, bool keepSurroundStems = false, bool stemsOnly = false,
+                       bool encoderFeeds = false);
+    /** 4.5.0, encoderFeeds: every Edit is also rendered as what feeds the encoder bus of its immersive mix - the Dolby Atmos file's own
+        channels (BounceSettings::encoderFeeds). The file goes to 'stemFolder' (feedsFor (i).file), with what its channels are. */
     /** 3.40.0, keepSurroundStems: a surround bus among the stems is kept and rendered at its full width (the Atmos export); otherwise the stems are
         stereo buses only (a surround one is dropped: the Virtual Master's stems are stereo files).
         3.46.0, stemsOnly: only the stems are rendered - the master renders are neither looked at, made nor asked for (RenderParams::sourceId may be
@@ -104,10 +107,11 @@ public:
     /** After run(): the render of the i-th Edit through stem bus s (32-bit float, the Edit's rate, as long as its master render). */
     juce::File stemFileFor (int i, int s) const { const auto& v = items[(size_t) i].stemFiles; return juce::isPositiveAndBelow (s, (int) v.size()) ? v[(size_t) s] : juce::File(); }
     int numStems() const { return (int) stems.size(); }
+    const BounceFeeds& feedsFor (int i) const { return items[(size_t) i].feeds; }
 
 private:
     struct Item { juce::Uuid editId; juce::String fp, name; juce::File file; bool stale = false, previous = false, backup = false; double rate = 0.0; juce::int64 frames = 0;
-                  std::vector<juce::File> stemFiles; };
+                  std::vector<juce::File> stemFiles; BounceFeeds feeds; };
     struct Group { double rate = 0.0; bool master = true; std::unique_ptr<Bouncer> bouncer; std::vector<int> idx; };     // master: this pass makes the master renders too (else only the stems)
     std::vector<Item> items;
     std::vector<Group> groups;
@@ -115,7 +119,7 @@ private:
     juce::String prepareError;
     std::vector<juce::Uuid> stems;
     juce::File stemDir;
-    bool onlyStems = false;
+    bool onlyStems = false, withFeeds = false;
 };
 
 /** A MasterRenderBatch on a background thread. Create and destroy on the message thread; 'done' is called on the message thread (error "", "Cancelled." or a problem). */

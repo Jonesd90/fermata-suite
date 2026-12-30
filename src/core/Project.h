@@ -331,6 +331,44 @@ public:
     struct EncoderSource { juce::Uuid id; juce::String name; NodeKind kind = NodeKind::Track; int channels = 1; BusFormat format = BusFormat::Stereo; bool bed = false; SendState* send = nullptr; bool viaOutput = true; };
     std::vector<EncoderSource> encoderSources (MixerState&) const;
 
+    /** 4.5.0 (the immersive mix, build 3: the file): what the Dolby Atmos file of an immersive mix holds, channel by channel - ONE 7.1.2
+        bed (ten channels, always: L R C LFE Lss Rss Lrs Rrs Lts Rts), then the OBJECTS, one channel each, in the order of encoderSources:
+          a mono / stereo source that is an object   its own channel(s) as it leaves its fader, and where its panner has it (it may move);
+          a source in the bed                        panned into the bed's ten channels (no object);
+          a surround Int Bus                         its channels that are bed speakers go into the bed (5.1's Ls / Rs: the side
+                                                     surrounds), every other one (the wides, the top fronts and rears) is a FIXED object
+                                                     where that speaker is - as 3.40.0 wrote a bus.
+        The engine captures exactly this when a render asks for the encoder's feeds (AudioEngine::setOfflineFeeds), and the Atmos tab writes
+        it. An object's binaural render mode: its own (SendState::binMode); a fixed object's: the bed's, for the nearest bed speaker. */
+    struct AtmosObject
+    {
+        juce::String name;
+        int binaural = binaural::kDefaultMode;
+        bool fixed = false;                       // a surround bus's speaker: it stays at x / y / z
+        float x = 0.0f, y = 1.0f, z = 0.0f;
+        juce::Uuid source;                        // the track or Int Bus it is of
+        NodeKind kind = NodeKind::Track;
+        int sourceChannels = 1, sourceChannel = 0;
+        SendState* send = nullptr;                // the output or send that carries it (its panner)
+    };
+    struct AtmosFeed
+    {
+        enum class Kind { Object, Bed, Bus } kind = Kind::Object;
+        SendState* send = nullptr;
+        int firstObject = -1, objects = 0;        // its objects in AtmosLayout::objects (none for a bed source)
+        std::vector<int> channelMap;              // Bus: for each of its channels, the file's channel it goes into (-1: nowhere)
+    };
+    struct AtmosLayout
+    {
+        static constexpr int kBedChannels = 10;
+        std::vector<AtmosFeed> feeds;
+        std::vector<AtmosObject> objects;
+        int bedSources = 0;
+        int channels() const noexcept { return kBedChannels + (int) objects.size(); }
+        const AtmosFeed* feedOf (const SendState* s) const noexcept { for (auto& f : feeds) if (f.send == s) return &f; return nullptr; }
+    };
+    AtmosLayout atmosLayout (MixerState&) const;
+
     /** 4.3.0: the two mixes of an Edit's mixer (MixerState::immersive / restingMix).
         wholeMix: everything of the mix that is loaded, as data (strips, buses WITH their outputs and formats, VCAs, plug-ins with settings).
         applyWholeMix: puts such data into the mixer in place of what it holds (a mixer that is asleep: kept as saved, nothing started).

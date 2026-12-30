@@ -18,6 +18,8 @@ struct MasterJobItem
     int          editVersion = 0;         // 3.42.0: the edit's version number a listening copy was made from (goes into the page, and comes back with the comments)
     bool         frozenVersion = false;   // 3.52.0: that version is a frozen one (MasterItem::formVersion): rendered from its own pieces, automation and mixer settings
     double       editOffsetSeconds = 0.0;   // where the exported file's time 0 sits on the edit's timeline
+    double       padBeforeSeconds = 0.0, padAfterSeconds = 0.0;   // 4.5.0: MasterItem's silence before / after (never for a listening copy)
+    float        atmosGainDb = 0.0f;                              // 4.5.0: MasterItem::atmosGainDb
     std::vector<reviewpage::PastLane> history;   // 3.51.0: a listening copy's conversation so far (reviewpage::historyFor): every version's comments
 };
 
@@ -184,7 +186,34 @@ struct AtmosJobSpec
     bool lfeLowPass = true; float lfeHz = 120.0f;
     bool dither = true;
     juce::File destFolder, workFolder;
+    /** 4.5.0 (the immersive mix, build 3): fromMix - each piece is its edit's IMMERSIVE MIX: one 7.1.2 bed and every object with its own
+        audio and its moves (no buses are asked for then); with Dolby's own settings in the file (writeDolby), each piece at its own level
+        (MasterJobItem::atmosGainDb), a true-peak limiter judged on the 5.1 re-render (limit, ceilingDbTp), the pads the Virtual Master's
+        file of the piece has, and - stereoPreview - the stereo downmix written beside it. toolVersion: fermata's own, for the file. */
+    bool fromMix = false, writeDolby = true, limit = false, stereoPreview = false;
+    float ceilingDbTp = -1.0f;
+    juce::String toolVersion;
 };
+/** 4.5.0: the true-peak limiter of the Atmos export - ONE gain for every channel of the file, so its 5.1 re-render (a sum of the channels)
+    is limited exactly. The re-render's true peak is taken in cells of kCell samples; gains() turns the cells' peaks into a gain for each
+    cell that is never higher than what the cell itself, the one before and the one after need (so a gain gliding from one cell's value to
+    the next's is safe all the way), reached over kLook cells and let go over about 80 ms. Pure. */
+namespace atmoslimit
+{
+    constexpr int kCell = 16, kLook = 16;
+    std::vector<float> gains (const std::vector<float>& cellPeaks, float ceilingLinear, double sampleRate);
+    /** The gain at sample s (the glide between its cell's gain and the next cell's). */
+    inline float gainAt (const std::vector<float>& g, juce::int64 s) noexcept
+    {
+        if (g.empty()) return 1.0f;
+        const juce::int64 c = juce::jlimit ((juce::int64) 0, (juce::int64) g.size() - 1, s / kCell);
+        const float a = g[(size_t) c], b = g[(size_t) juce::jmin ((juce::int64) g.size() - 1, c + 1)];
+        return a + (b - a) * (float) (s - c * kCell) / (float) kCell;
+    }
+}
+/** 4.5.0: where an object at x / y / z of that size is heard in 5.1 under the mix's 5.1 downmix (six gains: L R C LFE Ls Rs) - the
+    "5.1 re-render" loudness and true peak are measured on. Pure. */
+void atmosObjectGains51 (float x, float y, float z, float size, const immersive::DolbySettings&, float* six) noexcept;
 /** Builds the Atmos export from the mastering settings (or says why it cannot). */
 juce::String makeAtmosSpec (const Project&, const MasteringDef&, AtmosJobSpec& spec);
 /** Things worth telling the user before an Atmos export, none of which stops it: a ticked bus that feeds another ticked bus (its sound is in the
@@ -200,6 +229,13 @@ struct AtmosExportResult
     float peakDb = -100.0f;                 // the loudest sample written (before the 24-bit rounding)
     bool clipped = false, cancelled = false;
     int channels = 0;                       // per file
+    /** 4.5.0, from the immersive mix: per file - its channels and objects; the loudness (LKFS) and true peak (dBTP) of its 5.1 re-render,
+        as written (after the piece's level and the limiter); how far the limiter turned it down at most (dB, 0 or below; 0: never);
+        the stereo preview written beside it; and what of the mix is not in the files. */
+    std::vector<int> fileChannels, fileObjects;
+    std::vector<double> lufs, truePeakDb, limitedDb;
+    juce::StringArray previews, notes;
+    bool wroteDolby = false;
 };
 /** Renders the ticked buses (through each piece's own mixer, as the Virtual Master does; a bus at its full width) and writes the ADM BWF files
     on a background thread. Create and destroy on the message thread; 'done' is called on the message thread. */
@@ -215,6 +251,7 @@ public:
     bool isRunning() const { return isThreadRunning(); }
     /** Does the whole job on the calling thread (the tests). */
     AtmosExportResult execute();
+    AtmosExportResult executeFromMix();     // 4.5.0: the immersive mix as a bed and objects (AtmosJobSpec::fromMix)
     /** The tests: the RIFF size from which a file is written as RF64 (the profile's 4 GB otherwise). */
     juce::int64 rf64At = (juce::int64) 0xFFFFFFFFll - 1024;
 private:

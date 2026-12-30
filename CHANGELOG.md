@@ -6,6 +6,150 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.5.0
+Built 30 December 2026 (the conversation for both programs; built with Claude Fable). **The immersive mix, the third of three builds:
+the Dolby Atmos file.** The Atmos tab now writes each piece's immersive mix as Dolby's own tools would: one 7.1.2 bed and **real objects**
+- each with its own sound and where it is, moving as its automation moves it - with Dolby's settings in the file, the loudness and true
+peak of its 5.1 re-render measured, a level and a limiter of its own, and silence before and after that the Virtual Master's file shares.
+
+Asked for on 29 December 2026: "can we export directly as an .ADM file for sending directly to Apple music etc?" And: "it would be good
+if, in the 'Atmos' mastering TAB we could build a 5.1 preview of each track in the album and let the user define volume of each track,
+perhaps apply some true peak limiting and the start stop position of each track. NB - when designing the order, positioning and timing
+of each track it MUST be the EXACT same sample length of the stereo versions - this is an absolute MUST for atmos/stereo file delivery.
+So, perhaps actually the 5.1 preview I mentioned should be a 2.0 (stereo) preview and timing and positioning changes affect both the
+virtual master timings AND the Atmos exports. CD is totally separate so that doesn't need to be synced. Volume levels of the atmos and
+stereo virtual masters don't need to be the same".
+
+**How it was.** The Atmos tab (3.40.0) wrote the ticked surround BUSES, each as a bed plus fixed objects where its speakers are: nothing
+in the file moved, nothing had a sound of its own, and Dolby's own settings were left for the Mastering Console to add.
+
+### What is new
+- **Made from: each piece's immersive mix** (the Atmos tab's new first choice). The file holds what feeds the mix's encoder bus:
+  - **one 7.1.2 bed** (ten channels, always) - every source that is "in the bed", and the bed speakers of every surround bus;
+  - **every object** - a mono source is one, a stereo source two (left and right) - as its **own channel of sound**, as it leaves its
+    fader, with **where it is**: a new position in the file whenever its panner has moved (its 3D position lanes, its channel's pan),
+    20 ms apart at the closest; its size as the object's size;
+  - a surround bus's speakers that the bed has no place for (the wides, the top fronts and rears) as fixed objects, as before.
+  The encoder bus's own fader and mute are in it. Its plug-ins are not, nor is a plug-in on an output into it (they work on the speaker
+  channels), nor an object's Centre setting (Dolby's objects have none): the box at the end says so when there is one.
+  "The ticked surround buses" is still there, as it was; a project that had buses ticked opens with that choice.
+- **Dolby's settings in the file** (a tick box, on): the binaural render mode of every bed channel and object, the 5.1 and stereo
+  downmixes, the trims and balances - the mix's Dolby page and the objects' own modes - in Dolby's own metadata chunk (dbmd).
+- **The loudness and true peak of each file's 5.1 re-render**, measured as it is written and shown in the box at the end, with a
+  warning when a file is louder than -18 LKFS or its true peak higher than -1 dBTP (what Apple and Dolby ask).
+- **For the chosen piece** (choose it in the list): its **level in the Atmos file**, and **silence before** and **silence after**.
+- **A true-peak limiter** (a tick box and a ceiling, -1.0 dBTP to start with): one gain for every channel of the file, worked out on
+  the 5.1 re-render, so the re-render never passes the ceiling. The box says by how much it turned each piece down at most.
+- **A stereo preview** (a tick box): beside each Atmos file, "... (Atmos stereo preview).wav" - the file's re-render brought down to
+  stereo by the mix's own downmix settings, the same length to the sample.
+- **The silence before and after is the Virtual Master's too**: the piece's stereo file (and its stems) gets the same number of samples
+  of silence, so **the stereo file and the Atmos file of a piece are the same length to the sample**, whatever is set. Not the CD: the
+  DDP keeps its own gaps, and a listening copy has none.
+
+### What it is not, and what must be checked on your side
+- **Dolby's metadata chunk is not published by Dolby.** fermata writes it from what is public: the chunk's frame and its Dolby Digital
+  Plus part from EBU Tech 3285 Supplement 6, the two Atmos parts as the open-source MediaInfo reads them. A program that reads it as
+  MediaInfo does finds every setting - **whether the Fiedler Mastering Console, Dolby's Renderer and Apple take it has not been tried**:
+  nothing of theirs can be run here. If a file will not open there, untick "Write Dolby's settings" and export again (the file is then
+  as 3.40.0's were, with real objects), and tell me what the program said.
+- **The loudness is fermata's own measurement** of its own 5.1 re-render (BS.1770, the mix's 5.1 downmix, no trims). It should be
+  close to Dolby's; the Mastering Console's figure is the one that counts.
+- The limiter is a safety net for peaks, not a mastering limiter: it turns down for a few milliseconds and lets go over about 80 ms.
+- 48 or 96 kHz only, 24-bit, as before. At most 118 objects and 128 channels: the export stops and says so if a mix has more.
+
+### Also in this build
+- **A plug-in's automation: the box of the point in your hand says the plug-in's own value.** Asked for on 29 December 2026: "it
+  displays the value fine, then I click on the value and drag it and instead of showing me a figure in dB (I was editing gain value)
+  it showed a decimal number (e.g. 0.501)". The small boxes beside the points asked the plug-in for its words ("+3.0 dB"); the bigger
+  box of the point being dragged did not, and showed the setting as a number from 0 to 1. It asks the plug-in now, and the box grows
+  to fit what the plug-in says. The same in the notice a lane's first point gives. (A plug-in that has no words for a setting still
+  shows the number.)
+- **The Noise window: making the picture no longer runs level with the playback.** Asked for on 29 December 2026: "almost EVERY
+  single time the page turns with the music I get a digital click/dropout. It's not in the music, it's in the processing as if I stop
+  and replay it, it's gone." When the page turns the window reads the next page from the render and works out its sharp picture on
+  threads of its own - and those ran at the same priority as the rest of the program, where the fix tools' helpers have run one step
+  below since 4.2.18 so that the playback comes first. They run one step below now: in the Noise window, in the ReTouch window, and
+  wherever a sharp picture is made. **This is the likely cause, found by reading the code - not proven**: nothing can be heard here.
+  If the clicks are still there: Picture... > untick "Sharp picture for what is in view" says whether the picture is the cause at all,
+  and the log's "Timing (last 60 s)" lines say what was late (late blocks, driver xruns, or playback underruns).
+
+### How it is built
+- `src/core/DolbyMetadata.h` (new, no JUCE in its interface): `dbmd::build` / `dbmd::parse`.
+- `src/core/AdmWriter.*`: `adm::Object` with its blocks; the `dbmd` chunk.
+- `src/core/Project.*`: `Project::atmosLayout` - the one place that says which channel of the file is what.
+- `src/core/AudioEngine.*`: the capture of what feeds the encoder bus, in an offline render that asks for it (`setOfflineFeeds`).
+  Nothing of it exists while fermata plays or records.
+- `src/core/Bounce.*`, `MasterRender.*`: the feeds file of a piece and its objects' moves.
+- `src/core/MasterDef.*`, `MasterExport.*`: the new settings; `AtmosExportJob::executeFromMix`; the limiter (`atmoslimit`); the
+  Virtual Master's silence.
+- `src/ui/MasteringWindow.*`: the Atmos tab. `src/ui/EditWindow.cpp`: the dragged point's box.
+- `src/core/SpectralPicture.h` (`picture::render`'s helpers), `src/ui/SpectralWindow.h` and `src/ui/SpecEditWindow.cpp` (the threads
+  that ask for a sharp picture): `CoreReservation::lowerThisThread`.
+- More: `docs/IMMERSIVE.md` ("Built in 4.5.0"), `docs/DEVELOPMENT-NOTES.md` (4.5.0).
+
+### The tests
+Two new sections in the core tests ("4.5.0 the immersive mix, build 3"):
+- **Dolby's chunk**: every setting written comes back when the chunk is read (the tool and version, 24 frames a second, the two
+  downmixes and phase 90, the trims of each layout with their balances, the binaural mode of every channel); its three segments have
+  the sizes the chunk's rules give, each with its checksum, and a chunk with one byte changed is refused.
+- **An ADM description with objects of their own**: the bed and the objects in the right tracks, an object's moves as blocks one
+  after another with no gap, the first at 0; the limits (118 objects, a block outside the programme) refused with a reason.
+- **The limiter**: on random peaks, never a gain above what a cell and its neighbours need; 1 where nothing is over the ceiling.
+- **Where an object is in the 5.1 re-render**, by each of the four 5.1 downmixes.
+- **The whole export of an immersive mix** - a mono spot as an object moving from the left wall to the right, a stereo pair in the
+  bed, an ambience through a 7.1.4 Int Bus, the encoder bus at -6 dB: the file has 15 channels (the bed, the spot, the bus's four
+  tops as fixed objects named for their speakers); **the samples in the file** are the pair on the bed's L and R at the level the
+  faders give, the spot alone on its own channel at its fader's level (not panned), the ambience on its top speaker's channel and
+  nowhere else; the spot's blocks in the description run from x = -1 to x = +1 in order; Dolby's chunk holds the mix's settings and
+  the modes of all 15 channels; the loudness and true peak come back, and nothing was limited.
+- **The same piece 12 dB up, with 0.25 s before and 0.5 s after, the limiter at -6 dBTP, a stereo preview and no Dolby chunk**: the
+  file is longer by exactly 12,000 + 24,000 samples; it is silent there; the re-render's true peak is at the ceiling (within 0.05 dB)
+  and the box says by how much it was turned down; bed and object got the same gain; the object's moves begin after the silence; the
+  preview is stereo, 24-bit, **the same length to the sample**, silent in the silence; no chunk in the file.
+- **The Virtual Master's file of that piece is the same length as its Atmos file, to the sample**, with the same silence; a listening
+  copy has none.
+- **Saved and read back**: the piece's level and silence and the tab's choices; a project file from 3.40.0 - 4.4.0 with buses ticked
+  still writes those buses; the older Atmos tests (the ticked buses) pass unchanged with that choice.
+
+### Checked here
+**The six pre-delivery checks, in full** (last run on 4.2.40; all six pass):
+1. The compatibility check: passes.
+2. fermata:Live's check: passes.
+3. The check for Windows: passes.
+4. The tool checks of fermata:Live (its recorder under the thread checker and the real-time check): 0 reports.
+5. The sandbox script (the small test programs): all pass.
+6. The syntax of all 50 files of the two programs' windows: clean.
+
+And the long ones:
+- The core tests: **all pass** (the plain build), and under the address and undefined-behaviour checkers: all pass,
+  **0 memory reports**. The undefined-behaviour checker said two things, both in the same line of JUCE's own code and not in fermata's
+  (JUCE copies an empty block of bytes onto an empty one - nothing is copied, nothing can go wrong); that line is now on the check's list
+  of JUCE's known quirks, and the run with it there is the next build's. The stress,
+  time-format, remote-hub and both ReHarmoniSer test programs under the same checkers: 0 reports.
+- **The real-time check** (nothing inside the engine's audio callback may allocate, lock, sleep or touch a file): 0 reports - the
+  capture of the encoder bus's feeds is not in the callback at all.
+- **A long session** (2 simulated hours: 44 takes, 116 automatic saves, 14,206 undo steps): passes, memory steady.
+- The readers' fuzz test (13 targets, 60 s each, 4,440,798 inputs): nothing found. The key map: passes.
+- Off-screen, 1920 x 1080: **214 windows, 3 problems - the same three as before** (the "Find other versions" status line). The first
+  run found two more, both the Atmos tab's new limiter tick box (3 dots too narrow for its words): widened, and the mastering window's
+  25 pictures run again - 0 problems. The Atmos tab's picture looked at: everything in view at 1360 x 736, nothing cut.
+- The pictures against 4.4.0's: only the Atmos tab differs by this build; the rest by times, dates, the folder's name and background
+  work caught at another moment.
+- **One thing the checks found in themselves**: the compiler was killed for memory while building the core tests for the address
+  checker (the test file has grown past what 8 GB allows with full debug information). The check script now builds the test programs
+  with line numbers only (`tools/tool-checks.sh`); a report still names the function, file and line.
+
+**Not checked here, and why:**
+- **Nothing of Dolby's or Apple's could be run**: whether the Fiedler Mastering Console, Dolby's Renderer or Apple's delivery take the
+  files - above all Dolby's metadata chunk - is for the first file you open there to say. The tick box "Write Dolby's settings into
+  the file" leaves the chunk out if a tool refuses it.
+- **Nothing was listened to**: the files' samples are checked against the mix's faders and panners, not by ear.
+- The loudness and true-peak figures are fermata's own, of its own 5.1 re-render: not compared with Dolby's meter.
+- A file over 4 GB (RF64) with objects was not written here (the 3.40.0 test of the RF64 path still passes; the objects change
+  nothing in it).
+- The clicks at the Noise window's page turns: the change is by reading the code and the log, not by hearing it (see above).
+- Nothing could be run on Windows.
+
 ## 4.4.0
 Built 29 December 2026 (the conversation for both programs; built with Claude Fable). **The immersive mix, the second of three builds:
 headphones, and Dolby's own settings.** The mix can be heard on headphones through fermata's own binaural render; every object has its

@@ -46,15 +46,29 @@ namespace adm
         BusFormat format = BusFormat::S916;
     };
 
-    /** The ADM description of a file: the beds in the order their channels are interleaved, the programme's length and rate. */
+    /** 4.5.0 (the immersive mix, build 3): an OBJECT of its own - one channel of audio, and where it is over the programme. 'blocks': from
+        'start' (a sample of the file; the first one is at 0, they rise) the object is at x / y / z (the room's grid: -1 left .. +1 right,
+        +1 front .. -1 back, 0 ear level .. 1 overhead) with that size, until the next block. An object that never moves has one block. */
+    struct ObjectBlock { juce::int64 start = 0; float x = 0.0f, y = 1.0f, z = 0.0f, size = 0.0f; };
+    struct Object
+    {
+        juce::String name;
+        std::vector<ObjectBlock> blocks;
+    };
+
+    /** The ADM description of a file: the beds in the order their channels are interleaved, the programme's length and rate.
+        4.5.0: 'objects' - objects of their own, after every bed's tracks (an immersive mix: ONE 7.1.2 bed, then every object);
+        'dbmd' - Dolby's own metadata chunk as DolbyMetadata.h builds it (empty: none is written). */
     struct Description
     {
         std::vector<Bed> beds;
+        std::vector<Object> objects;
+        juce::MemoryBlock dbmd;
         juce::int64 frames = 0;
         double sampleRate = 48000.0;
         int bitDepth = 24;
         juce::String programmeName { "Atmos_Master" };
-        int totalTracks() const { int n = 0; for (auto& b : beds) n += (int) layoutFor (b.format).tracks.size(); return n; }
+        int totalTracks() const { int n = (int) objects.size(); for (auto& b : beds) n += (int) layoutFor (b.format).tracks.size(); return n; }
     };
 
     /** The profile's limits: 128 channels, 64 beds, 118 objects, 123 elements; 48 / 96 kHz; 24 bit. "" when the description fits. */

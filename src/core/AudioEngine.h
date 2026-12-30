@@ -83,6 +83,15 @@ public:
     /** Runs n samples (<= maxBlock) of the chosen mixer with the given audio on its tracks (one buffer per project track) and
         puts each chosen output into its own stereo buffer in 'captures' (one per output, see setOfflineTarget). */
     void renderOffline (const std::vector<juce::AudioBuffer<float>>& trackAudio, int n, std::vector<juce::AudioBuffer<float>>& captures);
+    /** 4.5.0 (the immersive mix, build 3: the Dolby Atmos file). Call before prepare() / rebuildPlan(): an offline render of a mixer that
+        holds an immersive mix also captures what FEEDS its encoder bus, as the file holds it (Project::atmosLayout): the 7.1.2 bed's ten
+        channels, then every object's own channel - each source as it leaves its own fader and the send's level, with the encoder bus's own
+        input gain, fader and mute, lined up in time like every other capture. It is one more buffer in renderOffline's 'captures', after
+        the taps asked for (setOfflineTarget), offlineFeedChannels() wide. Plug-ins on the encoder bus, and on an output into it, are not
+        in it: they work on the room's speaker channels. */
+    void setOfflineFeeds (bool on) noexcept { offlineFeeds = on; }
+    /** The channels of that capture for the mixer being rendered (0: it holds no immersive mix, or the feeds were not asked for). */
+    int offlineFeedChannels() const;
 
     // --- recording ---
     /** Starts recording every armed track into a new take group of the given window.
@@ -502,6 +511,16 @@ private:
             follows the bed's modes, speaker by speaker. */
         bool binObject = false;
         int lastBinMode = -1;
+        /** 4.5.0, an offline render that captures the encoder bus's feeds (setOfflineFeeds): what this send is in the Dolby file -
+            capKind 0 nothing; 1 an object (its channels to the capture's capFirst ...); 2 a bed source (panned into the capture's first ten
+            channels, the 7.1.2 bed); 3 a surround bus or a wide track (each of its channels to capMap[c], -1: nowhere). capDelay lines it
+            up with the other captures; capLastM / capLastEnc: the block before, so nothing zips. Audio thread of the offline render only. */
+        int capKind = 0, capFirst = 0;
+        std::vector<int> capMap;
+        PathDelay capDelay;
+        float capLastM[2 * kMaxBusChannels] {};
+        bool capHasLast = false, capEncSet = false;
+        float capLastEnc = 1.0f;
     };
     /** 4.4.0: what an encoder bus that is HEARD ON HEADPHONES needs (immersive::kMonitorBinaural; Binaural.h). The bus itself goes on mixing
         for the room's speakers - its meters, its plug-ins and a bounce of it are the room's - and beside that everything sent to it is
@@ -584,6 +603,8 @@ private:
         juce::AudioBuffer<float> chanBuf, pre, post, preSend, sendTmp;
         int latency = 0;                        // the longest path through the mixer (samples): all Ext Bus outputs are this late
         int tapLatency = 0;                     // offline render: the captured signals are this late
+        int feedIdx = -1, feedChannels = 0;     // 4.5.0, offline render: the capture that takes the encoder bus's feeds (-1: none), and its width
+        juce::AudioBuffer<float> capTmp;        // ... and where one send's share of it is made
         bool wasPlaying = false;                // audio thread
         bool resumeClear = false;               // audio thread: it rested (a cue mixer following the processing mixer): empty its delay lines when it runs again
         // the tail: after playback stops, the mixer that was playing goes on running (with silence going in) until its reverbs have died away,
@@ -727,6 +748,7 @@ private:
     std::atomic<const MixerState*> auditionMixer { nullptr };
     juce::Uuid offlineMixerId = juce::Uuid::null();  // offline rendering (see setOfflineTarget); null = none
     std::vector<juce::Uuid> offlineTaps, offlinePreTaps;
+    bool offlineFeeds = false;                       // 4.5.0: see setOfflineFeeds
     std::vector<juce::AudioBuffer<float>>* captureBufs = nullptr;  // only while renderOffline() runs
     std::unique_ptr<PlaybackSession> playSession;   // owned by the message thread
     struct ReplacedPlan { std::shared_ptr<const AutomationPlan> plan; juce::uint64 block0 = 0; };

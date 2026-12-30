@@ -127,6 +127,17 @@ Composer from the same project would be a perfect reference to compare the axml 
 To try on the user's machine: the files open in the Mastering Console with the beds and objects where they should be; the Mastering Console's
 loudness / metadata / export round trip; a file over 4 GB (RF64).
 
+## From the immersive mix (4.5.0, 30 December 2026, Claude Fable)
+
+Since 4.5.0 the tab's first choice is "Made from: each piece's immersive mix" (`AtmosExportSettings::kFromMix`): one 7.1.2 bed and real
+objects with their own sound and moves, Dolby's settings in a `dbmd` chunk, the loudness and true peak of the 5.1 re-render, a level per
+piece, a true-peak limiter, a stereo preview, and silence before / after that the Virtual Master shares. What is described above - the
+ticked surround buses - is the tab's second choice (`kFromBuses`) and works as it did. The design, what is in the file and what is not:
+`docs/IMMERSIVE.md` ("Built in 4.5.0"); how it works: `docs/DEVELOPMENT-NOTES.md`, 4.5.0.
+
+Still true of both: 48 or 96 kHz, 24-bit, BW64 / RF64 over 4 GB, at most 128 channels and 118 objects, 24 frames a second in the
+description. Still to try on the user's machine: everything in "To try" above, and now the `dbmd` chunk.
+
 ## Files this will likely touch
 
 Shared (src/core, both programs rebuild): a new AdmWriter.h / .cpp (and its line in `cmake/SharedCore.cmake`, plus the scratchpad's qcore.sh list),
