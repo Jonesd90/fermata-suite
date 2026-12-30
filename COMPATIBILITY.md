@@ -548,3 +548,8 @@ copies it like everything else, which is fine.
     what feeds the encoder bus exists only in an offline render that asks for it. Shared files touched: `src/core/AudioEngine.h` /
     `.cpp`, `Project.h` / `.cpp`, `Bounce.h` / `.cpp`, `MasterRender.h` / `.cpp`, `MasterDef.h` / `.cpp`, `MasterExport.h` / `.cpp`,
     `AdmWriter.h` / `.cpp`, new `src/core/DolbyMetadata.h`; `tests/core_test.cpp`.
+  - Still contract 3 (fermata 4.5.1, fermata:Live 0.10.73): a late block of the audio device is kept with where its time went, for
+    fermata's log. No file format and no saved value changed; the sound is not changed. Shared files touched: `src/core/Mixer.h`
+    (`SlotTiming`, `InsertSlot::process` times its plug-in while a mixer is being timed), `src/core/MixerWorkers.h` (`lastWaitTicks`),
+    `src/core/AudioEngine.h` / `.cpp` (`LateBlock`, `takeLateBlocks`, `describeLateBlock`); `tests/core_test.cpp`. fermata:Live's
+    engine keeps the records too (32 at most) and nothing of fermata:Live reads them.

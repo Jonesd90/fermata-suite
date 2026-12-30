@@ -88,6 +88,22 @@ struct RenderSums
     double inSl[kSlices] = {};                                // (3.83.0: and what went in, for the log's second-by-second lines)
 };
 
+/** 4.5.1 (asked for on 29 December 2026, of clicks while an edit plays: "Build the late block thing too"): what the plug-ins of one mixer cost
+    in the block being worked on - the time of all of them, and the one that took longest. The engine gives each mixer its own, on whichever
+    thread runs that mixer (currentSlotTiming), and only inside the audio device's callback: an offline render and a slot run elsewhere time
+    nothing. Two readings of the clock per plug-in per block; nothing allocated, nothing locked. */
+struct SlotTiming
+{
+    juce::int64 sumTicks = 0, worstTicks = 0;      // juce::Time::getHighResolutionTicks
+    const void* worstSlot = nullptr;               // the InsertSlot, as an address to compare - never to be followed
+    void clear() noexcept { sumTicks = 0; worstTicks = 0; worstSlot = nullptr; }
+};
+inline SlotTiming*& currentSlotTiming() noexcept
+{
+    thread_local SlotTiming* t = nullptr;
+    return t;
+}
+
 /** One insert slot. The audio thread only ever try-locks, so loading a plugin can never block audio. The message thread's own locks give up after
     two seconds (a plug-in stuck inside its process call would otherwise hang the program along with the audio): set / take / reprepare then do
     nothing and say so. */
@@ -182,6 +198,18 @@ public:
     {
         const juce::SpinLock::ScopedTryLockType sl (lock);
         if (! sl.isLocked() || proc == nullptr) return;
+        struct Timed                                                     // 4.5.1: how long the plug-in takes over this block, when someone is counting
+        {
+            SlotTiming* const tm; const void* const slot; const juce::int64 t0;
+            explicit Timed (const void* s) noexcept : tm (currentSlotTiming()), slot (s), t0 (tm != nullptr ? juce::Time::getHighResolutionTicks() : 0) {}
+            ~Timed() noexcept
+            {
+                if (tm == nullptr) return;
+                const auto d = juce::Time::getHighResolutionTicks() - t0;
+                tm->sumTicks += d;
+                if (d > tm->worstTicks) { tm->worstTicks = d; tm->worstSlot = slot; }
+            }
+        } const timed (this);
         currentSlotLatency() = posLat.load (std::memory_order_relaxed);      // (3.39.0: the plug-in's play head takes it off the transport position)
         if (! bypass.get())
         {

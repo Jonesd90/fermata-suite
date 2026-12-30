@@ -739,6 +739,7 @@ private:
     struct LoadTicker : juce::Timer { std::function<void()> fn; void timerCallback() override { if (fn) fn(); } } loadTicker;
     AudioEngine::LoadStats minuteLoad;                // gathered for the next log line
     int minuteSeconds = 0;
+    int lateListed = 0, lateUnlisted = 0;             // 4.5.1: the late blocks said in the log this minute, and those only counted
     bool loadWasRecording = false;
     void tickLoad();
     /** 3.53.0: every insert slot of the project - the strips' and the buses', of every mixer - with the name of its channel, its mixer and the

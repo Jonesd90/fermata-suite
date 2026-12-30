@@ -462,6 +462,33 @@ public:
         float recordBufferPeak = 0.0f;        // percent: the fullest any recording buffer got (100% = an overrun)
     };
     LoadStats takeLoadStats() noexcept;
+    /** 4.5.1 (asked for on 29 December 2026: clicks while an edit plays, and the log's "blocks late" could not say why): one block of the audio
+        device that took longer than it lasts, and where its time went. Times in milliseconds.
+          ticks       when it began (juce::Time::getHighResolutionTicks: the reader turns it into the time of day)
+          playSeconds where the playback was (-1: nothing was playing)
+          busy, span  how long the block took, and how long it lasts
+          pull        fetching the playback's audio
+          mix         the mixers, from the first one starting to the last one done (on the clock: side by side they overlap)
+          wait        of that, the audio thread with nothing left to do, waiting for a helper thread that still had a mixer in hand
+          jobs        how many mixers ran; sideBySide: on the helper threads
+          slowMix     the mixer that took longest, and which (an address to compare with the project's mixers - never to be followed)
+          plug        every plug-in of every mixer, added up (side by side: more than the clock time)
+          worst       the plug-in that took longest, and its slot (an address to compare, as above)
+        The audio thread writes at most kLateBlocks of them between two readings; the rest are counted (lateBlocksDropped). */
+    struct LateBlock
+    {
+        juce::int64 ticks = 0; double playSeconds = -1.0;
+        float busy = 0, span = 0, pull = 0, mix = 0, wait = 0, slowMix = 0, plug = 0, worst = 0;
+        int jobs = 0; bool sideBySide = false;
+        const void* slowMixer = nullptr; const void* worstSlot = nullptr;
+    };
+    /** Message thread: the late blocks since the last call, oldest first; 'dropped': how many more there was no room to keep. */
+    std::vector<LateBlock> takeLateBlocks (int* dropped = nullptr);
+    /** 4.5.1: a late block as a line for the log. 'when': the time of day it began ("21:14:03"); 'mixerName': the mixer that took longest ("" when
+        it is not known any more); 'plugName': the slowest plug-in and where it sits ("" likewise). The last sentence says where most of the time
+        went, by plain rules (half of the block or more in one plug-in; else most of it in the plug-ins together; else in the mixers without their
+        plug-ins; else in fetching the playback; else outside all of these). Pure: any thread. */
+    static juce::String describeLateBlock (const LateBlock&, const juce::String& when, const juce::String& mixerName, const juce::String& plugName);
 
     // --- metering (message thread) ---
     float takeInputPeak (int inputIndex) noexcept;   // returns peak since last call, then resets
@@ -620,6 +647,8 @@ private:
         std::vector<float*> outPtrs;            // per driver output: where this mixer writes it (into outScratch), or nullptr
         std::vector<int> touched;               // the driver outputs it wrote in this block (room for every Ext Bus's channels and the audition pair)
         int numTouched = 0;
+        SlotTiming timing;                      // 4.5.1: its plug-ins' time in the block (the thread that runs it writes; the audio thread reads after)
+        juce::int64 jobTicks = 0;               // ... and its own, start to end
         bool keepRunning = false;               // 3.39.0: it holds the Dolby Atmos Composer, which must be run whether or not its Ext Buses go anywhere (see mixerHasOutput)
     };
     struct TrackPlan { int numCh = 1; int inputs[kMaxTrackChannels] {}; std::shared_ptr<TrackLive> live; int alignSamples = 0; };
@@ -759,6 +788,17 @@ private:
     std::atomic<bool> running { false };
     juce::String deviceNote;                                   // message thread: see takeDeviceNote
     // 3.53.0: the take's events (see RecEvent). One writer - the audio thread - and one reader, the message thread.
+    // 4.5.1: the late blocks (see LateBlock). One writer - the audio thread - and one reader, the message thread.
+    static constexpr int kLateBlocks = 32;
+    juce::AbstractFifo lateFifo { kLateBlocks + 1 };            // (an AbstractFifo keeps one fewer than its size)
+    LateBlock lateRecs[kLateBlocks + 1];
+    std::atomic<int> lateDropped { 0 };
+    std::atomic<bool> timingBlock { false };                   // true inside the device's callback: the mixers time themselves and their plug-ins
+    struct BlockTimes                                          // audio thread: this callback so far (process() adds; the callback reads when it was late)
+    {
+        juce::int64 pull = 0, mix = 0, wait = 0, slowMix = 0, plug = 0, worst = 0;
+        int jobs = 0; bool sideBySide = false; const void* slowMixer = nullptr; const void* worstSlot = nullptr;
+    } blk;
     static constexpr int kRecEvents = 64;
     juce::AbstractFifo recEventFifo { kRecEvents };
     RecEvent recEvents[kRecEvents];

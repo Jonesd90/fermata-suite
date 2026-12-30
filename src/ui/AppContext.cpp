@@ -1132,8 +1132,31 @@ void AppContext::tellPluginsTheirChannels()
 void AppContext::tickLoad()
 {
     lastLoad = engine.takeLoadStats();
+    // 4.5.1 (asked for on 29 December 2026): every late block, and where its time went, as a line of its own - at most ten a minute, the rest counted
+    {
+        int dropped = 0;
+        const auto late = engine.takeLateBlocks (&dropped);
+        lateUnlisted += dropped;
+        const auto nowTicks = juce::Time::getHighResolutionTicks(); const auto now = juce::Time::getCurrentTime();
+        for (auto& b : late)
+        {
+            if (lateListed >= 10) { ++lateUnlisted; continue; }
+            ++lateListed;
+            const auto when = now - juce::RelativeTime (juce::Time::highResolutionTicksToSeconds (nowTicks - b.ticks));
+            juce::String mixerName, plugName;
+            for (auto& m : project.mixers) if (m != nullptr && (const void*) m.get() == b.slowMixer) mixerName = m->name;
+            if (b.worstSlot != nullptr)
+                forEachInsertSlot ([&] (InsertSlot& s, const juce::String& channel, const MixerState& m, juce::uint32)
+                {
+                    if ((const void*) &s != b.worstSlot) return false;
+                    plugName = "\"" + s.getName() + "\" on " + channel + " (" + m.name + ")";
+                    return true;
+                });
+            juce::Logger::writeToLog (AudioEngine::describeLateBlock (b, when.formatted ("%H:%M:%S"), mixerName, plugName));
+        }
+    }
     quietSeconds = engine.isRunning() && lastLoad.blocks == 0 ? quietSeconds + 1 : 0;      // (the main window's status line says so while recording: 3.1.5)
-    if (! engine.isRunning() || lastLoad.blocks == 0) { minuteSeconds = 0; minuteLoad = {}; return; }
+    if (! engine.isRunning() || lastLoad.blocks == 0) { minuteSeconds = 0; minuteLoad = {}; lateListed = 0; lateUnlisted = 0; return; }
     // gather the minute: the average is weighted by blocks, the peaks are the highest
     const int nb = minuteLoad.blocks + lastLoad.blocks;
     minuteLoad.average = nb > 0 ? (minuteLoad.average * (float) minuteLoad.blocks + lastLoad.average * (float) lastLoad.blocks) / (float) nb : 0.0f;
@@ -1157,6 +1180,8 @@ void AppContext::tickLoad()
         line << ", mixer helpers " << engine.mixerThreads();
         if (minuteLoad.recordBufferPeak > 0.0f || rec || takeEnded) line << ", recording buffer peak " << juce::String (minuteLoad.recordBufferPeak, 1) << "% full";
         if (engine.isPlaying()) line << ", playback underruns " << engine.playbackUnderruns();
+        if (lateUnlisted > 0) line << " (" << lateUnlisted << " more late blocks not listed above)";
+        lateListed = 0; lateUnlisted = 0;
         if (CoreReservation::get().active()) line << ", " << CoreReservation::get().reservedLogicalProcessors() << " reserved processors";
         const auto sysNow = SystemLoad::take (true);
         if (const auto sys = SystemLoad::describe (minuteSys, sysNow, false); sys.isNotEmpty()) line << "; " << sys;

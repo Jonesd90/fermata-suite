@@ -6,6 +6,74 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.5.1
+Built 30 December 2026 (the conversation for both programs; built with Claude Fable). **A late block says in the log where its time
+went.** When a block of audio takes longer than it lasts - a click or a dropout is likely - the log gets a line of its own for it:
+when, where in the music, how long the mixers took, how long the audio thread waited for a helper thread, and which plug-in was the
+slowest in that block, by name. Nothing else is changed.
+
+Asked for on 29 December 2026: "almost EVERY single time the page turns with the music I get a digital click/dropout. It's not in the
+music, it's in the processing as if I stop and replay it, it's gone. Please can we try to ensure this DOESN'T happen" - and, of this
+report: "Build the late block thing too".
+
+**How it was.** The log's line every minute counts the late blocks ("3 of 5627 blocks late") and the worst block ("peak 110.7%"). It
+could not say what in such a block was slow, so a log from a session with clicks showed that the audio work itself overran - not the
+drive (no playback underruns), not a lack of power (the PC about 10 % busy) - and no more than that.
+
+### What is new
+- **A line in the log for every late block** (at most ten a minute; more are counted on the minute's line), for example:
+  `Late block at 21:14:03 (2:31.4 into the playback): it took 13.9 ms and lasts 10.7 ms. The mixers 13.1 ms - 2 side by side, the
+  longest "Edit 1" 12.9 ms, the audio thread waiting 9.8 ms of that for a helper thread. Plug-ins 11.8 ms in all, the slowest "..." on
+  Main (Edit 1) 9.9 ms. Fetching the playback 0.1 ms. -> Most of it is ONE PLUG-IN: ...`
+- **Its last sentence says where most of the time went**, by plain rules: one plug-in (half of the block's time or more); the plug-ins
+  together, none standing out; the mixers but not their plug-ins (fermata's own mixing, or the thread running a mixer was held up - its
+  processor given to something else for a moment); fetching the playback's audio; or outside all of these (the audio thread itself was
+  held up, or the work before the mixers).
+- **The time in the music** (when something plays) and the time of day, so a click you heard can be found in the log.
+
+### What it costs, and what it does not touch
+- While the audio device runs, every plug-in's run is timed (two readings of the clock each), and every mixer's. Nothing is allocated,
+  locked or written to a file on the audio thread: a late block is put into a small fixed list, and the log line is written from the
+  main thread a moment later. The real-time check passes with it.
+- **The sound is not changed by this**, and neither is a render, a bounce or an export: nothing is timed there.
+
+### How it is built
+- `src/core/Mixer.h`: `SlotTiming`, `currentSlotTiming()`; `InsertSlot::process` times its plug-in when a mixer is being timed.
+- `src/core/MixerWorkers.h`: `lastWaitTicks()` - how long `run()` waited once the audio thread had no job of its own left.
+- `src/core/AudioEngine.h` / `.cpp`: `LateBlock`, `takeLateBlocks`, `describeLateBlock`; `BlockTimes` filled by `process()` and
+  `processMixer` inside the device's callback only (`timingBlock`).
+- `src/ui/AppContext.cpp` (`tickLoad`): the lines, with the mixer's and the plug-in's names looked up by address (never followed).
+
+### The tests
+One new section in the core tests ("4.5.1 a late block says where its time went"):
+- **The words of the line**, for each of the five endings (one plug-in; the plug-ins together; the mixers without their plug-ins;
+  fetching the playback; outside all of these), with and without something playing, one mixer or several, a plug-in or a mixer that
+  is not there any more.
+- **A slot** counts its plug-in's time only while someone is counting, and says which slot was the slowest.
+- **The helper threads**: with a helper kept busy three times as long as the audio thread, the wait measured is the difference; with no
+  helper, or none allowed to take part, it is nothing.
+- **Through the engine**: five blocks of the device, the third with a plug-in that takes two blocks' time - one late block comes back,
+  naming that plug-in's slot and its mixer, with the plug-in's time inside the mixer's and the mixer's inside the block's; read once,
+  it is gone; the minute's count agrees. The same slow plug-in in blocks that are NOT the device's (as a render runs them): nothing is
+  timed and nothing kept. Forty late blocks between two readings: 32 kept, 8 counted.
+
+### Checked here
+**The six pre-delivery checks, in full** (asked for by this build touching the audio engine; all six pass): the compatibility
+check; fermata:Live's check; the check for Windows; the tool checks of fermata:Live; the sandbox script; the syntax of all 50
+files of the two programs' windows.
+- The core tests: **all pass** (the plain build), and under the address and undefined-behaviour checkers: all pass, **0 reports**
+  (with JUCE's empty-block copy on the list of its known quirks, as 4.5.0 promised). The stress test the same.
+- **The real-time check** - the one that matters here, since this build adds work to the audio callback: the core tests and the
+  stress test, **0 reports** (no allocation, lock, sleep or file inside the engine's block).
+- **A long session** (2 simulated hours of takes, saves, meters and playbacks): passes, memory steady (48 takes, 125 automatic saves, none failed).
+
+**Not checked here, and why:**
+- **A real late block on a real audio device**: the lines can only be seen on your machine. The test makes late blocks with a test
+  plug-in that keeps the block busy; the names of real plug-ins and mixers are looked up by the same code.
+- What the timing itself costs on your machine: two readings of the clock per plug-in per block, far below a thousandth of a block.
+- The off-screen check, the fuzz test and the key map were not run: no window, file reader or key changed (4.5.0's runs stand).
+- Nothing could be run on Windows.
+
 ## 4.5.0
 Built 30 December 2026 (the conversation for both programs; built with Claude Fable). **The immersive mix, the third of three builds:
 the Dolby Atmos file.** The Atmos tab now writes each piece's immersive mix as Dolby's own tools would: one 7.1.2 bed and **real objects**

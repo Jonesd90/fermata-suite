@@ -244,8 +244,11 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
     const int reserved = cores.reservedLogicalProcessors();
     mixerWorkers.setLimit (reserved > 0 ? reserved - 1 : 1 << 20);
     juce::ScopedNoDenormals noDenormals;
+    blk = BlockTimes();                                        // 4.5.1: where this block's time goes (see LateBlock)
+    timingBlock.store (true, std::memory_order_relaxed);
     const auto t0 = juce::Time::getHighResolutionTicks();
     deviceBlock (in, numIn, out, numOut, numSamples);
+    timingBlock.store (false, std::memory_order_relaxed);
     // the load meter: time spent here as a share of how long the block lasts (at the device's rate: with the converter the engine's blocks are longer)
     const double busy = juce::Time::highResolutionTicksToSeconds (juce::Time::getHighResolutionTicks() - t0);
     const double devRate = deviceRateNow.load (std::memory_order_relaxed);
@@ -257,8 +260,76 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
         loadSpan.store (loadSpan.load (std::memory_order_relaxed) + span, std::memory_order_relaxed);
         if (pct > loadPeakPct.load (std::memory_order_relaxed)) loadPeakPct.store (pct, std::memory_order_relaxed);
         loadBlocks.fetch_add (1, std::memory_order_relaxed);
-        if (busy > span) { loadLate.fetch_add (1, std::memory_order_relaxed); noteLateBlock(); }
+        if (busy > span)
+        {
+            loadLate.fetch_add (1, std::memory_order_relaxed); noteLateBlock();
+            // 4.5.1: and why - kept for the log (takeLateBlocks). Nothing here allocates or locks.
+            int s1, z1, s2, z2;
+            lateFifo.prepareToWrite (1, s1, z1, s2, z2);
+            if (z1 < 1) lateDropped.fetch_add (1, std::memory_order_relaxed);
+            else
+            {
+                const double perTick = 1000.0 / (double) juce::Time::getHighResolutionTicksPerSecond();
+                auto& r = lateRecs[s1];
+                r.ticks = t0;
+                auto* p = playback.load (std::memory_order_relaxed);
+                r.playSeconds = p != nullptr ? p->getPositionSeconds() : -1.0;
+                r.busy = (float) (busy * 1000.0); r.span = (float) (span * 1000.0);
+                r.pull = (float) ((double) blk.pull * perTick); r.mix = (float) ((double) blk.mix * perTick); r.wait = (float) ((double) blk.wait * perTick);
+                r.slowMix = (float) ((double) blk.slowMix * perTick); r.plug = (float) ((double) blk.plug * perTick); r.worst = (float) ((double) blk.worst * perTick);
+                r.jobs = blk.jobs; r.sideBySide = blk.sideBySide; r.slowMixer = blk.slowMixer; r.worstSlot = blk.worstSlot;
+                lateFifo.finishedWrite (1);
+            }
+        }
     }
+}
+
+juce::String AudioEngine::describeLateBlock (const LateBlock& b, const juce::String& when, const juce::String& mixerName, const juce::String& plugName)
+{
+    auto ms = [] (float v) { return juce::String (v, 1) + " ms"; };
+    juce::String t = "Late block at " + when;
+    if (b.playSeconds >= 0.0)
+    {
+        const int whole = (int) b.playSeconds;
+        t << " (" << whole / 60 << ":" << juce::String (whole % 60).paddedLeft ('0', 2) << "." << (int) ((b.playSeconds - (double) whole) * 10.0) << " into the playback)";
+    }
+    else t << " (nothing playing)";
+    t << ": it took " << ms (b.busy) << " and lasts " << ms (b.span) << ".";
+    if (b.jobs > 0)
+    {
+        t << " The mixers " << ms (b.mix);
+        if (b.jobs > 1)
+        {
+            t << " - " << b.jobs << (b.sideBySide ? " side by side" : " one after another") << ", the longest "
+              << (mixerName.isNotEmpty() ? "\"" + mixerName + "\" " : juce::String()) << ms (b.slowMix);
+            if (b.sideBySide) t << ", the audio thread waiting " << ms (b.wait) << " of that for a helper thread";
+        }
+        else if (mixerName.isNotEmpty()) t << " (\"" << mixerName << "\")";
+        t << ". Plug-ins " << ms (b.plug) << " in all";
+        if (b.worst > 0.0f) t << ", the slowest " << (plugName.isNotEmpty() ? plugName : juce::String ("one that is not in the mixers any more")) << " " << ms (b.worst);
+        t << ".";
+    }
+    else t << " No mixer ran.";
+    if (b.playSeconds >= 0.0) t << " Fetching the playback " << ms (b.pull) << ".";
+    const float busy = juce::jmax (0.001f, b.busy);
+    if (b.worst >= 0.5f * busy)                              t << " -> Most of it is ONE PLUG-IN" << (plugName.isNotEmpty() ? ": " + plugName : juce::String()) << ".";
+    else if (juce::jmin (b.plug, b.mix) >= 0.6f * busy)      t << " -> Most of it is the plug-ins together; none stands out.";
+    else if (b.mix >= 0.7f * busy)                           t << " -> The mixers took the time but their plug-ins did not: fermata's own mixing, or the thread running a mixer was held up (its processor given to something else for a moment).";
+    else if (b.pull >= 0.5f * busy)                          t << " -> Most of it went on fetching the playback's audio.";
+    else                                                     t << " -> Most of it is OUTSIDE the mixers and the playback: the audio thread itself was held up, or the work before the mixers (the inputs, a recording).";
+    return t;
+}
+
+std::vector<AudioEngine::LateBlock> AudioEngine::takeLateBlocks (int* dropped)
+{
+    std::vector<LateBlock> v;
+    int s1, z1, s2, z2;
+    lateFifo.prepareToRead (lateFifo.getNumReady(), s1, z1, s2, z2);
+    for (int i = 0; i < z1; ++i) v.push_back (lateRecs[s1 + i]);
+    for (int i = 0; i < z2; ++i) v.push_back (lateRecs[s2 + i]);
+    lateFifo.finishedRead (z1 + z2);
+    if (dropped != nullptr) *dropped = lateDropped.exchange (0, std::memory_order_relaxed);
+    return v;
 }
 
 // ---- 3.53.0: the take's events ----------------------------------------------------------------------------------------------------------------
@@ -1196,7 +1267,13 @@ void AudioEngine::process (const float* const* in, int numIn, float* const* out,
             if (ps != nullptr) transport.samplePos = ps->getTimelinePosition();
             else if (rs != nullptr) transport.samplePos = rs->samples.load (std::memory_order_relaxed) + offset;
             transport.sampleRate = sampleRate > 0.0 ? sampleRate : 48000.0;
-            if (ps != nullptr) ps->pull (n);          // disk audio replaces the live inputs while playing
+            const bool timing = timingBlock.load (std::memory_order_relaxed);         // (4.5.1: see LateBlock)
+            if (ps != nullptr)                        // disk audio replaces the live inputs while playing
+            {
+                const auto p0 = timing ? juce::Time::getHighResolutionTicks() : 0;
+                ps->pull (n);
+                if (timing) blk.pull += juce::Time::getHighResolutionTicks() - p0;
+            }
             const bool direct = ps != nullptr && ps->directOut >= 0;      // a finished stereo mix: straight to the outputs, the mixers do not touch it
             for (size_t i = 0; i < pl->disk.size(); ++i) pl->disk[i] = (ps != nullptr && ! direct && (int) i < ps->numTracks()) ? &ps->trackBuffer ((int) i) : nullptr;
             // engineer audition: mixer 0 is the engineer's. While a cue mixer is audited, the engineer's own Ext buses go quiet and
@@ -1278,11 +1355,13 @@ void AudioEngine::process (const float* const* in, int numIn, float* const* out,
             for (int j = 0; j < nJobs; ++j) pl->jobs[(size_t) j].mp->outPeak = 0.0f;
             // Two or more mixers: they run side by side on the helper threads, each into its own outputs, which are then added up here in the usual
             // order (so the result is exactly what running them one after another gives).
+            const auto mix0 = timing ? juce::Time::getHighResolutionTicks() : 0;
             if (nJobs >= 2 && mixerWorkers.size() > 0 && offset == 0 && n == numSamples && numOut <= pl->outChannels)
             {
                 blockJobs = { pl, in, numIn, out, numOut, n, playingNow, tapL, tapR, mainL, mainR };
                 mixerWorkers.run (nJobs, &AudioEngine::runMixerJob, this);
                 parallelBlocks.fetch_add (1, std::memory_order_relaxed);
+                if (timing) { blk.wait += mixerWorkers.lastWaitTicks(); blk.sideBySide = true; }
                 for (int j = 0; j < nJobs; ++j)
                 {
                     const auto& mp = *pl->jobs[(size_t) j].mp;
@@ -1300,6 +1379,18 @@ void AudioEngine::process (const float* const* in, int numIn, float* const* out,
                     processMixer (*pl, *job.mp, in, numIn, offset, n, out, numOut, playingNow, job.silenceOwnOutput, job.alsoToFirst,
                                   job.strict, job.strict ? tapL : nullptr, job.strict ? tapR : nullptr, job.capMain ? mainL : nullptr, job.capMain ? mainR : nullptr);
                 }
+            if (timing)                                          // 4.5.1: what the mixers took, and which of them and which plug-in the most
+            {
+                blk.mix += juce::Time::getHighResolutionTicks() - mix0;
+                blk.jobs = juce::jmax (blk.jobs, nJobs);
+                for (int j = 0; j < nJobs; ++j)
+                {
+                    const auto& mp = *pl->jobs[(size_t) j].mp;
+                    blk.plug += mp.timing.sumTicks;
+                    if (mp.timing.worstTicks > blk.worst) { blk.worst = mp.timing.worstTicks; blk.worstSlot = mp.timing.worstSlot; }
+                    if (mp.jobTicks > blk.slowMix) { blk.slowMix = mp.jobTicks; blk.slowMixer = mp.mixer; }
+                }
+            }
             for (int f = 0; f < nFollow; ++f)                    // the following cue mixers: the main output on each of their Ext buses' driver outputs
             {
                 const auto& fp = *pl->followers[(size_t) f];
@@ -1549,6 +1640,22 @@ void AudioEngine::processMixer (const Plan& pl, MixerPlan& mp, const float* cons
                                 float* const* out, int numOut, bool playing, bool silenceOwnOutput, int alsoToFirst,
                                 bool playbackOnly, float* tapL, float* tapR, float* mainL, float* mainR)
 {
+    // 4.5.1: inside the device's callback this mixer times itself and its plug-ins (InsertSlot::process reads currentSlotTiming), for the report
+    // of a late block. Not in an offline render, nor anywhere else process() is called from.
+    struct TimedJob
+    {
+        MixerPlan& mp; const bool on; const juce::int64 t0;
+        TimedJob (MixerPlan& m, bool timing) noexcept : mp (m), on (timing), t0 (timing ? juce::Time::getHighResolutionTicks() : 0)
+        {
+            mp.timing.clear(); mp.jobTicks = 0;
+            currentSlotTiming() = on ? &mp.timing : nullptr;
+        }
+        ~TimedJob() noexcept
+        {
+            currentSlotTiming() = nullptr;
+            if (on) mp.jobTicks = juce::Time::getHighResolutionTicks() - t0;
+        }
+    } const timedJob (mp, timingBlock.load (std::memory_order_relaxed));
     currentHostTransport() = &transport;                    // the plug-ins in this mixer read the transport from here (on whichever thread runs it)
     bool anySolo = false;
     const juce::uint32 vcaSolo = mp.mixer != nullptr ? mp.mixer->vcaSoloMask() : 0u;      // a soloed VCA keeps every strip it controls open

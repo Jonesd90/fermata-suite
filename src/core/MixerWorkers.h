@@ -54,6 +54,7 @@ public:
     {
         if (count <= 0) return;
         const int helpers = juce::jmin (workers.size(), count - 1, limit.load (std::memory_order_relaxed));
+        waitTicks = 0;
         if (helpers <= 0) { for (int i = 0; i < count; ++i) fn (ctx, i); return; }
         jobFn.store (fn, std::memory_order_relaxed);
         jobCtx.store (ctx, std::memory_order_relaxed);
@@ -63,9 +64,15 @@ public:
         for (int i = 0; i < helpers; ++i) workers.getUnchecked (i)->wake.signal();
         int idx = 0;
         while (claim (gen, idx)) { fn (ctx, idx); done.fetch_add (1, std::memory_order_acq_rel); }
+        const auto w0 = juce::Time::getHighResolutionTicks();                           // 4.5.1: this thread has no job left: the rest is waiting for a helper
         while (done.load (std::memory_order_acquire) < count) pause();
+        waitTicks = juce::Time::getHighResolutionTicks() - w0;
         ticket.store (makeTicket (gen, 0, 0), std::memory_order_release);              // closed: nothing more to take from this block
     }
+
+    /** Audio thread (4.5.1): how long the last run() waited for the helpers after this thread had done every job it could take itself - the
+        time a helper still had a mixer in hand. High-resolution ticks; 0 when everything ran on this thread. */
+    juce::int64 lastWaitTicks() const noexcept { return waitTicks; }
 
 private:
     static juce::uint64 makeTicket (juce::uint32 g, juce::uint32 total, juce::uint32 next) noexcept
@@ -124,5 +131,6 @@ private:
     std::atomic<void*> jobCtx { nullptr };
     std::atomic<int> limit { 1 << 20 };
     juce::uint32 gen = 0;                       // audio thread only
+    juce::int64 waitTicks = 0;                  // audio thread only (4.5.1)
 };
 } // namespace td

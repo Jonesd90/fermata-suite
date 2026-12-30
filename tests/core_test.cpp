@@ -22711,6 +22711,128 @@ int main()
         }
     } ();
 
+    SECTION ("4.5.1 a late block says where its time went: the mixers, the wait for a helper thread, the slowest plug-in; nothing is timed outside the device's callback");
+    TEST_PART {
+        struct Slow : InsertProcessor
+        {
+            void prepare (double, int, int) override {}
+            // (busy for 'ms', not asleep: the real-time check counts a sleep inside the engine's block as a fault - rightly)
+            void process (juce::AudioBuffer<float>&) override
+            {
+                const int k = ++calls;
+                if (! always && k != slowAt) return;
+                const auto until = juce::Time::getHighResolutionTicks() + (juce::int64) ((double) ms * 0.001 * (double) juce::Time::getHighResolutionTicksPerSecond());
+                while (juce::Time::getHighResolutionTicks() < until) {}
+            }
+            juce::String getName() const override { return "Slow"; }
+            std::atomic<int> calls { 0 }; int slowAt = -1, ms = 0; bool always = false;
+        };
+        const double perTick = 1000.0 / (double) juce::Time::getHighResolutionTicksPerSecond();
+        // ---- the words of the log's line, and its last sentence by where most of the time went
+        {
+            AudioEngine::LateBlock b;
+            b.busy = 13.9f; b.span = 10.7f; b.playSeconds = 151.45; b.jobs = 2; b.sideBySide = true; b.mix = 13.1f; b.wait = 9.8f; b.slowMix = 12.9f; b.plug = 11.8f; b.worst = 9.9f; b.pull = 0.1f;
+            const juce::String plug = "\"Verb\" on Main (Edit 1)";
+            auto t = AudioEngine::describeLateBlock (b, "21:14:03", "Edit 1", plug);
+            CHECK (t.startsWith ("Late block at 21:14:03 (2:31.4 into the playback): it took 13.9 ms and lasts 10.7 ms."));
+            CHECK (t.contains ("The mixers 13.1 ms - 2 side by side, the longest \"Edit 1\" 12.9 ms, the audio thread waiting 9.8 ms of that for a helper thread."));
+            CHECK (t.contains ("Plug-ins 11.8 ms in all, the slowest \"Verb\" on Main (Edit 1) 9.9 ms.") && t.contains ("Fetching the playback 0.1 ms."));
+            CHECK (t.endsWith ("-> Most of it is ONE PLUG-IN: \"Verb\" on Main (Edit 1)."));
+            b.worst = 2.0f;  CHECK (AudioEngine::describeLateBlock (b, "21:14:03", "Edit 1", plug).endsWith ("-> Most of it is the plug-ins together; none stands out."));
+            b.plug = 3.0f;   CHECK (AudioEngine::describeLateBlock (b, "21:14:03", "Edit 1", plug).contains ("-> The mixers took the time but their plug-ins did not"));
+            b.mix = 2.0f; b.pull = 9.0f; CHECK (AudioEngine::describeLateBlock (b, "21:14:03", "Edit 1", plug).endsWith ("-> Most of it went on fetching the playback's audio."));
+            b.pull = 0.1f;   CHECK (AudioEngine::describeLateBlock (b, "21:14:03", "Edit 1", plug).contains ("-> Most of it is OUTSIDE the mixers and the playback"));
+            b.sideBySide = false; CHECK (AudioEngine::describeLateBlock (b, "21:14:03", "", plug).contains ("2 one after another, the longest 12.9 ms."));
+            b.jobs = 1;      CHECK (AudioEngine::describeLateBlock (b, "21:14:03", "Edit 1", "").contains ("The mixers 2.0 ms (\"Edit 1\"). Plug-ins 3.0 ms in all, the slowest one that is not in the mixers any more 2.0 ms."));
+            b.jobs = 0; b.playSeconds = -1.0;
+            t = AudioEngine::describeLateBlock (b, "09:00:00", "", "");
+            CHECK (t.startsWith ("Late block at 09:00:00 (nothing playing): it took 13.9 ms and lasts 10.7 ms. No mixer ran.") && ! t.contains ("Fetching"));
+        }
+        // ---- a slot counts its plug-in's time only while someone is counting
+        {
+            InsertSlot slot;
+            auto sl = std::make_unique<Slow>(); sl->always = true; sl->ms = 5;
+            CHECK (slot.set (std::move (sl), 48000.0, 64, 1));
+            juce::AudioBuffer<float> b (1, 64); b.clear();
+            SlotTiming tm;
+            CHECK (currentSlotTiming() == nullptr);
+            slot.process (b);                                                                   // (nobody counting: as ever)
+            currentSlotTiming() = &tm;
+            slot.process (b); slot.process (b);
+            currentSlotTiming() = nullptr;
+            slot.process (b);
+            CHECK ((double) tm.sumTicks * perTick >= 9.0 && (double) tm.sumTicks * perTick < 400.0 && (double) tm.worstTicks * perTick >= 4.5 && tm.worstTicks <= tm.sumTicks && tm.worstSlot == (const void*) &slot);
+            tm.clear(); CHECK (tm.sumTicks == 0 && tm.worstTicks == 0 && tm.worstSlot == nullptr);
+        }
+        // ---- the helper threads: how long the audio thread waited once it had no job of its own left
+        {
+            MixerWorkers w;
+            int scale = 1;
+            auto job = [] (void* ctx, int i) { juce::Thread::sleep ((i == 0 ? 2 : 6) * *static_cast<int*> (ctx)); };
+            w.run (2, job, &scale);                                                             // no helpers: one after another on this thread, nothing to wait for
+            CHECK (w.lastWaitTicks() == 0);
+            w.start (1);
+            scale = 100;                                                                        // this thread's job 200 ms, the helper's 600 ms
+            w.run (2, job, &scale);
+            const double waited = (double) w.lastWaitTicks() * perTick;
+            CHECK (waited >= 250.0 && waited < 590.0);
+            scale = 1;
+            w.setLimit (0);                                                                     // (no helper may take part: back to this thread alone)
+            w.run (2, job, &scale);
+            CHECK (w.lastWaitTicks() == 0);
+            w.stop();
+        }
+        // ---- through the engine: a block of the device that took too long says which plug-in, which mixer and how long
+        {
+            Project q; q.createDefaultDesign(); q.addDefaultMainBus(); q.addTrack ("A", TrackFormat::Mono, 0);
+            AudioEngine e (q);
+            e.prepare (48000.0, 4096);
+            auto* mix = q.mixers.front().get();
+            BusState* main = nullptr;
+            for (auto& b : q.buses) if (main == nullptr) main = mix->busFor (b.id);
+            CHECK (main != nullptr);
+            if (main == nullptr) return;
+            auto slow = std::make_unique<Slow>(); auto* sp = slow.get(); sp->slowAt = 3; sp->ms = 180;
+            CHECK (main->slots[0].set (std::move (slow), 48000.0, 4096, 2));
+            e.rebuildPlan();
+            std::vector<float> i0 (4096, 0.1f), o0 (4096), o1 (4096);
+            const float* in[1] = { i0.data() }; float* out[2] = { o0.data(), o1.data() };
+            juce::AudioIODeviceCallbackContext ctx;
+            (void) e.takeLoadStats(); (void) e.takeLateBlocks();
+            for (int b = 0; b < 5; ++b) e.audioDeviceIOCallbackWithContext (in, 1, out, 2, 4096, ctx);     // (85 ms a block; the third takes 180 ms and more)
+            CHECK (sp->calls.load() == 5);
+            int dropped = -1;
+            const auto late = e.takeLateBlocks (&dropped);
+            CHECK (! late.empty() && late.size() <= 5 && dropped == 0);
+            int found = 0;
+            for (auto& b : late)
+            {
+                CHECK (b.busy > b.span && std::abs (b.span - 85.33f) < 0.1f && b.ticks > 0 && b.playSeconds < 0.0);
+                if (b.worst < 170.0f) continue;                                                  // (on a busy machine another block may be late by itself)
+                ++found;
+                CHECK (b.worstSlot == (const void*) &main->slots[0] && b.slowMixer == (const void*) mix);
+                CHECK (b.busy >= b.worst && b.plug >= b.worst && b.slowMix >= b.worst && b.mix >= b.slowMix - 0.01f && b.busy >= b.mix - 0.01f);
+                CHECK (b.jobs >= 1 && ! b.sideBySide && b.wait == 0.0f && b.pull == 0.0f);
+                const auto t = AudioEngine::describeLateBlock (b, "12:00:00", mix->name, "\"Slow\" on Main");
+                CHECK (t.contains ("(nothing playing)") && t.endsWith ("-> Most of it is ONE PLUG-IN: \"Slow\" on Main."));
+            }
+            CHECK (found == 1);
+            CHECK (e.takeLateBlocks().empty());                                                  // read once
+            CHECK (e.takeLoadStats().late == (int) late.size());                                 // (the minute's count is the same blocks)
+            // outside the device's callback nothing is timed and nothing is kept: process() called as an offline render calls it
+            sp->calls = 0; sp->slowAt = 2; sp->ms = 120;
+            for (int b = 0; b < 3; ++b) e.process (in, 1, out, 2, 4096);
+            CHECK (sp->calls.load() == 3 && e.takeLateBlocks().empty() && currentSlotTiming() == nullptr);
+            // more late blocks than there is room for between two readings: the newest are counted, not kept
+            sp->calls = 0; sp->slowAt = -1; sp->always = true; sp->ms = 3;
+            for (int b = 0; b < 40; ++b) e.audioDeviceIOCallbackWithContext (in, 1, out, 2, 64, ctx);       // (1.3 ms a block, each takes 3 ms)
+            dropped = -1;
+            const auto many = e.takeLateBlocks (&dropped);
+            CHECK (many.size() == 32 && dropped == 8);
+            dropped = -1; CHECK (e.takeLateBlocks (&dropped).empty() && dropped == 0);
+        }
+    } ();
+
     std::printf (failures == 0 ? "\nALL TESTS PASSED\n" : "\n%d FAILURE(S)\n", failures);
     return failures == 0 ? 0 : 1;
 }

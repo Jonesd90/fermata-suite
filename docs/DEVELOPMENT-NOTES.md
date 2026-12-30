@@ -2620,6 +2620,42 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.5.1 - a late block says where its time went (30 December 2026, built with Fable)
+
+**Why.** The user's log of a session with clicks at the Noise window's page turns (4.5.0's notes): minutes with 1 - 3 "blocks late" of
+about 5,630 (peak 105 - 135 %, once 246 %), 0 playback underruns, the audio thread's average 25 - 33 %, the PC about 10 % busy, 6 mixer
+helpers, buffer 1024 at 96 kHz. So the callback itself overran now and then; nothing said which part. Two minutes BEFORE the Noise
+window was opened also had late blocks, and minutes with the same page turns and a light mix (5 - 7 %) had none - so the page turn is
+at most the trigger, and 4.5.0's change (the picture's threads below the playback) may or may not be the cure.
+
+**What is measured** (only while `timingBlock` is set: inside `audioDeviceIOCallbackWithContext`):
+- `InsertSlot::process`: the plug-in's run, into the `SlotTiming` of the mixer being run on this thread (`currentSlotTiming()`, a
+  thread-local set by `processMixer`'s `TimedJob`). A bypassed plug-in is run on a copy and is timed too (it costs the same).
+- `processMixer`: its own time (`MixerPlan::jobTicks`).
+- `MixerWorkers::run`: the audio thread's wait after its own last job (`lastWaitTicks`) - a helper still had a mixer in hand. A helper
+  pre-empted in mid-mixer shows here: a long wait, a long "longest mixer", and plug-ins that do not add up to it.
+- `process()`: the playback's `pull`, and the mixers' section on the clock; after each run the jobs' figures are added into `blk`.
+- The callback, when `busy > span`: one `LateBlock` into `lateRecs` (an AbstractFifo of 32; a full one counts `lateDropped`).
+The mixer and the slot are kept as ADDRESSES and only ever compared (`AppContext::tickLoad`: `project.mixers`, `forEachInsertSlot`): one
+that has gone since is "not in the mixers any more". A send's or a post-fader slot that `forEachInsertSlot` does not walk reads the same.
+
+**Reading the lines.**
+- "ONE PLUG-IN": that plug-in's own long step (a convolution's big partition, a look-ahead refill). Look at its settings (a
+  latency / quality mode), or move it to a bus that runs on a helper.
+- "the mixers ... but their plug-ins did not", with a long wait: a helper was held up. Look at what else ran then (the minute's
+  "busiest" list; the stall watch's lines at that second) and at CoreReservation (cores kept for the audio only while a track is armed:
+  `CoreReservationSettings::when`).
+- "OUTSIDE the mixers": the driver's thread itself did not run - Windows, a driver's DPC, or the work before the mixers.
+- If lines appear at the page turns of the Noise window even with 4.5.0: suspect the redraw's memory traffic (`rebuildImage` makes a
+  whole-window image, `picture::render` several W x H float arrays) - make the next page ahead of the turn, in a quiet moment.
+
+**Not done.** fermata:Live's own app does not write these lines (its engine keeps the records; nothing reads them: 32 at most).
+The time BETWEEN callbacks (the driver calling late) is not a late block and is not measured.
+
+**Checks.** The six pre-delivery checks pass. Core tests pass plain, under asan / ubsan (0 reports - the `juce_MemoryBlock.cpp`
+suppression of 4.5.0 works) and under rtcheck (0 reports). The test plug-in is BUSY for its time, not asleep: `juce::Thread::sleep`
+inside `AudioEngine::process` is a fault to rtcheck, as it should be. The long session passes.
+
 ## 4.5.0 - the immersive mix, build 3: the Dolby Atmos file (30 December 2026, built with Fable)
 
 The plan and the user's words: `docs/IMMERSIVE.md`; what the profile and the delivery spec ask of the file: `docs/ATMOS-EXPORT.md`.

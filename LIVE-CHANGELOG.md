@@ -8,6 +8,16 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.73
+Built 30 December 2026 (the conversation for both programs), with fermata 4.5.1. Nothing of fermata:Live's own changed.
+
+- **Shared:** the audio engine keeps, for a block of the device that took longer than it lasts, where its time went - the mixers, the
+  wait for a helper thread, the slowest plug-in (`src/core/AudioEngine.cpp`, `Mixer.h`, `MixerWorkers.h`). fermata writes it into its
+  log; fermata:Live does not read it. Nothing is allocated or locked on the audio thread for it, and the sound is not changed.
+- The tests: fermata:Live's check passes; its tool checks report nothing; the compatibility check passes; the syntax of
+  fermata:Live's windows is clean; the core tests (shared code) all pass, plain, under the address checker and under the real-time
+  check.
+
 ## 0.10.72
 Built 30 December 2026 (the conversation for both programs), with fermata 4.5.0. Nothing of fermata:Live's own changed: this build has the
 shared code of the immersive mix's third build (the Dolby Atmos file: docs/IMMERSIVE.md).
