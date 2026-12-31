@@ -107,6 +107,7 @@ constexpr double kOutFade = 0.060;                            // ... and where i
 constexpr double kGuard = 0.060;                              // a mark this close to an edit point's crossfade goes onto the edit point
 constexpr double kHandleWhole = 20.0, kHandleInner = 5.0;     // extra audio stretched beyond the edit points of a whole piece / inside marks 1 - 2
 constexpr double kRunOn = 30.0;                               // after mark 2 the retimed take runs on to its next edit point when that is this close
+constexpr double kBackFadeMin = 0.005, kBackFadeMax = 0.5;    // 4.14.0: the crossfade back to the original when it is asked for at once (Request::backAtOnce)
 
 struct Request
 {
@@ -119,6 +120,15 @@ struct Request
     double handle = -1.0;                  // 4.2.16, whole piece: seconds of the take made again beyond each edit point (below 0: kHandleWhole)
     double cents0 = 0.0, cents1 = 0.0;     // 4.2.31, whole piece: its pitch is moved by this at its start and at its end (PitchLine); not its overdubs'
     juce::String word;                     // 4.2.31: what the new pieces and files say was done ("retimed" when empty)
+    // 4.14.0 (marks only; asked for on 31 December 2026: "I want it to get back to the original signal as soon as possible" - "it stays in the
+    // new retimed clip until 1 sample after it is back at normal speed, then the crossfade begins back to the original ... SO the amount of
+    // NEW audio clip that is used is the length of time that the clip is at a different speed, + 1 sample, + the length of the crossfade ...
+    // It would then be a [linear] crossfade between the new (out stream) and the old (in stream) clips"). Until now the retimed take ran on
+    // to its next edit point when that was within kRunOn (30 s) of mark 2 - a piece made again from mark 1 to its end - and otherwise handed
+    // back at the quietest moment of the next three seconds, through an equal-power crossfade of kOutFade.
+    bool backAtOnce = false;               // the retimed take hands back to the original one sample after mark 2 (where the speed is normal again)
+    double backFade = kOutFade;            // ... through a crossfade this long (seconds; kBackFadeMin .. kBackFadeMax)
+    bool backEqualPower = false;           // ... linear (as asked for), or equal power (the two are not the same waveform: see makePlan)
 };
 
 /** One file a stream reads: one piece's audio on one track. Virtual time t reads take sample srcIn + (t - start). A piece joined to its neighbour

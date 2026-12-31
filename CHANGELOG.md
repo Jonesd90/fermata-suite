@@ -6,6 +6,74 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.14.0
+Built 31 December 2026 (the conversation for both programs; built with Claude Fable). **The ReTimEr with marks 1 and 2: the new audio is
+only the part that changed speed - one sample after mark 2 the edit is on its way back to the original take.**
+
+Asked for on 31 December 2026, with a video: "When I stretch this section of audio out a bit (between 1/2 markers) I THINK it should only
+write back the audio as a new clip that covers the changed section, but instead it seems to rewrite from the 1 marker until the end of
+the clip" - and, told why: "I want it to get back to the original signal as soon as possible" - "it stays in the new retimed clip until
+1 sample after it is back at normal speed, then the crossfade begins back to the original ... SO the amount of NEW audio clip that is
+used is the length of time that the clip is at a different speed, + 1 sample, + the length of the crossfade ... It would then be a
+[linear] crossfade between the new (out stream) and the old (in stream) clips".
+
+**How it was.** After mark 2 the speed is normal again - but the retimed sound is no longer the same waveform as the take (a stretch
+that keeps the pitch takes the sound apart into its tones and puts it together again; each tone is left at another place in its
+cycle, and nothing brings it back). So the ReTimEr avoided crossfading the two: when the piece ended within 30 seconds of mark 2 the
+retimed take RAN ON at the normal speed to the piece's end - one new piece from mark 1 to there - and otherwise it handed back at the
+quietest moment of the next three seconds, through an equal-power crossfade of 60 ms.
+
+### Back to the original take straight after mark 2
+A tick box in the ReTimEr, for a part between marks; **ticked from the start**, and remembered.
+- **The new piece** runs from mark 1 to **one sample after mark 2** - where the speed is normal again, ramp or no ramp - and its
+  crossfade follows. **Then the edit is on the original take again**, from that same sample of the take, moved along by what the
+  part gained or lost; everything after it moves along as before.
+- **The crossfade**: its length in milliseconds (5 to 500; 60 from the start) and its shape - **linear**, as asked for, or **equal
+  power**. Both are remembered.
+  - Which to use is for the ear: the two sides are the same notes and not the same waveform, so on a held note a linear crossfade
+    can dip a little in its middle, and an equal-power one can swell a little where they do agree. Short and on a quiet or a
+    moving moment, neither is heard.
+- **The new audio that is made** is the part, the sample, the crossfade and a tenth of a second to trim into.
+- **Where the piece ends before there is room** for the crossfade (and 60 ms clear of the piece's own fade), the retimed take runs
+  on to the piece's end as before, and the orange note says so.
+- **Not ticked:** exactly as before (the run-on within 30 seconds, the quietest moment otherwise).
+- The orange note in the window says, after Make, where it hands back and how ("one sample after the speed is normal again, through
+  a linear crossfade of 60 ms"). A whole piece (no marks) is not concerned.
+- Changing the box, the length or the shape after Make makes the audio again at the next Play retimed or Write back.
+
+### How it is built
+- `src/core/Retime.h`: `Request::backAtOnce`, `backFade`, `backEqualPower`; `kBackFadeMin` / `kBackFadeMax`.
+  `src/core/Retime.cpp`, `makePlan`: with `backAtOnce` the hand-back after mark 2 is tried whatever the distance to the piece's end,
+  at `t1 + 1` (no quietest moment is looked for), with a crossfade of the asked length and shape; the two notes.
+- `src/ui/RetimerWindow.cpp`: the tick box, the length, the shape (two rows under the ramps; the window is 60 pixels taller with
+  marks); the settings `retimer.backAtOnce`, `retimer.backFadeMs`, `retimer.backShape`; they are part of what "made" means.
+- `src/ui/HelpPages.h`, `README.md`: the ReTimEr's lines.
+
+### The tests
+In the core tests' plan section:
+- **Asked for, a piece that ends 10 s after mark 2** (the case that ran on): five pieces now; the new one from mark 1 to one sample
+  after mark 2 with a linear fade-out of the 40 ms asked for; then the take itself from that sample (its own take, its own files,
+  its LTC), 0.8 s later than it was, to where it always ended; the new audio's end (the part, the sample, the crossfade, 0.1 s);
+  the note; no quietest moment looked for.
+- **With ramps**: the same place. **Equal power** when asked. **The length** kept within 5 and 500 ms.
+- **No room** (the piece ends 150 ms after mark 2, 200 ms asked for): it runs on, and says why; with 20 ms it fits.
+- **Not asked for**: as it always was. **A whole piece**: the setting changes nothing.
+
+### Checked here
+- The core tests: **all pass**, the new ones among them.
+- `src/ui/RetimerWindow.cpp` and `src/ui/HelpPages.h` compiled by themselves: no errors.
+
+**Not checked here, and why:**
+- **By ear** - which is what this one is about. How a linear crossfade of 60 ms between the retimed sound and the take sounds on your
+  held notes, nobody has heard yet. If it shows, try equal power, another length, or untick the box for that part.
+- **The window** was compiled, not run or looked at: there is no off-screen scene for the ReTimEr. The two new rows were laid out
+  by arithmetic (the row is 648 pixels wide; the controls take 454).
+- Of the six pre-delivery checks, the Windows-code check was run on 4.13.1; the others were last run on 4.11.0, four builds ago;
+  asked each time.
+
+**The test to make first:** mark a few seconds inside a long piece, ReTimEr, 105 %, Make, Write back: the new piece should end just
+after mark 2, with the original take after it. Then listen across that join on a held chord, linear and equal power.
+
 ## 4.13.1
 Built 31 December 2026 (the conversation for both programs; built with Claude Fable). **One press of Space stopped the sound and then
 started it again.**

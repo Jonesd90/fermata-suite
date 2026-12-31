@@ -156,6 +156,24 @@ public:
         field (rampInEdit, us != nullptr ? us->getValue ("retimer.rampIn", "0") : "0", "How long the speed takes to glide from normal to the new speed after mark 1 (seconds of the original). 0: the new speed starts at once - good at a bar line or the start of a phrase.");
         field (rampOutEdit, us != nullptr ? us->getValue ("retimer.rampOut", "0") : "0", "How long the speed takes to glide back to normal before mark 2 (seconds of the original). 0: back to normal at once.");
         for (auto* t : { &rampInEdit, &rampOutEdit }) t->setVisible (! req.wholePiece);
+        // 4.14.0 (asked for on 31 December 2026: "I want it to get back to the original signal as soon as possible"): ticked from the start
+        backToggle.setColour (juce::ToggleButton::textColourId, theme::text); backToggle.setWantsKeyboardFocus (false);
+        backToggle.setToggleState (us == nullptr || us->getBoolValue ("retimer.backAtOnce", true), juce::dontSendNotification);
+        backToggle.setTooltip ("Ticked: the new, retimed audio is only the part between the marks, one sample more, and the crossfade - then the edit is back on the original take, moved along by what the part "
+                               "gained or lost. Not ticked, as before 4.14.0: the retimed take runs on at the normal speed to the end of its piece when that is within 30 seconds, and otherwise hands "
+                               "back at the quietest moment of the next 3 seconds. (After a stretch the retimed sound is no longer the same waveform as the original, so this crossfade mixes two "
+                               "slightly different versions of the same sound: listen to it on a held note.)");
+        backToggle.onClick = [this] { refresh(); };
+        addChildComponent (backToggle);
+        label (backFadeCap, "crossfade", 13.0f); label (backMs, "ms", 13.0f);
+        field (backFadeEdit, us != nullptr ? us->getValue ("retimer.backFadeMs", "60") : "60", "How long the crossfade from the retimed audio back to the original take is, in milliseconds (5 to 500). It begins one sample after mark 2.");
+        backShape.addItem ("linear", 1); backShape.addItem ("equal power", 2);
+        backShape.setSelectedId (us != nullptr && us->getIntValue ("retimer.backShape", 1) == 2 ? 2 : 1, juce::dontSendNotification);
+        backShape.setTooltip ("The shape of that crossfade. Linear: right when both sides are the same waveform - here they are not quite, and a held note can dip a little in the middle of it. "
+                              "Equal power: makes up for that dip, and can swell a little where the two sides do agree.");
+        backShape.onChange = [this] { refresh(); };
+        addChildComponent (backShape);
+        for (juce::Component* c : std::initializer_list<juce::Component*> { &backToggle, &backFadeCap, &backMs, &backFadeEdit, &backShape }) c->setVisible (! req.wholePiece);
         curve.whole = req.wholePiece; addAndMakeVisible (curve);
 
         for (int s : { 1, 2, 3, 5, 10 }) preroll.addItem (juce::String (s) + " s", s);
@@ -180,7 +198,7 @@ public:
         writeButton.setColour (juce::TextButton::buttonColourId, theme::accent);
         for (auto* b : { &makeButton, &playOrig, &playNew, &stopButton, &writeButton, &cancelButton }) { b->setWantsKeyboardFocus (false); addAndMakeVisible (b); }
         addChildComponent (bar);
-        setSize (680, req.wholePiece ? 540 : 590);
+        setSize (680, req.wholePiece ? 540 : 650);
         refresh();
         startTimerHz (10);
     }
@@ -198,6 +216,12 @@ public:
             us->setValue ("retimer.asPercent", asPercent.getToggleState());
             us->setValue ("retimer.preroll", preroll.getSelectedId());
             if (! req.wholePiece) { us->setValue ("retimer.rampIn", rampInEdit.getText().trim()); us->setValue ("retimer.rampOut", rampOutEdit.getText().trim()); }
+            if (! req.wholePiece)
+            {
+                us->setValue ("retimer.backAtOnce", backToggle.getToggleState());
+                us->setValue ("retimer.backFadeMs", backFadeEdit.getText().trim());
+                us->setValue ("retimer.backShape", backShape.getSelectedId());
+            }
         }
     }
 
@@ -240,6 +264,15 @@ public:
             row.removeFromLeft (24);
             rampOutCap.setBounds (row.removeFromLeft (70)); rampOutEdit.setBounds (row.removeFromLeft (70).reduced (0, 1)); secOut.setBounds (row.removeFromLeft (22));
             row.removeFromLeft (12); rampHint.setBounds (row);
+            r.removeFromTop (6);
+            auto back = r.removeFromTop (26);                                   // 4.14.0: the tick box, and under it the crossfade's length and shape
+            back.removeFromLeft (126);
+            backToggle.setBounds (back);
+            auto fade = r.removeFromTop (28);
+            fade.removeFromLeft (156);
+            backFadeCap.setBounds (fade.removeFromLeft (70)); backFadeEdit.setBounds (fade.removeFromLeft (58).reduced (0, 1)); backMs.setBounds (fade.removeFromLeft (30));
+            fade.removeFromLeft (10);
+            backShape.setBounds (fade.removeFromLeft (130).reduced (0, 2));
         }
         r.removeFromTop (10);
         auto bottom = r.removeFromBottom (32);
@@ -278,7 +311,11 @@ private:
     struct Made { retime::Plan plan; juce::String key; };
 
     EditDef* edit() const { return app.project.findEdit (editId); }
-    static juce::String keyOf (const retime::Request& q) { return juce::String (q.S, 9) + "|" + juce::String (q.rampIn, 6) + "|" + juce::String (q.rampOut, 6); }
+    static juce::String keyOf (const retime::Request& q)
+    {
+        return juce::String (q.S, 9) + "|" + juce::String (q.rampIn, 6) + "|" + juce::String (q.rampOut, 6)
+             + "|" + (q.backAtOnce ? "at once " + juce::String (q.backFade, 4) + (q.backEqualPower ? " ep" : " lin") : juce::String ("as ever"));      // (4.14.0)
+    }
     bool fresh() const
     {
         retime::Request q; juce::String why, note;
@@ -322,6 +359,14 @@ private:
         if (std::abs (target - L) < 0.001 * sr) { why = "Set the new length, as a length or as a percentage."; return false; }
         q = req; q.S = S; q.rampIn = rIn; q.rampOut = rOut;
         q.label = juce::String (100.0 * target / L, 1) + "%";
+        if (! req.wholePiece && backToggle.getToggleState())                    // 4.14.0
+        {
+            const auto t = backFadeEdit.getText().trim().replaceCharacter (',', '.');
+            const double ms = t.getDoubleValue();
+            if (t.isEmpty() || ! t.containsOnly ("0123456789.") || ms < 1000.0 * retime::kBackFadeMin || ms > 1000.0 * retime::kBackFadeMax)
+            { why = "Type the crossfade back to the original take in milliseconds, 5 to 500."; return false; }
+            q.backAtOnce = true; q.backFade = ms / 1000.0; q.backEqualPower = backShape.getSelectedId() == 2;
+        }
         return true;
     }
 
@@ -336,6 +381,11 @@ private:
         percentEdit.applyColourToAllText (percentEdit.findColour (juce::TextEditor::textColourId));
         retime::Request q; juce::String why, note;
         const bool ok = settings (q, why, note);
+        {   // (4.14.0: the crossfade's length and shape count only while the box is ticked)
+            const bool on = backToggle.getToggleState();
+            backFadeEdit.setEnabled (on); backShape.setEnabled (on);
+            for (auto* l : { &backFadeCap, &backMs }) l->setColour (juce::Label::textColourId, on ? theme::text : theme::dimText);
+        }
         if (ok)
         {
             const double target = req.wholePiece ? L * q.S : L + (q.S - 1.0) * (L - 0.5 * (q.rampIn + q.rampOut) * sr);
@@ -553,6 +603,11 @@ private:
     juce::Label whatLabel, noteLabel, selCap, selValue, newCap, effectLabel, rampInCap, rampOutCap, rampHint, secIn, secOut, pctSign, prerollCap, prerollAfter, statusLabel;
     juce::ToggleButton asLength { "as a length" }, asPercent { "as a percentage" };
     juce::TextEditor lengthEdit, percentEdit, rampInEdit, rampOutEdit;
+    // 4.14.0 (marks only): after mark 2 the retimed take hands back to the original one sample after the speed is normal again
+    juce::ToggleButton backToggle { "Back to the original take straight after mark 2" };
+    juce::Label backFadeCap, backMs;
+    juce::TextEditor backFadeEdit;
+    juce::ComboBox backShape;
     SpeedCurve curve;
     juce::ComboBox preroll;
     juce::TextButton makeButton { "Make retimed audio" }, playOrig { "Play original" }, playNew { "Play retimed" }, stopButton { "Stop" },

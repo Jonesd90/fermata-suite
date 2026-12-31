@@ -2620,6 +2620,35 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.14.0 - the ReTimEr hands back to the take one sample after mark 2 (31 December 2026, built with Fable)
+
+**What 2.103.0 did and why** (its section, "Mark 2 inside a take"): the stretcher (Signalsmith, a phase vocoder) leaves every tone at
+another phase than the take has, for good - at speed 1 it carries each bin's phase on from where the stretch left it. Up to mark 1
+the stream IS the take (correlation 1.0000, tested), so the take-over is a linear 30 ms; after mark 2 it is not, so the stream ran on
+to the next edit point when that was within `kRunOn`, else handed back at `quietestMoment` with an equal-power `kOutFade`.
+**What the user wants:** as little new audio as there can be - the part, one sample, the crossfade - and the take again; told why
+the two differ, they chose it knowingly, with a linear crossfade. So it is an option of the request, on in the window from the start.
+
+`Request::backAtOnce` (marks only; `atOnce` in `makePlan`):
+- the hand-back loop runs whatever `endSample() - t1` is; `lo = max (t1 + 1, fadeInFinish + gd, start + gd)`, `s = lo`, `quietest` not
+  called; `xo = sm (clamp (backFade, kBackFadeMin, kBackFadeMax))` in place of `kOutFade` - `xo` is only ever the hand-back's;
+- the same `splitRegion (j, s - start)`, `L.outStart = 0, L.outEnd = xo`, `R.inStart = 0, R.inEnd = xo`, both marked as a fix join;
+  the curve is `Linear`, or `EqualPower` with `backEqualPower`;
+- no room (`hi < lo` or `! cleanEnd`: the crossfade and `kGuard` do not fit before the piece's own fade-out): the piece is `forced`
+  as ever and the next piece of a fix-joined run is tried; nothing fits: the run-on, with its note saying why.
+Everything after that is what a hand-back always was: `L` is the retimed stream's last piece (`openEnd`: 0.1 s of handle after its
+fade), `R` is "after the part" and moves by `delta`, keeping its take id, its files and its LTC.
+`t1` is the snapped mark 2, and `TimeMap` is at speed 1 from `t1` on (the glide out lies BEFORE it), so "one sample after the speed
+is normal again" is `t1 + 1` with or without ramps.
+
+**Window:** `backToggle`, `backFadeEdit`, `backShape`; `settings()` puts them in the request (a length that cannot be read is a
+"why", like the ramps); `keyOf` has them, so `fresh()` is false after a change and the audio is made again.
+
+**Not done, and what it would take:** making the two sides the same waveform again - steering each bin's phase back onto the take's
+over some tens of milliseconds after the glide - so that a linear crossfade (or none) is exact. The library has no such thing; it
+would be a hand-over written here, in the stretcher's STFT domain, and a phase steered that fast is itself heard on a held tone
+unless it is done at an onset or in a quiet moment. Offered, not asked for.
+
 ## 4.13.1 - Space stopped and started again: the watcher's own press by its place, not its time (31 December 2026, built with Fable)
 
 **Seen** (a video at 30 frames a second, the edit window's time display; no sound in it): six times, playing (blue-gold digits) ->

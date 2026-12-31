@@ -90,7 +90,10 @@ inline const std::vector<Page>& pages()
           "the corrected sound is exactly as long as the original.",
           { "ReHarmoniSer" } },
         { "retimer", "ReTimEr",
-          "ReTimEr makes the marked part (or a whole piece) slower or faster without changing its pitch, on all the tracks together.",
+          "ReTimEr makes the marked part (or a whole piece) slower or faster without changing its pitch, on all the tracks together.\n"
+          "With marks 1 and 2, and \"Back to the original take straight after mark 2\" ticked, the new audio is only the part between the marks: one sample after mark 2 "
+          "the edit crossfades back to the original take (set the crossfade's length and its shape beside the box). Not ticked, the retimed take runs on at the normal "
+          "speed to the end of its piece when that is near.",
           { "ReTimEr" } },
         { "mastering", "Exports and Spectrogram Editing",
           "The Exports window (called Mastering until 3.76.0) is where the finished pieces leave fermata: the masters, the DDP for a CD, the listening copies. "

@@ -8,6 +8,13 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.85
+Built 31 December 2026 (the conversation for both programs), with fermata 4.14.0. Nothing of fermata:Live's own changed.
+
+- **Shared:** `src/core/Retime.h` and `src/core/Retime.cpp` (fermata's ReTimEr can hand back to the original take one sample after
+  mark 2). fermata:Live has no ReTimEr.
+- The tests: the core tests pass.
+
 ## 0.10.84
 Built 31 December 2026 (the conversation for both programs), with fermata 4.13.1. Nothing of fermata:Live's own changed.
 

@@ -614,3 +614,7 @@ copies it like everything else, which is fine.
   - Still contract 3 (fermata 4.13.1, fermata:Live 0.10.84): nothing in a project file changed. Shared code: `src/core/SpacePresses.h`
     (`ownMessage`, `ownPending`, `pollOwn`), `src/core/KeyWatch.h` and `src/core/CoreReservation.cpp` (`keywatch::keyMessagesWaiting`).
     fermata:Live has no key watcher and uses none of it.
+  - Still contract 3 (fermata 4.14.0, fermata:Live 0.10.85): nothing in a project file changed (the ReTimEr's new pieces and joins are
+    pieces and fix joins like any other). Shared code: `src/core/Retime.h` (`Request::backAtOnce`, `backFade`, `backEqualPower`,
+    off unless asked for) and `src/core/Retime.cpp` (`makePlan`). New in fermata's program settings, not in any project:
+    `retimer.backAtOnce`, `retimer.backFadeMs`, `retimer.backShape`. fermata:Live has no ReTimEr.

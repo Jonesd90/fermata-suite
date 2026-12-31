@@ -13443,6 +13443,63 @@ int main()
                 CHECK (p.streams[0].b == sec (21) + sec (kOutFade) + sec (0.1));                   // (only as far as the hand-back's crossfade needs)
             }
         }
+        // 4.14.0, when asked for: back to the original ONE SAMPLE after mark 2, however near the piece's end is - through a linear crossfade of the
+        // length asked for. (The edit of the first case above: B ends 10 s after mark 2, and the retimed take ran on to there.)
+        {
+            auto e = editOf ({ piece ("A", 0, 5, 10), piece ("B", 10, 20, 20), piece ("C", 30, 2, 10) });
+            const auto bTake = e.regions[1].takeId;
+            auto q = marks (12, 20, 1.1); q.backAtOnce = true; q.backFade = 0.040;
+            int asked = 0;
+            const auto p = makePlan (e, q, dir, len60, isLtc, [&] (const EditRegion&, juce::int64 lo, juce::int64) { ++asked; return lo + sec (1); });
+            CHECK (p.ok() && p.regions.size() == 5 && p.streams.size() == 1 && asked == 0 && p.delta == sec (0.8));      // (no quietest moment is looked for)
+            if (p.regions.size() == 5 && p.streams.size() == 1)
+            {
+                const auto& N = p.regions[2]; const auto& R = p.regions[3];
+                // the new piece: from mark 1 to one sample after mark 2 (which is 0.8 s later now), and 40 ms of crossfade after that
+                CHECK (N.startSample == sec (12) && N.endSample() == sec (20.8) + 1 && N.takeId != bTake && N.takeName == "B (retimed 110.0%)");
+                CHECK (N.fixOut && N.outStart == 0.0 && std::abs (N.outEnd - 0.040) < 1e-9 && N.outCurveValue() == FadeCurve::Linear);
+                // then the take itself again, from the sample after mark 2 (30 s into the take), 0.8 s later than it was, to where it always ended
+                CHECK (R.startSample == sec (20.8) + 1 && R.srcIn == sec (30) + 1 && R.takeId == bTake && R.takeName == "B" && R.endSample() == sec (30.8));
+                CHECK (R.fixIn && R.inStart == 0.0 && std::abs (R.inEnd - 0.040) < 1e-9 && R.curve == FadeCurve::Linear && R.files.size() == 3);
+                CHECK (p.regions[4].startSample == sec (30.8));
+                CHECK (p.streams[0].b == sec (20) + 1 + sec (0.040) + sec (0.1));                  // the new audio: the part, the sample, the crossfade (and 0.1 s to trim into)
+                CHECK (p.note.contains ("one sample after the speed is normal again") && p.note.contains ("a linear crossfade of 40 ms") && ! p.note.contains ("runs on"));
+            }
+            // with a ramp back to the normal speed before mark 2: the same place (the speed is normal from the mark)
+            auto qr = marks (12, 20, 1.1, 0.5, 1.5); qr.backAtOnce = true;
+            const auto pr = makePlan (e, qr, dir, len60, isLtc);
+            CHECK (pr.ok() && pr.regions.size() == 5);
+            if (pr.regions.size() == 5) CHECK (pr.regions[3].srcIn == sec (30) + 1 && pr.regions[3].startSample == sec (20) + 1 + pr.delta && std::abs (pr.regions[2].outEnd - kOutFade) < 1e-9);
+            // equal power when that is asked for; the length kept within 5 ms .. 500 ms
+            q.backEqualPower = true; q.backFade = 2.0;
+            const auto p2 = makePlan (e, q, dir, len60, isLtc);
+            CHECK (p2.ok() && p2.regions.size() == 5);
+            if (p2.regions.size() == 5)
+                CHECK (p2.regions[2].outCurveValue() == FadeCurve::EqualPower && p2.regions[3].curve == FadeCurve::EqualPower
+                       && std::abs (p2.regions[2].outEnd - kBackFadeMax) < 1e-9 && p2.note.contains ("an equal-power crossfade of 500 ms"));
+            q.backFade = 0.0;
+            const auto p2b = makePlan (e, q, dir, len60, isLtc);
+            CHECK (p2b.ok() && p2b.regions.size() == 5);
+            if (p2b.regions.size() == 5) CHECK (std::abs (p2b.regions[2].outEnd - kBackFadeMin) < 1e-9);
+            // the piece ends 150 ms after mark 2, a crossfade of 200 ms is asked for: no room - the retimed take runs on to the piece's end, as it
+            // always did, and the note says why
+            auto e3 = editOf ({ piece ("A", 0, 5, 10), piece ("B", 10, 20, 10.15), piece ("C", 20.15, 2, 10) });
+            auto q3 = marks (12, 20, 1.1); q3.backAtOnce = true; q3.backFade = 0.2;
+            const auto p3 = makePlan (e3, q3, dir, len60, isLtc);
+            CHECK (p3.ok() && p3.regions.size() == 4 && p3.note.contains ("runs on") && p3.note.contains ("before there is room"));
+            // ... and with 20 ms it fits
+            q3.backFade = 0.020;
+            const auto p4 = makePlan (e3, q3, dir, len60, isLtc);
+            CHECK (p4.ok() && p4.regions.size() == 5 && p4.note.contains ("a linear crossfade of 20 ms"));
+            // not asked for: exactly as before (the first case above ran on)
+            const auto p5 = makePlan (e, marks (12, 20, 1.1), dir, len60, isLtc);
+            CHECK (p5.ok() && p5.regions.size() == 4 && p5.note.contains ("runs on") && p5.note.contains ("never crossfaded"));
+            // a whole piece has no mark 2: the setting does nothing there
+            Request w; w.wholePiece = true; w.piece = e.regions[1].id; w.S = 1.05; w.backAtOnce = true;
+            Request w0 = w; w0.backAtOnce = false;
+            const auto pw = makePlan (e, w, dir, len60, isLtc), pw0 = makePlan (e, w0, dir, len60, isLtc);
+            CHECK (pw.ok() && pw0.ok() && pw.regions.size() == pw0.regions.size() && pw.note == pw0.note);
+        }
         // mark 1 on an edit point's crossfade: it goes onto the edit point, and the take before it is not touched
         {
             auto e = editOf ({ piece ("A", 0, 5, 10), piece ("B", 10, 20, 20), piece ("C", 30, 2, 10) });

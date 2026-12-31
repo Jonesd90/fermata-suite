@@ -356,7 +356,8 @@ Plan makePlan (const EditDef& e0, const Request& q, const juce::File& folder, co
     p.wholePiece = q.wholePiece;
     const double sr = p.sampleRate;
     auto sm = [sr] (double s) { return llr (s * sr); };
-    const juce::int64 xf = sm (kFixFade), xo = sm (kOutFade), gd = sm (kGuard);
+    const bool atOnce = ! q.wholePiece && q.backAtOnce;                       // 4.14.0: back to the original one sample after mark 2
+    const juce::int64 xf = sm (kFixFade), xo = sm (atOnce ? juce::jlimit (kBackFadeMin, kBackFadeMax, q.backFade) : kOutFade), gd = sm (kGuard);
     auto ltc = [&] (const juce::Uuid& t) { return isLtc != nullptr && isLtc (t); };
     if (e0.regions.empty()) { p.error = "The edit has no pieces."; return p; }
     if (! (q.S >= kStretchMin && q.S <= kStretchMax))
@@ -440,6 +441,9 @@ Plan makePlan (const EditDef& e0, const Request& q, const juce::File& folder, co
         // ---- mark 2, inside a take: the take's audio after the mark has drifted in phase while it was stretched, so a crossfade into the untouched take
         // would mix two versions of the same sound that are no longer in step. So the retimed take runs on (at the normal speed) to its next edit point
         // when that is near; otherwise it hands back at the quietest moment of the next three seconds, with an equal-power crossfade.
+        // 4.14.0, when asked for (Request::backAtOnce): it hands back ONE SAMPLE after mark 2 - the speed is normal again from the mark - through a
+        // crossfade of the length and the shape asked for, however near the piece's end is; the new audio is then the part, that sample and the
+        // crossfade (and a tenth of a second to trim into). Where the piece ends before there is room for that crossfade, it runs on as before.
         int at2 = -1;
         for (int k = 0; k < (int) e.regions.size() && at2 < 0; ++k)
             if (e.regions[(size_t) k].startSample < t1 && e.regions[(size_t) k].endSample() > t1) at2 = k;
@@ -450,31 +454,39 @@ Plan makePlan (const EditDef& e0, const Request& q, const juce::File& folder, co
             int last = i;
             while (last + 1 < (int) e.regions.size() && e.isFixJoin (last + 1)) ++last;
             bool split = false;
-            if (e.regions[(size_t) last].endSample() - t1 > sm (kRunOn))
+            if (atOnce || e.regions[(size_t) last].endSample() - t1 > sm (kRunOn))
                 for (int j = i; j <= last && ! split; ++j)
                 {
                     const auto r = e.regions[(size_t) j];
                     if (r.waiting.active()) { p.error = waitingWhy; return p; }
-                    const juce::int64 lo = std::max ({ t1, r.fadeInFinish() + gd, r.startSample + gd }), hi = juce::jmin (r.fadeOutBegin() - xo - gd, lo + sm (3.0));
+                    const juce::int64 lo = std::max ({ atOnce ? t1 + 1 : t1, r.fadeInFinish() + gd, r.startSample + gd }), hi = juce::jmin (r.fadeOutBegin() - xo - gd, lo + sm (3.0));
                     juce::int64 s = lo;
-                    if (hi > lo && quietest != nullptr) s = juce::jlimit (lo, hi, quietest (r, lo, hi));
+                    if (! atOnce && hi > lo && quietest != nullptr) s = juce::jlimit (lo, hi, quietest (r, lo, hi));
                     if (hi < lo || ! cleanEnd (r, s)) { forced.insert (r.id); continue; }
                     const int k = e.splitRegion (j, s - r.startSample);
                     if (k == j) { forced.insert (r.id); continue; }
                     auto& L = e.regions[(size_t) k - 1]; auto& R = e.regions[(size_t) k];
-                    L.outStart = 0.0; L.outEnd = (double) xo / sr; L.setOutCurve (FadeCurve::EqualPower); L.fixOut = true;
-                    R.inStart = 0.0; R.inEnd = (double) xo / sr; R.setInCurve (FadeCurve::EqualPower); R.fixIn = true;
+                    const auto shape = ! atOnce || q.backEqualPower ? FadeCurve::EqualPower : FadeCurve::Linear;
+                    L.outStart = 0.0; L.outEnd = (double) xo / sr; L.setOutCurve (shape); L.fixOut = true;
+                    R.inStart = 0.0; R.inEnd = (double) xo / sr; R.setInCurve (shape); R.fixIn = true;
                     e.clampFades (k - 1); e.clampFades (k);
                     openEnd.insert (L.id); forced.insert (L.id);
                     split = true;
-                    p.note << (p.note.isEmpty() ? "" : " ") << "After mark 2 the retimed take hands back to the original at "
-                           << clockText (s + p.delta, sr) << " (the quietest moment of the next 3 seconds) through a short equal-power crossfade.";
+                    p.note << (p.note.isEmpty() ? "" : " ");
+                    if (atOnce)
+                        p.note << "After mark 2 the retimed take hands back to the original at " << clockText (s + p.delta, sr)
+                               << (s == t1 + 1 ? " (one sample after the speed is normal again)" : " (as soon after mark 2 as there is room)") << " through "
+                               << (q.backEqualPower ? "an equal-power" : "a linear") << " crossfade of " << juce::String (juce::roundToInt (1000.0 * (double) xo / sr)) << " ms.";
+                    else
+                        p.note << "After mark 2 the retimed take hands back to the original at "
+                               << clockText (s + p.delta, sr) << " (the quietest moment of the next 3 seconds) through a short equal-power crossfade.";
                 }
             if (! split)
             {
                 for (int j = i; j <= last; ++j) forced.insert (e.regions[(size_t) j].id);
                 p.note << (p.note.isEmpty() ? "" : " ") << "After mark 2 the retimed take runs on at the normal speed to the end of its piece ("
-                       << juce::String ((double) (e.regions[(size_t) last].endSample() - t1) / sr, 1) << " s later), so it is never crossfaded with an untouched copy of itself.";
+                       << juce::String ((double) (e.regions[(size_t) last].endSample() - t1) / sr, 1) << " s later)"
+                       << (atOnce ? ": the piece ends before there is room for the crossfade back to the original." : ", so it is never crossfaded with an untouched copy of itself.");
             }
             break;
         }
