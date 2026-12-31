@@ -611,3 +611,6 @@ copies it like everything else, which is fine.
   - Still contract 3 (fermata 4.13.0, fermata:Live 0.10.83): nothing in a project file changed, nor the fingerprint files. Shared code:
     `src/core/TakeMatch.h` has `Ladder`, `Rung`, `ladderOf`, `findWithLadder`, `versionCostFor` and their figures - all inline, all
     new, used by fermata's Find other versions only; `findVersions` and `placePart` themselves are as they were.
+  - Still contract 3 (fermata 4.13.1, fermata:Live 0.10.84): nothing in a project file changed. Shared code: `src/core/SpacePresses.h`
+    (`ownMessage`, `ownPending`, `pollOwn`), `src/core/KeyWatch.h` and `src/core/CoreReservation.cpp` (`keywatch::keyMessagesWaiting`).
+    fermata:Live has no key watcher and uses none of it.

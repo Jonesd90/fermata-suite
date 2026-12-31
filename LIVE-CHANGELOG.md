@@ -8,6 +8,13 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.84
+Built 31 December 2026 (the conversation for both programs), with fermata 4.13.1. Nothing of fermata:Live's own changed.
+
+- **Shared:** `src/core/SpacePresses.h`, `src/core/KeyWatch.h` and `src/core/CoreReservation.cpp` (fermata's Space key: the press its
+  watcher answered is no longer carried out a second time). fermata:Live has no key watcher and uses none of it.
+- The tests: the core tests pass; the Windows-only code compiles against the stand-in headers.
+
 ## 0.10.83
 Built 31 December 2026 (the conversation for both programs), with fermata 4.13.0. Nothing of fermata:Live's own changed.
 

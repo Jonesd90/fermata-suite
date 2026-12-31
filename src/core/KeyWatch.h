@@ -16,6 +16,9 @@ namespace keywatch
     juce::uint32 tick() noexcept;
     /** When the message being handled now was made, on that clock (Windows; elsewhere: now). The main thread, while it handles a message. */
     juce::uint32 messageTick() noexcept;
+    /** 4.13.1: a key message (a key gone down or up) waits in this thread's queue, not taken from it yet (Windows; elsewhere: no). The main
+        thread. Nothing is taken from the queue, and nothing in it is run. */
+    bool keyMessagesWaiting() noexcept;
     /** This program is in front and the key - a Windows virtual-key code - is down, with exactly these modifiers. Any thread. */
     bool keyIsDown (int virtualKey, bool ctrl, bool shift, bool alt) noexcept;
     /** The virtual-key code of a JUCE key code, for the keys whose two codes are known to agree: Space, the letters, the digits, and the keys JUCE

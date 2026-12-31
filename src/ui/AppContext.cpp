@@ -2741,6 +2741,20 @@ bool AppContext::spacePressSkipped()
     if (engine.isRecording() || spaceHeldAfterStop) return true;
     const auto pressedAt = keywatch::messageTick(), now = keywatch::tick();
     finishQuickStop();                                                       // (should its own message not have been handled yet)
+    // 4.13.1: the first press to come to a window after the watcher's stop IS the press the watcher answered, whatever time its message
+    // carries (SpacePresses.h: that time is when the message was taken from the queue, not when the key went down - with the screen more than
+    // 32 ms behind, the press that had stopped the sound was taken for a second one and started it again)
+    {
+        const bool byItsTime = spacePresses.take (pressedAt);               // (what 4.13.0 and before went by)
+        const auto stoppedAt = spacePresses.quickStopAt() - (juce::uint32) kSpaceSkewMs;
+        if (spacePresses.ownMessage())
+        {
+            if (byItsTime)
+                juce::Logger::writeToLog ("Transport: the press of Space that stopped the sound came to its window " + juce::String ((int) (now - stoppedAt))
+                                          + " ms after the stop - it was not carried out a second time (one press is one action; by its message's time it would have started the play again)");
+            return true;
+        }
+    }
     const int late = juce::jmax (0, (int) (now - pressedAt));
     if (! spacePresses.take (pressedAt))
     {
@@ -2764,11 +2778,16 @@ juce::String AppContext::checkQuickStopFinish()
     finishQuickStop();
     const bool finished = ! quickStopBegun.load() && ! spacePresses.quickStopUnfinished() && ! engine.isPlaying();
     const bool own = ! spacePresses.take (t - 10), next = spacePresses.take (t + 400);
+    // (4.13.1) its own message is waited for, is not given up while the key is down or a key message waits, is dropped when it comes however
+    // late - and only once; and with nothing coming it is given up after three quiet looks
+    bool ownLate = spacePresses.ownPending();
+    spacePresses.pollOwn (true, false); spacePresses.pollOwn (false, true); spacePresses.pollOwn (false, false); spacePresses.pollOwn (false, false);
+    ownLate = ownLate && spacePresses.ownPending() && spacePresses.ownMessage() && ! spacePresses.ownMessage();
     finishQuickStop();                                                                    // (again: nothing more to finish)
     const bool watching = keywatch::virtualKeyOf (juce::KeyPress::spaceKey) == 0x20 && keywatch::virtualKeyOf ('P') == 'P' && keywatch::virtualKeyOf (',') == 0;
-    const bool ok = refused && finished && own && next && watching;
+    const bool ok = refused && finished && own && next && watching && ownLate;
     return juce::String ("check: space - with nothing playing the engine refuses a quick stop: ") + (refused ? "yes" : "NO") + "; a stop the watcher began is finished by the main thread: "
-         + (finished ? "yes" : "NO") + "; the press it answered is not carried out again: " + (own ? "yes" : "NO") + "; a press made after it is: " + (next ? "yes" : "NO")
+         + (finished ? "yes" : "NO") + "; the press it answered is not carried out again: " + (own ? "yes" : "NO") + "; nor when its message comes late: " + (ownLate ? "yes" : "NO") + "; a press made after it is: " + (next ? "yes" : "NO")
          + (ok ? ": as it should be" : ": WRONG");
 }
 
@@ -2816,6 +2835,7 @@ void AppContext::pollTransportKeys()
     const bool space = fg && keymap::KeyMap::isDown (spaceKey);
     const bool r = fg && keymap::KeyMap::isDown (rKey);
     if (! space) spaceHeldAfterStop = false;
+    spacePresses.pollOwn (space, keywatch::keyMessagesWaiting());          // (4.13.1: the watcher's own press, should its message never come)
     const bool spacePressed = space && ! spaceWasDown, rPressed = r && ! rWasDown;
     spaceWasDown = space; rWasDown = r;
     {   // 4.2.23: what the key watcher goes by (it has its own thread: it may be read while this one is busy, so it is the state as it was last seen)

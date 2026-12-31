@@ -3165,6 +3165,54 @@ int main()
             CHECK (s.take (8500)); s.done (9000);                     // Space again, 1.5 s later, to play on: carried out when the screen was free at 9000
             CHECK (! s.take (8800));                                  // ... and its impatient repeat is not
         }
+        {   // 4.13.1: the press the watcher answered is known by its PLACE, not by its time. Its message's time is when the message was taken
+            // from the queue (a character message is made then; a plug-in's window passes Space on from a timer): with the screen 180 ms
+            // behind, it looked like a press made 180 ms after the stop - and started the play again (the video of 31 December 2026)
+            SP s;
+            s.watcherStopped (7005 + 32);                             // (as the program calls it: the watcher's reading and the two clocks' 32 ms)
+            s.quickStopFinished();
+            CHECK (s.ownPending());
+            CHECK (s.take (7185));                                    // by its time: a new press - what went wrong
+            CHECK (s.ownMessage());                                   // by its place: the watcher's own - dropped
+            CHECK (! s.ownPending() && ! s.ownMessage());             // once: the next press to come is the user's next wish
+            CHECK (s.take (7600)); s.done (7601);
+            // the stop not finished yet when the message comes (the window asks first): the same
+            SP t;
+            t.watcherStopped (100);
+            CHECK (t.quickStopUnfinished() && t.ownPending() && t.ownMessage() && ! t.ownPending());
+            // nothing played, nothing answered: no press is anybody's own
+            SP u;
+            CHECK (! u.ownPending() && ! u.ownMessage());
+            CHECK (u.take (50)); u.done (51);
+            CHECK (! u.ownMessage());
+        }
+        {   // ... and should its message never come (a plug-in's window in front and a tap its timer never saw): it is waited for while the stop
+            // is unfinished, while the key is down and while a key message waits in the queue - and given up after three quiet looks running,
+            // so that the next press is not taken for it
+            SP s;
+            s.watcherStopped (500);
+            for (int i = 0; i < 10; ++i) s.pollOwn (false, false);    // (the stop is not finished: looks do not count)
+            CHECK (s.ownPending());
+            s.quickStopFinished();
+            s.pollOwn (true, false); s.pollOwn (true, false); s.pollOwn (true, false); s.pollOwn (true, false);            // the key still down
+            CHECK (s.ownPending());
+            s.pollOwn (false, true); s.pollOwn (false, true); s.pollOwn (false, true); s.pollOwn (false, true);            // its message still in the queue
+            CHECK (s.ownPending());
+            s.pollOwn (false, false); s.pollOwn (false, false);
+            CHECK (s.ownPending());                                   // two quiet looks: not yet
+            s.pollOwn (false, true);                                  // (a key message after all: the count begins again)
+            s.pollOwn (false, false); s.pollOwn (false, false);
+            CHECK (s.ownPending());
+            s.pollOwn (false, false);
+            CHECK (! s.ownPending() && ! s.ownMessage());             // three: given up - the next press is a press
+            CHECK (s.take (900));
+            // the watcher answers again later: waited for afresh
+            s.watcherStopped (2000); s.quickStopFinished();
+            s.pollOwn (false, false); s.pollOwn (false, false);
+            CHECK (s.ownPending() && s.ownMessage());
+            for (int i = 0; i < 5; ++i) s.pollOwn (false, false);     // (nothing to give up)
+            CHECK (! s.ownPending());
+        }
         {   // the main thread got there first (no wait), the watcher's look at the same press comes after: nothing is undone
             SP s;
             CHECK (s.take (100)); s.done (102);

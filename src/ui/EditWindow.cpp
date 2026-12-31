@@ -5410,8 +5410,7 @@ private:
             }
         }
         if (viewing > 0 && viewCopy != nullptr) if (auto* lv = liveEdit()) viewCopy->playheadSeconds = lv->playheadSeconds;      // (3.54.0: see 'viewing')
-        if (auto* ed = edit())                      // the playhead moved by itself (Stop leaves it where playback got to): the cursor follows
-            if (std::abs (ed->playheadSeconds - lastHead) > 1.0e-9) { lastHead = ed->playheadSeconds; cursorSeconds = ed->playheadSeconds; repaint(); }
+        cursorToPlayhead();
         // Waveforms being read (after an import, or the first time a project is shown) report every little step. Redrawing the whole window for each
         // one kept the program busy; now it is redrawn at most about 6 times a second while they come in.
         // (3.52.0: once a second while a process window is in use - after a fix its new files' waveforms come in over a few seconds, and each
@@ -5457,6 +5456,16 @@ private:
     }
     int shownPhX = kNoLine;
     double lastHead = 0.0;
+public:
+    /** The playhead moved by itself (Stop leaves it where playback got to): the cursor follows. 4.13.1: also asked for by the time display and by
+        Play, so that they do not go by where the cursor WAS until this window's next tick - after a Stop the display showed the place the
+        play had started from for a moment (0.17 s in the video of 31 December 2026), and a Play pressed in that moment would have begun there. */
+    void cursorToPlayhead()
+    {
+        if (auto* ed = edit())
+            if (std::abs (ed->playheadSeconds - lastHead) > 1.0e-9) { lastHead = ed->playheadSeconds; cursorSeconds = ed->playheadSeconds; repaint(); }
+    }
+private:
     bool widthDrag = false; juce::uint64 lastMsSig = 0;
     bool followActive = false; int lastFollowX = 0;
     /** While this edit plays: when the playhead reaches the right edge the view turns a whole page (also beyond the end of the audio). */
@@ -6285,6 +6294,7 @@ EditWindowComponent::EditWindowComponent (AppContext& a, const juce::Uuid& id) :
     clock.follow ([this]
                   {
                       if (app.isPlaying() && app.playInfo.kind == AppContext::PlayInfo::Kind::Edit && app.playInfo.id == editId) return juce::jmax (0.0, app.playheadSecondsSmooth());
+                      if (timeline != nullptr) timeline->cursorToPlayhead();    // (4.13.1: where a Stop has just left the playhead, at once)
                       return transportNow();
                   },
                   [this] { return app.engine.isRecording() ? TimeReadout::State::recording : app.isPlaying() ? TimeReadout::State::playing : TimeReadout::State::stopped; });
@@ -7262,6 +7272,7 @@ void EditWindowComponent::togglePlay()
     if (app.isPlaying()) { app.stopPlayback (true); return; }
     auto* e = edit();
     if (e == nullptr) return;
+    timeline->cursorToPlayhead();                                     // (4.13.1: from where the last Stop left the playhead, also when pressed straight after it)
     if (! skipStripAsk) checkMixerStrips();
     double a = 0.0, b = 0.0;
     if (loopToggle.getToggleState() && loopRange (a, b))             // loop on and marks 1 / 2 set: go round that area

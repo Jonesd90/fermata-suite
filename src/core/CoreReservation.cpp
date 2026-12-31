@@ -881,6 +881,14 @@ juce::uint32 keywatch::messageTick() noexcept
     return juce::Time::getMillisecondCounter();
 #endif
 }
+bool keywatch::keyMessagesWaiting() noexcept
+{
+#if FERMATA_CPU_WINDOWS
+    return (HIWORD (GetQueueStatus (QS_KEY)) & QS_KEY) != 0;               // (what IS in the calling thread's queue; it only asks)
+#else
+    return false;
+#endif
+}
 bool keywatch::keyIsDown (int virtualKey, bool ctrl, bool shift, bool alt) noexcept
 {
 #if FERMATA_CPU_WINDOWS

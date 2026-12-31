@@ -137,6 +137,14 @@ BOOL SetForegroundWindow (HWND); BOOL EnumWindows (WNDENUMPROC, LPARAM); int Get
 // (fermata 4.2.23, KeyWatch.h: a key watched from its own thread, and the clock a key message carries)
 typedef short SHORT;
 SHORT GetAsyncKeyState (int); DWORD GetTickCount(); LONG GetMessageTime();
+// (fermata 4.13.1, keywatch::keyMessagesWaiting)
+DWORD GetQueueStatus (UINT);
+#ifndef QS_KEY
+ #define QS_KEY 0x0001
+#endif
+#ifndef HIWORD
+ #define HIWORD(l) ((WORD) ((((unsigned long long) (l)) >> 16) & 0xffff))
+#endif
 #ifndef VK_CONTROL
  #define VK_CONTROL 0x11
 #endif

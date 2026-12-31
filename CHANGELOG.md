@@ -6,6 +6,76 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.13.1
+Built 31 December 2026 (the conversation for both programs; built with Claude Fable). **One press of Space stopped the sound and then
+started it again.**
+
+Reported on 31 December 2026, with a video and the log: "Each time I was pressing the spacebar once there, the program simply paused
+for a tiny moment and then resumed. Was I/my keyboard somehow double tapping or is there something else going on?"
+
+**What the video shows.** In the edit window, six presses in about four seconds: each time the time display stops, for 0.17 to 0.2 s,
+and then runs on from where it stopped. The seventh press stops it. (In four of the six the display also shows, for that moment, the
+place the play had STARTED from, before it shows where it stopped.) The log of that session has two lines "Space stopped the sound at
+once; the screen was busy for another 62 ms".
+
+### The fault
+Since 4.2.23 a thread of its own watches Space and silences what plays the moment the key goes down, so that a busy screen cannot
+keep a stop waiting. The press still comes to its window afterwards, as a message - and has to be known for the press that was
+already answered, and dropped. It was known **by its time**: a message whose time was at or before the watcher's reading (and 32 ms,
+for the two clocks) was that press; a later one was a new press.
+
+But the time on the message is not the time of the press. A window gets Space as a character message, and Windows makes that when
+the key's message is taken from the queue - with the time of that moment. (A plug-in's window in front passes Space on from a timer of
+its own, with the timer's time.) So whenever the main thread took more than those 32 ms to get to the press - 42 tracks being drawn
+while they play is enough - the press that had just stopped the sound looked like a second press made later, and was carried out:
+play. It was not the keyboard, and not a double tap.
+
+### Now
+- **The watcher's own press is known by its place in the queue, not by its time.** The first press of Space to come to a window after
+  the watcher's stop IS the press the watcher answered, however late it comes: messages come in the order the keys were pressed,
+  and the watcher only answers a press while something plays, so nothing older can still be on its way. It is dropped, once.
+- **Should that message never come** (a plug-in's window in front, and a tap so short that its timer never saw the key down), it stops
+  being waited for as soon as the stop is finished, the key is up and no key message waits in the queue, three looks running (the
+  keyboard is looked at 60 times a second) - so the next real press is not taken for it.
+- **The log says when it happened**: "the press of Space that stopped the sound came to its window N ms after the stop - it was not
+  carried out a second time", for every press that the old rule would have got wrong.
+- **The time display no longer jumps back for a moment after a stop.** The edit window's cursor followed the playhead to where the
+  sound stopped only at the window's next tick; the display, and a Play pressed in that moment, went by where it had been. Both
+  now ask first.
+
+### How it is built
+- `src/core/SpacePresses.h`: `ownMessage`, `ownPending`, `pollOwn`, `kOwnQuietLooks`; `watcherStopped` begins the wait.
+- `src/core/KeyWatch.h`, `src/core/CoreReservation.cpp`: `keywatch::keyMessagesWaiting()` (Windows' `GetQueueStatus (QS_KEY)`: it
+  only asks; elsewhere false). `tools/win-stubs/windows.h`: the stand-ins for it.
+- `src/ui/AppContext.cpp`: `spacePressSkipped` asks `ownMessage` before it goes by the time; `pollTransportKeys` calls `pollOwn`;
+  the program's own check (`checkQuickStopFinish`) has the late message in it.
+- `src/ui/EditWindow.cpp`: `cursorToPlayhead` (the line that stood in the timeline's tick), called there, by the time display and
+  by `togglePlay`.
+
+### The tests
+In the core tests, with the other tests of "one press is one action":
+- the watcher's own press with a message 180 ms late: by its time a new press (what went wrong), by its place the watcher's own;
+  dropped once only; the same when the stop is not finished yet; nothing of the kind when the watcher answered nothing;
+- the message that never comes: waited for while the stop is unfinished, while the key is down, while a key message waits; not given
+  up after two quiet looks, nor when a key message turns up in between; given up after three; waited for afresh at the next stop.
+
+### Checked here
+- The core tests: **all pass**, the new ones among them.
+- The Windows-only code (the new `GetQueueStatus` call with it) compiled against the stand-in Windows headers: OK.
+- `src/ui/AppContext.cpp` and `src/ui/EditWindow.cpp` compiled by themselves: no errors, no warnings.
+- The video read frame by frame (272 frames, the time display of each) and laid beside the code: the six stops and restarts, the
+  moment of the old cursor, and the seventh press are what the fault above gives.
+
+**Not checked here, and why:**
+- **The fault itself, and that it has gone.** It needs Windows, a real keyboard and a busy screen. What is tested is the rule; that
+  Windows stamps the character message when it is made is from its documentation and from how the log and the video fit, not from a
+  measurement here. The new log line will show it: if Space ever stops and starts again once more, send the log.
+- `GetQueueStatus` is compiled against stand-in headers here, not run.
+- The pre-delivery checks other than those named above were not run (the same as for 4.13.0, which is still asked about).
+
+**The test to make first:** play an edit with all its tracks showing and stop it with Space, ten times: it should stop every time.
+Then look in the log for "came to its window ... ms after the stop".
+
 ## 4.13.0
 Built 31 December 2026 (the conversation for both programs; built with Claude Fable). **Find other versions: a short marked part is
 looked for with ten seconds of the music either side of it, and the more music there is to go on, the more a version may differ.**

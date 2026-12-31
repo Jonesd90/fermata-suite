@@ -2620,6 +2620,42 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.13.1 - Space stopped and started again: the watcher's own press by its place, not its time (31 December 2026, built with Fable)
+
+**Seen** (a video at 30 frames a second, the edit window's time display; no sound in it): six times, playing (blue-gold digits) ->
+stopped (white) for five or six frames -> playing on from the stop place; then a seventh press that stopped. In four of them the
+white digits first show the place the play had started from (`timeline->cursorSeconds`, not yet moved) and only then the stop place.
+
+**Why.** `AppContext::spacePressSkipped` told the press the watcher had answered (`watchedSpacePressed` -> `askQuickStop` ->
+`finishQuickStop`) from a new one by `SpacePresses::take (keywatch::messageTick())` - `GetMessageTime()` - against the watcher's
+`GetTickCount()` + `kSpaceSkewMs` (32). 4.2.23 took that message time for the time of the press. It is not:
+- JUCE gives a window Space in `doKeyChar`, on `WM_CHAR` (`doKeyDown` only calls `handleKeyPress` itself when no `WM_CHAR` is pending).
+  `WM_CHAR` is posted by `TranslateMessage` when the `WM_KEYDOWN` is taken from the queue, and carries the time it was posted.
+- A plug-in's window (`PluginHost.cpp`, `EditorWindow::timerCallback`) swallows its own Space and calls the transport window's
+  `keyPressed` from a 40 Hz timer: `GetMessageTime()` is then the timer message's.
+Either way the time is when the MAIN THREAD got there. Input messages are also taken after posted ones, and JUCE's timers and
+repaints are posted, so a screen that draws all the time keeps a key waiting behind them. More than 32 ms and the own press was
+"later than answered": carried out. (The same blindness means the lines "Space waited N ms for the screen" and "a press ... made
+N ms ago was not carried out" can hardly ever have been written: `late = now - pressedAt` is about 0 by construction. The log of
+this session - hours, with stalls of 300 ms - has neither. The rule they belong to, a press made before its predecessor was
+answered, is therefore weaker than it reads; left as it is here.)
+
+**Now** `SpacePresses` keeps `own`: set by `watcherStopped` (called from `finishQuickStop`, on the main thread - the struct is the
+main thread's alone), taken by `ownMessage()` in `spacePressSkipped` straight after its `finishQuickStop()` and before the time is
+looked at. Why the first press to come is the right one: the watcher answers only while something plays, and a play is started by
+a press that was handled - so no older press is still in the queue; and the queue is in key order.
+**Giving it up** (`pollOwn`, from `pollTransportKeys`, 60 times a second): only a lost message needs it, and the one way to lose it is
+the plug-in window's timer missing the key (it sees an edge, and a tap can be over before a starved timer runs). Not by time - the
+time the right message may take is exactly what cannot be bounded - but by what is true when it will not come: the stop finished,
+the key up, and `keywatch::keyMessagesWaiting()` false (`HIWORD (GetQueueStatus (QS_KEY)) & QS_KEY`: a `WM_KEYDOWN` / `WM_KEYUP` in
+the queue), three looks running. Between the `WM_KEYDOWN` being taken and its `WM_CHAR` being handled the key is either still
+down or its `WM_KEYUP` is in the queue, so a look that falls in there is not quiet. `GetQueueStatus` only reads flags; it takes
+nothing and runs no sent messages (`PeekMessage` would).
+
+**The display.** `cursorToPlayhead()` is the line that made the timeline's cursor follow a playhead moved by a Stop, in the
+timeline's tick; `transportNow()` goes by the cursor, and `togglePlay` plays from it. Now the time display's `follow` and
+`togglePlay` call it first.
+
 ## 4.13.0 - Find other versions: ten seconds either side, a ladder, limits by how much music (31 December 2026, built with Fable)
 
 **What the user saw:** a marked part of 3 - 4 s often found nothing; marked as 10 s and more, many takes. Two causes in the code, neither
