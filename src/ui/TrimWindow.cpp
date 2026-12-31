@@ -56,9 +56,9 @@ public:
 
         // ---- lanes
         if (hasA) drawLane (g, lanes.a, cacheA, A, centre, viewSamples, juce::Colour (0xffc4511a), "A  (out)   " + A.takeName, ! hasB);
-        else      drawEmptyLane (g, lanes.a, "Nothing comes before this: it is the START of the edit. Below: drag the take to slide it under the start; the fade's lower half is where it begins, its upper half where it ends");
+        else      drawEmptyLane (g, lanes.a, "Nothing comes before this: it is the START of the edit. Below: the fade's left part moves where it begins, its right part where it ends, its middle the whole fade; drag the take beside it to slide the music under the fade");
         if (hasB) drawLane (g, lanes.b, cacheB, B, centre, viewSamples, juce::Colour (0xff1f6f8b), "B  (in)   " + B.takeName, ! hasA);
-        else      drawEmptyLane (g, lanes.b, "Nothing comes after this: it is the END of the edit. Above: the fade's lower half is where it begins, its upper half where it ends");
+        else      drawEmptyLane (g, lanes.b, "Nothing comes after this: it is the END of the edit. Above: the fade's left part moves where it begins, its right part where it ends, its middle the whole fade; drag the take beside it to slide the music under the fade");
 
         // ---- crossfade windows and curves
         const juce::int64 ob = A.fadeOutBegin(), oe = A.fadeOutFinish(), ib = B.fadeInBegin(), ie = B.fadeInFinish();
@@ -107,6 +107,36 @@ public:
         if (hasA) { handle (ob, yA, juce::Colour (0xffc2410c), false); handle (oe, yA, juce::Colour (0xffc2410c), false); }
         if (hasB) { handle (ib, yB, juce::Colour (0xff0b5c78), false); handle (ie, yB, juce::Colour (0xff0b5c78), false); }
         if (hasA && hasB) { handle (juce::jmin (ob, ib), yM, theme::text, true); handle (juce::jmax (oe, ie), yM, theme::text, true); }
+
+        // ---- 4.12.0: at the start and the end of the edit, the part of the fade the mouse is over (or has hold of) is lit and named - a fade a few
+        // pixels wide is three places to take hold of, some of them beside it, and which is which has to be seen before the press
+        if (hasA != hasB)
+        {
+            const Mode lit = mode != Mode::None ? mode : hover;
+            const auto lane = hasA ? lanes.a : lanes.b;
+            const float x0 = xAt ((double) (hasA ? ob : ib)), x1 = xAt ((double) (hasA ? oe : ie));
+            const float top = (float) lane.getY(), hgt = (float) lane.getHeight();
+            const int ty = lane.getY() + 20;
+            g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
+            g.setColour (theme::text);
+            if (lit == Mode::OutStart || lit == Mode::InStart)
+            {
+                g.fillRect (x0 - 1.0f, top, 2.0f, hgt);
+                g.drawText ("fade begins", (int) x0 - 96, ty, 90, 14, juce::Justification::right);
+            }
+            else if (lit == Mode::OutEnd || lit == Mode::InEnd)
+            {
+                g.fillRect (x1 - 1.0f, top, 2.0f, hgt);
+                g.drawText ("fade ends", (int) x1 + 6, ty, 90, 14, juce::Justification::left);
+            }
+            else if (lit == Mode::OutBody || lit == Mode::InBody)
+            {
+                g.drawRect (juce::Rectangle<float> (x0 - 1.0f, top, juce::jmax (3.0f, x1 - x0 + 2.0f), hgt), 2.0f);
+                g.drawText ("whole fade", (int) ((x0 + x1) * 0.5f) - 50, ty, 100, 14, juce::Justification::centred);
+            }
+            else if (lit == Mode::SlipA || lit == Mode::SlipB)
+                g.drawText ("slide the music under the fade", lane.getX() + 8, lane.getBottom() - 18, 260, 14, juce::Justification::left);
+        }
 
         // ---- markers: A's out point, B's in point, and the join mark (the reference, it never moves by itself)
         const float ax = xAt ((double) A.endSample()), bx = xAt (hasB ? (double) B.startSample : (double) A.endSample());
@@ -227,9 +257,44 @@ public:
                 d = most;
                 owner.getApp().setNotice ("The take cannot slide any further that way: it has no more sound before the music (" + juce::String (most * 1000.0, 0) + " ms more is all there was).");
             }
+            // (4.12.0: nor so far the other way that the fade-in would run into the piece's fade-out, or the join after it, and push that along)
+            if (const double later = juce::jmax (0.0, ((double) B0.length() / rate + juce::jmin (0.0, B0.outStart)) - B0.inEnd); d < -later)
+            {
+                d = -later;
+                owner.getApp().setNotice ("The take cannot slide any further that way: the fade-in would run into what comes after it.");
+            }
             B.inStart = B0.inStart - d; B.inEnd = B0.inEnd - d;
             ed->clampFades (0);
             owner.centreSample = owner.clampCentre ((double) panBase - (B0.inStart - B.inStart) * rate);
+            owner.viewMoved();
+            owner.dragChanged();
+            return;
+        }
+        if (mode == Mode::SlipA && hasA && ! hasB)
+        {
+            // 4.12.0 (asked for on 31 December 2026: "clicking on the actual audio stream should allow the user to move the audio clip relative
+            // to the fade ... the result, when clicking accept, is that the audio clip actually maintains its position and the fade moves, but
+            // in terms of how it interfaces with the user in the Trim Window, it would be nice to be able to move the audio clip along to the
+            // position with the fade"): the take slides under the END of the edit, as it does under the start. Nothing on the timeline moves:
+            // the fade-out goes the other way along the take by as much, and the view goes with the take, so on the screen the fade stays where
+            // it is and the sound moves under it. When the mouse lets go the piece is made to end where its fade ends (dragFinished).
+            auto& A = ed->regions.back(); const auto& A0 = regions0.back();
+            double mostLeft = 0.0, mostRight = 0.0;
+            trimcopy::endSlideRange (A0, mostLeft, mostRight);
+            double d = (double) e.getDistanceFromDragStartX() * owner.viewSeconds / (double) juce::jmax (1, getWidth());      // seconds, right = the fade comes earlier in the music
+            if (d > mostRight)
+            {
+                d = mostRight;
+                owner.getApp().setNotice ("The take cannot slide any further that way: the fade-out would run into what comes before it.");
+            }
+            else if (d < -mostLeft)
+            {
+                d = -mostLeft;
+                owner.getApp().setNotice ("The take cannot slide any further that way: it has no more sound after the fade (" + juce::String (mostLeft * 1000.0, 0) + " ms more is all there was).");
+            }
+            A.outStart = A0.outStart - d; A.outEnd = A0.outEnd - d;
+            ed->clampFades ((int) ed->regions.size() - 1);
+            owner.centreSample = owner.clampCentre ((double) panBase - (A0.outStart - A.outStart) * rate);
             owner.viewMoved();
             owner.dragChanged();
             return;
@@ -265,14 +330,31 @@ public:
             auto start = [] (double& s, double& en, double s0, double e0, double d) { s = juce::jmin (s0 + d, e0); en = e0; };
             auto finish = [] (double& s, double& en, double s0, double e0, double d) { s = s0; en = juce::jmax (e0 + d, s0); };
             auto body = [] (double& s, double& en, double s0, double e0, double d) { s = s0 + d; en = e0 + d; };
+            // 4.12.0: the WHOLE fade of the start or the end of the edit keeps its length: it stops where its take has no more sound, and
+            // where it would run into the piece's other fade (the limits squeezed it there, or pushed the other fade along)
+            double dBody = dSec;
+            if (mode == Mode::OutBody && ! hasB)
+            {
+                double later = 0.0, earlier = 0.0;
+                trimcopy::endSlideRange (A0, later, earlier);
+                dBody = juce::jlimit (-earlier, later, dSec);
+            }
+            else if (mode == Mode::InBody && ! hasA)
+            {
+                juce::int64 floor = 0;
+                for (auto& f : B0.files) floor = juce::jmax (floor, f.fileStart);
+                const double earlier = juce::jmax (0.0, B0.inStart + (double) juce::jmax ((juce::int64) 0, B0.srcIn - floor) / rate);
+                const double later = juce::jmax (0.0, ((double) B0.length() / rate + juce::jmin (0.0, B0.outStart)) - B0.inEnd);
+                dBody = juce::jlimit (-earlier, later, dSec);
+            }
             switch (mode)
             {
                 case Mode::OutStart: start  (A.outStart, A.outEnd, A0.outStart, A0.outEnd, dSec); break;
                 case Mode::OutEnd:   finish (A.outStart, A.outEnd, A0.outStart, A0.outEnd, dSec); break;
-                case Mode::OutBody:  body   (A.outStart, A.outEnd, A0.outStart, A0.outEnd, dSec); break;
+                case Mode::OutBody:  body   (A.outStart, A.outEnd, A0.outStart, A0.outEnd, dBody); break;
                 case Mode::InStart:  start  (B.inStart, B.inEnd, B0.inStart, B0.inEnd, dSec); break;
                 case Mode::InEnd:    finish (B.inStart, B.inEnd, B0.inStart, B0.inEnd, dSec); break;
-                case Mode::InBody:   body   (B.inStart, B.inEnd, B0.inStart, B0.inEnd, dSec); break;
+                case Mode::InBody:   body   (B.inStart, B.inEnd, B0.inStart, B0.inEnd, dBody); break;
                 case Mode::MidStart: start  (A.outStart, A.outEnd, A0.outStart, A0.outEnd, dSec); start  (B.inStart, B.inEnd, B0.inStart, B0.inEnd, dSec); break;
                 case Mode::MidEnd:   finish (A.outStart, A.outEnd, A0.outStart, A0.outEnd, dSec); finish (B.inStart, B.inEnd, B0.inStart, B0.inEnd, dSec); break;
                 case Mode::MidBody:  body   (A.outStart, A.outEnd, A0.outStart, A0.outEnd, dSec); body   (B.inStart, B.inEnd, B0.inStart, B0.inEnd, dSec); break;
@@ -309,15 +391,23 @@ public:
         mode = Mode::None; riders0.reset();
     }
 
+    void mouseExit (const juce::MouseEvent&) override { clearHover(); }
+
     void mouseMove (const juce::MouseEvent& e) override
     {
-        if (e.y < kRulerH) { setMouseCursor (std::abs ((float) e.x - refX()) <= kHit + 3 ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::PointingHandCursor); return; }
+        if (e.y < kRulerH) { setHover (Mode::None); setMouseCursor (std::abs ((float) e.x - refX()) <= kHit + 3 ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::PointingHandCursor); return; }
         const auto lanes = laneRects();
-        if (hit (e.getPosition()) == Mode::None && e.y >= lanes.a.getBottom() && e.y < lanes.b.getY()) { setMouseCursor (juce::MouseCursor::DraggingHandCursor); return; }
-        switch (hit (e.getPosition()))
+        const Mode over = hit (e.getPosition());
+        setHover (over);
+        const auto rfNow = owner.refs();
+        const bool atEdge = rfNow.ok() && (rfNow.A == nullptr) != (rfNow.B == nullptr);        // (the start or the end of the edit: one fade, three parts)
+        if (over == Mode::None && e.y >= lanes.a.getBottom() && e.y < lanes.b.getY()) { setMouseCursor (juce::MouseCursor::DraggingHandCursor); return; }
+        switch (over)
         {
             case Mode::SlipA: case Mode::SlipB:                       setMouseCursor (juce::MouseCursor::LeftRightResizeCursor); break;
-            case Mode::OutStart: case Mode::OutEnd: case Mode::InStart: case Mode::InEnd: case Mode::MidStart: case Mode::MidEnd:
+            case Mode::OutStart: case Mode::InStart:                  setMouseCursor (atEdge ? juce::MouseCursor::LeftEdgeResizeCursor  : juce::MouseCursor::LeftRightResizeCursor); break;
+            case Mode::OutEnd:   case Mode::InEnd:                    setMouseCursor (atEdge ? juce::MouseCursor::RightEdgeResizeCursor : juce::MouseCursor::LeftRightResizeCursor); break;
+            case Mode::MidStart: case Mode::MidEnd:
                                                                        setMouseCursor (juce::MouseCursor::LeftRightResizeCursor); break;
             case Mode::OutBody: case Mode::InBody: case Mode::MidBody: setMouseCursor (juce::MouseCursor::DraggingHandCursor); break;
             default:                                                   setMouseCursor (juce::MouseCursor::NormalCursor); break;
@@ -335,6 +425,10 @@ private:
     float refX() const { const double vs = juce::jmax (1.0, owner.viewSeconds * (owner.edit() != nullptr && owner.edit()->sampleRate > 0 ? owner.edit()->sampleRate : 48000.0));
                          return (float) (getWidth() * 0.5 + ((double) owner.refSample - (double) owner.centreSample) * getWidth() / vs); }
     enum class Mode { None, Pan, Ruler, RefLine, SlipA, SlipB, OutStart, OutEnd, OutBody, InStart, InEnd, InBody, MidStart, MidEnd, MidBody };
+    Mode hover = Mode::None;                                 // 4.12.0: what a press would take hold of, where the mouse is now
+    /** 4.12.0: what the mouse is over - at the start and the end of the edit that part of the fade is lit and named, before anything is pressed. */
+    void setHover (Mode m) { if (m != hover) { hover = m; repaint(); } }
+    void clearHover() { setHover (Mode::None); }
     struct Lanes { juce::Rectangle<int> a, b; };
     struct Cache { std::vector<float> lo, hi; };
     struct Key { int flags = 0; int w = -1; double view = 0; juce::int64 t0 = 0, aStart = 0, aIn = 0, bStart = 0, bIn = 0; int stamp = -1;
@@ -364,23 +458,32 @@ private:
         const int yA = lanes.a.getCentreY(), yB = lanes.b.getCentreY();
         if (p.y < lanes.a.getY() || p.y >= lanes.b.getBottom()) return Mode::None;
 
-        // 4.6.0 (asked for on 30 December 2026: "clicking on the bottom half of the fade allows the user to move the beginning of the fade left or
-        // right and clicking on the top half of the fade should allow the user to change where end of the fade is" - and "I want to be able to slip
-        // the first clip left or right so to manipulate how much time there is at the start"). At the START of the edit the whole of the fade-in,
-        // however short, is two handles - its lower half where it begins, its upper half where it ends (a 25 ms fade used to be one spot, and
-        // which end was caught was luck) - and anywhere else on the take slides the take under the start. At the END the fade-out's two halves
-        // the same.
+        // 4.12.0 (asked for on 31 December 2026: "I think I may have asked for something I don't want before" - 4.6.0 had made the fade's lower
+        // half its beginning and its upper half its end). At the START and at the END of the edit alike: the fade's left part moves where it
+        // begins, its right part where it ends, its middle the whole fade without changing its length - with room for all three however short
+        // the fade is (trimcopy::fadePartAt) - and anywhere else on the take slides the take under the fade (4.6.0 at the start; now at the end
+        // as well).
         if (! hasA)
         {
             if (! lanes.b.contains (p)) return Mode::None;
-            if (inside (ib, ie)) return p.y >= yB ? Mode::InStart : Mode::InEnd;
-            return Mode::SlipB;
+            switch (trimcopy::fadePartAt (x, ib, ie))
+            {
+                case trimcopy::FadePart::begins: return Mode::InStart;
+                case trimcopy::FadePart::ends:   return Mode::InEnd;
+                case trimcopy::FadePart::whole:  return Mode::InBody;
+                default:                         return Mode::SlipB;
+            }
         }
         if (! hasB)
         {
             if (! lanes.a.contains (p)) return Mode::None;
-            if (inside (ob, oe)) return p.y >= yA ? Mode::OutStart : Mode::OutEnd;
-            return Mode::None;
+            switch (trimcopy::fadePartAt (x, ob, oe))
+            {
+                case trimcopy::FadePart::begins: return Mode::OutStart;
+                case trimcopy::FadePart::ends:   return Mode::OutEnd;
+                case trimcopy::FadePart::whole:  return Mode::OutBody;
+                default:                         return Mode::SlipA;
+            }
         }
         if (p.y < yA || (! hasB))                                      // top half of A: the out-fade on its own
         {
@@ -1272,7 +1375,14 @@ void TrimComponent::dragFinished()
         if (k == 0 || k == (int) e->regions.size())
         {
             const editversions::Riders riders (*e);
+            // (4.12.0) where the first take's own beginning lies on the timeline, before and after: when the piece grew back to a fade put
+            // earlier, the whole edit has moved later by that much (EditDef::trimEdgeToFade) - and the view goes with the music, so the picture
+            // stays as it was dragged and it is the start line that comes to stand at the fade
+            const auto originWas = k == 0 && ! e->regions.empty() ? e->regions.front().startSample - e->regions.front().srcIn : 0;
             if (e->trimEdgeToFade (k, slipRight()) != 0) { riders.carry (*e); waves->invalidate(); }      // (3.47.0: with Slip right on the pieces after it move up - and what lies over them)
+            if (k == 0 && ! e->regions.empty())
+                if (const auto later = (e->regions.front().startSample - e->regions.front().srcIn) - originWas; later > 0)
+                    centreSample = clampCentre ((double) centreSample + (double) later);
         }
     }
     // 4.2.36: a fade at the start / the end of the edit dragged to (next to) nothing is put back at 25 ms when the copy settles: said, as when it is typed

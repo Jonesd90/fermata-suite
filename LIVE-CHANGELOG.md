@@ -8,6 +8,15 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.82
+Built 31 December 2026 (the conversation for both programs), with fermata 4.12.0. Nothing of fermata:Live's own changed.
+
+- **Shared:** `src/core/Edit.h` (`EditDef::trimEdgeToFade` at the start of an edit: the first piece grows back to a fade put before
+  it, and the edit moves later) and `src/core/TrimCopy.h` (which part of a fade a press takes hold of). Both are for fermata's Trim
+  window; fermata:Live has none and calls neither.
+- The tests: the core tests pass. The compatibility check and fermata:Live's own check were not run for this build (last run on
+  0.10.81).
+
 ## 0.10.81
 Built 31 December 2026 (the conversation for both programs), with fermata 4.11.0. Nothing of fermata:Live's own changed.
 

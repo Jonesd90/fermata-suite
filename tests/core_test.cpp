@@ -24014,6 +24014,143 @@ int main()
         }
     } ();
 
+    SECTION ("4.12.0 the fade at the start and at the end of an edit in the Trim window: its left part, its right part, its middle - with room for all three however short it is; a fade put before 0:00 makes the first piece grow and the whole edit move later (it was thrown back to 25 ms); the take slid under the end");
+    TEST_PART {
+        using trimcopy::FadePart; using trimcopy::fadePartAt;
+        // ---- a wide fade (pixels 100 .. 400): three thirds, and a few pixels outside each edge still that edge
+        CHECK (fadePartAt (101, 100, 400) == FadePart::begins && fadePartAt (199, 100, 400) == FadePart::begins);
+        CHECK (fadePartAt (201, 100, 400) == FadePart::whole && fadePartAt (250, 100, 400) == FadePart::whole && fadePartAt (299, 100, 400) == FadePart::whole);
+        CHECK (fadePartAt (301, 100, 400) == FadePart::ends && fadePartAt (400, 100, 400) == FadePart::ends);
+        CHECK (fadePartAt (94, 100, 400) == FadePart::begins && fadePartAt (406, 100, 400) == FadePart::ends);
+        CHECK (fadePartAt (92, 100, 400) == FadePart::none && fadePartAt (408, 100, 400) == FadePart::none);
+        // ---- a fade two pixels wide (500 .. 502): a middle of ten pixels round its centre, fourteen more on each side - outside the fade
+        CHECK (fadePartAt (501, 500, 502) == FadePart::whole && fadePartAt (497, 500, 502) == FadePart::whole && fadePartAt (505, 500, 502) == FadePart::whole);
+        CHECK (fadePartAt (495, 500, 502) == FadePart::begins && fadePartAt (483, 500, 502) == FadePart::begins && fadePartAt (481, 500, 502) == FadePart::none);
+        CHECK (fadePartAt (507, 500, 502) == FadePart::ends && fadePartAt (519, 500, 502) == FadePart::ends && fadePartAt (521, 500, 502) == FadePart::none);
+        // ---- thirty pixels (100 .. 130): the thirds are ten pixels each, as narrow as a middle gets; the outer parts reach the slack
+        CHECK (fadePartAt (109, 100, 130) == FadePart::begins && fadePartAt (94, 100, 130) == FadePart::begins && fadePartAt (92, 100, 130) == FadePart::none);
+        CHECK (fadePartAt (111, 100, 130) == FadePart::whole && fadePartAt (119, 100, 130) == FadePart::whole);
+        CHECK (fadePartAt (121, 100, 130) == FadePart::ends && fadePartAt (136, 100, 130) == FadePart::ends && fadePartAt (138, 100, 130) == FadePart::none);
+        CHECK (fadePartAt (495, 502, 500) == FadePart::begins && fadePartAt (507, 502, 500) == FadePart::ends);      // (the edges given the other way round)
+        // every pixel of a fade of any width is one of the three, in order from left to right
+        for (int wide = 0; wide <= 200; ++wide)
+        {
+            int last = 0; bool ok = true;
+            for (int x = 300 - 30; x <= 300 + wide + 30; ++x)
+            {
+                const int part = (int) fadePartAt (x, 300, 300 + wide);
+                if (x >= 300 && x <= 300 + wide && part == 0) ok = false;
+                if (part != 0) { if (part < last) ok = false; last = part; }
+            }
+            CHECK (ok && last == (int) FadePart::ends);
+        }
+
+        // ---- two pieces of ten seconds, each five seconds into a take of a minute; an overdub, a marker and the playhead over the first
+        const juce::int64 S = 48000;
+        auto piece = [S] (juce::int64 start, juce::int64 len) { EditRegion r; r.id = juce::Uuid(); r.sampleRate = 48000.0; r.sourceLength = S * 60; r.srcIn = S * 5; r.srcOut = S * 5 + len; r.startSample = start; return r; };
+        auto make = [&]
+        {
+            EditDef e; e.sampleRate = 48000.0;
+            e.regions.push_back (piece (0, S * 10)); e.regions.push_back (piece (S * 10, S * 10));
+            e.setDefaultJoinFades (1);
+            e.regions[0].inStart = 0.0; e.regions[0].inEnd = 0.025; e.regions[1].outStart = -0.025; e.regions[1].outEnd = 0.0;
+            e.overdubs.push_back (piece (S * 2, S));
+            Marker m; m.seconds = 5.0; e.markers.push_back (m);
+            e.playheadSeconds = 3.0;
+            trimcopy::settle (e);
+            return e;
+        };
+        auto release = [] (EditDef& e, int k, bool slipRight)                  // (what the Trim window does when the mouse lets go)
+        {
+            const editversions::Riders riders (e);
+            const auto n = e.trimEdgeToFade (k, slipRight);
+            if (n != 0) riders.carry (e);
+            trimcopy::settle (e);
+            return n;
+        };
+        {   // the fade's BEGINNING dragged 0.4 s before 0:00, its end at 0.3 s: the piece takes in 0.4 s more of its take, the fade begins at 0:00
+            // and is 0.7 s long, and everything is 0.4 s later - it used to be a 25 ms fade again, with nothing moved
+            EditDef e = make();
+            e.regions[0].inStart = -0.4; e.regions[0].inEnd = 0.3; e.clampFades (0);
+            CHECK (release (e, 0, true) == 19200);
+            const auto& r = e.regions[0];
+            CHECK (r.startSample == 0 && r.fadeInBegin() == 0 && r.srcIn == S * 5 - 19200 && r.length() == S * 10 + 19200);
+            CHECK (r.inStart == 0.0 && std::abs (r.inEnd - 0.7) < 1e-9);
+            CHECK (e.regions[1].startSample == S * 10 + 19200 && e.audibleStart() == 0);
+            CHECK (e.overdubs[0].startSample == S * 2 + 19200 && std::abs (e.markers[0].seconds - 5.4) < 1e-9 && std::abs (e.playheadSeconds - 3.4) < 1e-9);
+            trimcopy::settle (e);                                              // (and it stays so)
+            CHECK (e.regions[0].inStart == 0.0 && std::abs (e.regions[0].inEnd - 0.7) < 1e-9 && e.regions[0].srcIn == S * 5 - 19200);
+        }
+        for (int slip = 0; slip < 2; ++slip)
+        {   // the WHOLE fade 0.3 s earlier (the middle dragged; or the take slid to the right under the start, 4.6.0): the same length, at 0:00
+            EditDef e = make();
+            e.regions[0].inStart = -0.3; e.regions[0].inEnd = -0.275; e.clampFades (0);
+            CHECK (release (e, 0, slip == 1) == 14400);
+            const auto& r = e.regions[0];
+            CHECK (r.startSample == 0 && r.srcIn == S * 5 - 14400 && r.inStart == 0.0 && std::abs (r.inEnd - 0.025) < 1e-9 && e.regions[1].startSample == S * 10 + 14400);
+        }
+        {   // "Leave space before the first edit", one second: the edit still begins there
+            EditDef e = make();
+            e.leadIn = true; e.leadInSeconds = 1.0; CHECK (e.anchorStart());
+            e.regions[0].inStart = -0.2; e.regions[0].inEnd = 0.1; e.clampFades (0);
+            CHECK (release (e, 0, true) == 9600);
+            CHECK (e.regions[0].startSample == S && e.regions[0].fadeInBegin() == S && e.regions[0].srcIn == S * 5 - 9600 && std::abs (e.regions[0].inEnd - 0.3) < 1e-9 && e.regions[1].startSample == S * 11 + 9600);
+        }
+        {   // a take with only 0.1 s before the music: that much, and no further - the drag itself stops there (clampFades)
+            EditDef e = make();
+            e.regions[0].srcIn = 4800; e.regions[0].srcOut = 4800 + S * 10;
+            e.regions[0].inStart = -0.5; e.regions[0].inEnd = 0.2; e.clampFades (0);
+            CHECK (std::abs (e.regions[0].inStart + 0.1) < 1e-9);
+            CHECK (release (e, 0, true) == 4800);
+            CHECK (e.regions[0].srcIn == 0 && e.regions[0].startSample == 0 && e.regions[0].inStart == 0.0 && std::abs (e.regions[0].inEnd - 0.3) < 1e-9);
+        }
+        {   // a piece whose file begins 0.05 s before it (a repaired piece is a short file): as far as the file has sound; the fade begins
+            // with the piece and ends where it was put
+            EditDef e = make();
+            auto& r = e.regions[0];
+            r.srcIn = 4800; r.srcOut = 4800 + S * 10; r.files.resize (1); r.files[0].fileStart = 2400;
+            r.inStart = -0.1; r.inEnd = 0.2; e.clampFades (0);
+            CHECK (release (e, 0, true) == 2400);
+            CHECK (e.regions[0].srcIn == 2400 && e.regions[0].startSample == 0 && e.audibleStart() == 0 && e.regions[0].inStart == 0.0 && std::abs (e.regions[0].inEnd - 0.25) < 1e-9);
+            trimcopy::settle (e);
+            CHECK (e.regions[0].inStart == 0.0 && std::abs (e.regions[0].inEnd - 0.25) < 1e-9);
+        }
+        {   // the fade moved LATER is as it was (4.6.0 and before): the piece begins where its fade begins
+            EditDef e = make();
+            e.regions[0].inStart = 0.5; e.regions[0].inEnd = 0.525;
+            CHECK (release (e, 0, true) == 24000);
+            CHECK (e.regions[0].startSample == 0 && e.regions[0].srcIn == S * 5 + 24000 && e.regions[0].inStart == 0.0 && e.regions[1].startSample == S * 10 - 24000);
+        }
+
+        // ---- the END: how far the take may slide under the fade, and what letting go makes of it
+        {
+            EditDef e = make();
+            e.regions[1].outStart = -2.0; e.regions[1].outEnd = 0.0;
+            double mostLeft = 0.0, mostRight = 0.0;
+            trimcopy::endSlideRange (e.regions[1], mostLeft, mostRight);
+            CHECK (std::abs (mostRight - (8.0 - e.regions[1].inEnd)) < 1e-9 && e.regions[1].inEnd > 0.0);      // (up to the join's crossfade)
+            CHECK (std::abs (mostLeft - 45.0) < 1e-9);                                                        // (the take has 45 s after the piece)
+            const auto startWas = e.regions[1].startSample, srcInWas = e.regions[1].srcIn;
+            // slid 1.5 s to the right: the fade is 1.5 s earlier in the music. The clip stays where it is; it ends where the fade ends
+            e.regions[1].outStart -= 1.5; e.regions[1].outEnd -= 1.5; e.clampFades (1);
+            CHECK (release (e, 2, true) == 72000);
+            CHECK (e.regions[1].startSample == startWas && e.regions[1].srcIn == srcInWas && e.regions[1].length() == S * 10 - 72000);
+            CHECK (e.regions[1].outEnd == 0.0 && std::abs (e.regions[1].outStart + 2.0) < 1e-9 && e.regions[0].startSample == 0);
+            // slid 2.5 s to the left: later in the music, past where the piece ended: it grows to its fade
+            e.regions[1].outStart += 2.5; e.regions[1].outEnd += 2.5; e.clampFades (1);
+            CHECK (release (e, 2, true) == 120000);
+            CHECK (e.regions[1].startSample == startWas && e.regions[1].srcIn == srcInWas && e.regions[1].length() == S * 11);
+            CHECK (e.regions[1].outEnd == 0.0 && std::abs (e.regions[1].outStart + 2.0) < 1e-9);
+            // a take with 0.1 s after the piece: that is the most to the left; a fade-in of 9 s leaves a second to the right
+            auto r = piece (0, S * 10); r.sourceLength = r.srcOut + 4800; r.outStart = -1.0; r.outEnd = 0.0; r.inStart = 0.0; r.inEnd = 8.0;
+            trimcopy::endSlideRange (r, mostLeft, mostRight);
+            CHECK (std::abs (mostLeft - 0.1) < 1e-9 && std::abs (mostRight - 1.0) < 1e-9);
+            r.outEnd = -0.5; r.outStart = -1.5;                                // (a fade that ends before the piece does: half a second more to the left)
+            trimcopy::endSlideRange (r, mostLeft, mostRight);
+            CHECK (std::abs (mostLeft - 0.6) < 1e-9 && std::abs (mostRight - 0.5) < 1e-9);
+        }
+    } ();
+
     std::printf (failures == 0 ? "\nALL TESTS PASSED\n" : "\n%d FAILURE(S)\n", failures);
     return failures == 0 ? 0 : 1;
 }

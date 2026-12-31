@@ -603,3 +603,8 @@ copies it like everything else, which is fine.
     `coresWhyHeld`; `src/core/Workers.h` has `notePicture` / `takePictureStats` and `src/core/SpectralPicture.h` calls it; in
     `src/ui/FitLayout.h` a `FittedDialog` lets the mouse through to a window marked "worksBesideDialogs" (fermata:Live marks none).
     New in fermata's program settings, not in any project: `cpuMonitorOpen`, `cpuMonitorX`, `cpuMonitorY`, `cpuMonitorAlpha`.
+  - Still contract 3 (fermata 4.12.0, fermata:Live 0.10.82): nothing in a project file changed. Shared code: in `src/core/Edit.h`,
+    `EditDef::trimEdgeToFade` at the START of an edit lets the first piece grow back to a fade put earlier as far as its take has sound
+    (it was: as far as there was timeline before it) and then, where the sound would begin too early, calls `anchorStart()`, so the edit
+    begins where it must;
+    `src/core/TrimCopy.h` has `FadePart`, `fadePartAt` and `endSlideRange`. Only fermata's Trim window calls any of it.

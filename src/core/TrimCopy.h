@@ -1,5 +1,6 @@
 #pragma once
 #include "Project.h"
+#include <algorithm>
 #include <memory>
 #include <vector>
 
@@ -25,6 +26,37 @@ namespace td
 {
 namespace trimcopy
 {
+/** 4.12.0: which part of a fade at the START or the END of an edit a mouse press takes hold of.
+
+    Asked for on 31 December 2026: "any mouse click and drag started from the left side of the fade should move the start of the fade left or
+    right, and any click and drag started on the right of the fade should move the end left or right. A click and drag in the middle should
+    move the whole thing left or right without changing the length" - and: "sometimes fades out can be REALLY quick and you have to really
+    zoom in far to have enough space to differentiate between the left side of the fade and the right side of the fade (it could only be a
+    few pixels), so in that instance, can we make the area of click and drag a little wider than just the fade area?" (4.6.0 had made the
+    fade's lower half its beginning and its upper half its end.)
+
+    x, and the fade's two edges a and b, are in pixels. A fade wide enough is three thirds: begins | whole | ends, and a few pixels outside
+    each edge still count as that edge ('slack'). A narrow one keeps a middle of 'minBody' pixels round its centre, and on each side of it
+    'minPart' pixels - reaching OUTSIDE the fade as far as that takes - so a fade a pixel wide is still three places to take hold of. */
+enum class FadePart { none, begins, whole, ends };
+inline FadePart fadePartAt (double x, double a, double b, double minPart = 14.0, double minBody = 10.0, double slack = 7.0) noexcept
+{
+    if (b < a) std::swap (a, b);
+    const double c = 0.5 * (a + b), half = 0.5 * std::max ((b - a) / 3.0, minBody);
+    if (x < std::min (a - slack, c - half - minPart) || x > std::max (b + slack, c + half + minPart)) return FadePart::none;
+    return x < c - half ? FadePart::begins : x > c + half ? FadePart::ends : FadePart::whole;
+}
+
+/** 4.12.0: how far the take may slide under the fade-out at the END of an edit, in seconds. Sliding the take to the RIGHT (positive) puts the
+    fade earlier in the music, as far as the piece's fade-in (or the join before it) leaves room; to the LEFT (negative), later, as far as the
+    take has sound after the fade. 'r' is the last piece as it was when the drag began. */
+inline void endSlideRange (const EditRegion& r, double& mostLeft, double& mostRight) noexcept
+{
+    const double rate = std::max (1.0, r.sampleRate), len = (double) r.length() / rate;
+    mostRight = std::max (0.0, (len + r.outStart) - std::max (0.0, r.inEnd));
+    mostLeft = r.sourceLength > 0 ? std::max (0.0, (double) (r.sourceLength - r.srcOut) / rate - r.outEnd) : 3600.0;
+}
+
 /** After one of the trim's changes to its copy: the pieces' edges at the edit points, the automation's points where their pieces are, the
     levels that glide back worked out again - what Project::changed does when a change is made in the project's own edit. */
 inline void settle (EditDef& e)

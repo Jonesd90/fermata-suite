@@ -2620,6 +2620,41 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.12.0 - the Trim window at the two ends of an edit: three parts of the fade, the slide at the end, a fade before 0:00 (31 December 2026, built with Fable)
+
+**The fault.** `TrimComponent::dragFinished` -> `EditDef::trimEdgeToFade (0, ...)`. Its branch for a fade-in that begins BEFORE its
+piece grew the piece by `jmin (start - fadeInBegin, startSample, srcIn)` - the middle term so that `startSample` never went below 0
+without anybody to move the edit. The first piece of an edit is at 0 (or at the lead-in), so the growth was 0 and `inStart` stayed
+negative; `trimcopy::settle` -> `commitAllJoins` -> `hardenEnds` then saw `inStart != 0` ("the crossfade left over from when the piece
+was in the middle") and put the default 25 ms fade there. In the project's own edit `anchorStart` runs first (`AppContext`, after
+every change) and does the growing itself, which is why the edit window never showed it; the Trim window's copy is only settled.
+The slide of 4.6.0 (`Mode::SlipB` at the start) to the right ended the same way.
+**Now** the branch grows by `jmin (start - fadeInBegin, srcIn - floor)` (`floor`: the latest `fileStart` of the piece's files, as
+`anchorStart` has it), puts a fade that is STILL before its piece (the take had no more) at the piece's start with its end kept,
+and, when the sound would now begin before `startTarget()`, calls `anchorStart()`: the edit is whole when the function returns. (A
+piece that has timeline before it - no real edit, but the older tests - grows into that, as before.) `dragFinished` takes its `Riders` before and carries after,
+as it did: `carry` places everything from where it WAS over its music, so `anchorStart`'s own `rippleAfter` and the carry agree.
+`dragFinished` also notes where the first take's sample 0 lay on the timeline before and after; when it is later, `centreSample`
+goes later by as much - the picture stands, and `refSample` (the piece's start, unchanged) is where the fade now begins.
+
+**The three parts** (`trimcopy::fadePartAt (x, a, b, minPart 14, minBody 10, slack 7)`, pixels): `half = max ((b - a) / 3, minBody) /
+2` round the centre is the whole fade; left of it down to `min (a - slack, centre - half - minPart)` its beginning; the mirror its
+end. So thirds for a fade of 30 pixels and more, and 48 pixels in all for one of a single pixel. `TrimWaves::hit` uses it when the
+join has one side only, and gives `InStart / InEnd / InBody` or `OutStart / OutEnd / OutBody`; anything else in that lane is
+`SlipB` (start) or `SlipA` (end). Between two takes `hit` is unchanged.
+- A whole fade at an end (`InBody` without A, `OutBody` without B) has its move limited BEFORE it is applied: `clampFades` would have
+  held one edge and let the other run on (a squeezed fade), or pushed the piece's other fade along.
+- `hover` (what `hit` says under the mouse, set in `mouseMove`, cleared in `mouseExit`) and `mode` (while held) light the part in
+  `paint`. The Windows cursors for a left and a right edge are the same arrow, which is why the edge itself is lit and named.
+
+**The slide at the end** (`Mode::SlipA` with A only), the mirror of 4.6.0's at the start: `outStart` and `outEnd` go the other way
+along the take by the drag, `centreSample = panBase - d` so the fade stands on the screen, `trimcopy::endSlideRange` gives the
+limits (right: `len + outStart - max (0, inEnd)`; left: `(sourceLength - srcOut) / rate - outEnd`, an hour where the take's length
+is not known). On release `trimEdgeToFade (n)` makes the piece end where the fade ends - shorter, or longer - as it always did.
+The start's slide got the limit it lacked the other way (the fade-in into the fade-out).
+
+**Checks:** the core tests only, by the user's word ("No need to do the checks"), and `TrimWindow.cpp` compiled alone.
+
 ## 4.11.0 - the CPU cores monitor, a role held by hand, late calls and slow blocks (31 December 2026, built with Fable)
 
 **Why.** 4.10.0's CPU cores window was opened with `fit::launchAsync` - a modal dialog - and its own note said to watch it beside

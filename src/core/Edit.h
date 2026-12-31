@@ -2003,7 +2003,9 @@ struct EditDef
 
     /** Trim window, at the very START (k = 0) or END (k = number of pieces) of the edit: when the fade has been moved inward, the audio the fade now leaves out (before a fade-in, after a fade-out)
         is cut off the piece, so it does not sit there as silence. At the start the piece begins where the fade begins; with 'slipRight' everything after it moves earlier by the same amount
-        (the first piece stays at its place), otherwise it stays where it is and a gap is left before it. The fade keeps its shape. Returns how many samples were removed (0 = nothing to do). */
+        (the first piece stays at its place), otherwise it stays where it is and a gap is left before it. The fade keeps its shape. Returns how many samples were removed (0 = nothing to do).
+        A fade moved OUTWARD makes the piece grow to it, as far as its take has sound: at the end the piece ends later; at the start it begins
+        earlier in its take and the whole edit moves later (4.12.0), so the edit still begins with its fade. Then it returns how much it grew. */
     juce::int64 trimEdgeToFade (int k, bool slipRight)
     {
         const int n = (int) regions.size();
@@ -2012,14 +2014,35 @@ struct EditDef
         {
             auto& b = regions.front();
             if (b.waiting.active()) return 0;
-            if (const auto ext = juce::jmin (b.startSample - b.fadeInBegin(), b.startSample, b.srcIn); ext > 0)       // the fade-in was dragged EARLIER than the piece: the piece grows to cover it
+            // The fade-in was dragged EARLIER than the piece: the piece grows to cover it, taking in the sound before it from its take.
+            // 4.12.0 (asked for on 31 December 2026, with a video: "once I drag the fade to the right, it updates the fade to the new position but
+            // then it WILL NOT let me move the fade to the left ... What should happen if I drag the fade left, is it moves all the audio to the
+            // right. The fade still starts at 00:00:00.000"): how far it grew was limited by how much TIMELINE lay before the piece - none, for a
+            // piece at 0:00, which the first piece of an edit always is. So nothing grew, the fade was left beginning before its piece, and the
+            // rule for the ends of an edit (hardenEnds) then took it for a left-over and put a 25 ms fade there: the fade "snapped back", and a
+            // take slid to the right under the start (4.6.0) went back as well. Now it grows as far as the TAKE has sound before it, and where
+            // that puts the sound before the edit's beginning the whole edit moves later, so that it still begins where it must (anchorStart:
+            // every piece, and all that lies over them).
+            if (b.fadeInBegin() < b.startSample)
             {
-                const auto ib = b.fadeInBegin(), ie = b.fadeInFinish(); const auto old = b;
-                b.srcIn -= ext; b.startSample -= ext;
-                b.rebaseGains (old, -ext);                 // (3.47.0: the volume changes stay on their music; the level the piece starts with stays at its start - it
+                juce::int64 floor = 0;
+                for (auto& f : b.files) floor = juce::jmax (floor, f.fileStart);
+                const auto ext = juce::jmin (b.startSample - b.fadeInBegin(), juce::jmax ((juce::int64) 0, b.srcIn - floor));
+                if (ext > 0)
+                {
+                    const auto ib = b.fadeInBegin(), ie = b.fadeInFinish(); const auto old = b;
+                    b.srcIn -= ext; b.startSample -= ext;
+                    b.rebaseGains (old, -ext);             // (3.47.0: the volume changes stay on their music; the level the piece starts with stays at its start - it
                                                            //  was moved with the others, so the piece no longer had a level of its own and the Trim window's fader read 0)
-                b.inStart = (double) (ib - b.startSample) / juce::jmax (1.0, b.sampleRate); b.inEnd = (double) (ie - b.startSample) / juce::jmax (1.0, b.sampleRate);
+                    b.inStart = (double) (ib - b.startSample) / juce::jmax (1.0, b.sampleRate); b.inEnd = (double) (ie - b.startSample) / juce::jmax (1.0, b.sampleRate);
+                }
+                if (b.inStart < 0.0)                       // (the take had no more: the fade begins with the piece, and ends where it was put)
+                {
+                    b.inStart = 0.0;
+                    if (b.inEnd < 0.0011) b.inEnd = kDefaultEdgeFade;
+                }
                 clampFades (0);
+                if (audibleStart() < startTarget()) anchorStart();      // (an edit that begins where it must: the sound may not begin before that)
                 return ext;
             }
             const auto d = b.fadeInBegin() - b.startSample;

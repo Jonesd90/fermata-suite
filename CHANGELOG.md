@@ -6,6 +6,105 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.12.0
+Built 31 December 2026 (the conversation for both programs; built with Claude Fable). **The Trim window at the start and at the end of
+an edit: the fade's left part, right part and middle; the take slides under the end as well; and a fade put before 0:00 no longer
+snaps back.**
+
+Asked for on 31 December 2026, with two videos: "I think I may have asked for something I don't want before. SPECIFICALLY now, on a
+crossfade that is at the END of an Edit window, with no audio coming after it. I want any mouse click and drag started from the left
+side of the fade should move the start of the fade left or right, and any click and drag started on the right of the fade should move
+the end left or right. A click and drag in the middle should move the whole thing left or right without changing the length and
+finally, clicking on the actual audio stream [should] allow the user to move the audio clip relative to the fade ... sometimes fades out
+can be REALLY quick and you have to really zoom in far to have enough space to differentiate between the left side of the fade and the
+right side of the fade (it could only be a few pixels), so in that instance, can we make the area of click and drag a little wider than
+just the fade area?" - and of the start: "It needs to work in exactly the same way. You can see that once I drag the fade to the
+right, it updates the fade to the new position but then it WILL NOT let me move the fade to the left ... What should happen if I
+[drag] the fade left, is it moves all the audio to the right. The fade still starts at 00:00:00.000".
+
+**How it was.** Since 4.6.0 the fade at the start or the end of an edit was two handles one above the other: its lower half where it
+begins, its upper half where it ends. There was no way to move the whole fade. At the start the take could be slid under the fade; at
+the end it could not. And at the start, a fade whose beginning was dragged to the LEFT of the start line - or a take slid to the
+right - went back when the mouse let go, the fade to 25 ms: see "The fault" below.
+
+### The fade at the start and at the end of an edit: three parts
+The same at both ends.
+- **Its left part** moves where the fade begins. **Its right part** moves where it ends. **Its middle** moves the whole fade without
+  changing its length (it stops where its take has no more sound, and where it would run into the piece's other fade).
+- **A fade wide enough** is three thirds. **A narrow one** keeps a middle of ten pixels round its centre and fourteen pixels on each
+  side of that - reaching outside the fade as far as it takes - so a fade a pixel wide is still three places to take hold of, without
+  zooming in.
+- **Which part the mouse is over is shown before the press**: the edge that would move is lit and named ("fade begins", "fade ends"),
+  the whole fade is framed ("whole fade"), and beside the fade the lane says "slide the music under the fade". It stays lit while it
+  is held.
+- The join between two takes, in the middle of an edit, is as it was.
+
+### The take slides under the end of the edit
+- **Drag the take anywhere beside the fade** and the music moves under it: on the screen the fade stays where it is. The start has had
+  this since 4.6.0.
+- **Nothing on the timeline moves.** The clip keeps its place; it is the fade that is at another place in the music, and when the
+  mouse lets go the piece ends where its fade ends. Write Back To Clip puts that into the edit.
+- It stops where the take has no more sound after the fade, and where the fade-out would run into the piece's fade-in or the join
+  before it - and says which.
+- Zoomed in so far that the fade fills the window, there is no take beside it to take hold of: zoom out a step.
+
+### The fault: a fade put before 0:00 went back
+When the mouse lets go, the first piece is made to begin where its fade begins. For a fade put EARLIER that means the piece takes in
+the sound before it from its take - and how much it took in was limited by how much TIMELINE there was before the piece: none, for
+the first piece of an edit, which begins at 0:00. So nothing was taken in, the fade was left beginning before its piece, and the rule
+that the two ends of an edit always have a proper fade took it for a left-over and put 25 ms there. The same happened to a take slid
+to the right under the start. (The edit window has had the right rule since 3.16.0; the Trim window's own copy did not use it.)
+
+Now, at the start:
+- the first piece takes in the sound before it, **as far as its take has any**, and the fade keeps the shape it was given;
+- **the whole edit moves later by as much** - every piece, the overdubs, markers, comment flags, bar marks, automation, marks 1 / 2
+  and the playhead - so the fade still begins at 00:00:00.000 (or after the space left before the first edit, when that is ticked);
+- in the Trim window the picture stays as it was dragged: it is the start line that comes to stand at the fade's beginning.
+- Where the take has no more sound (a repaired piece is a short file), the fade begins with the piece and ends where it was put.
+
+### How it is built
+- `src/core/TrimCopy.h`: `FadePart`, `fadePartAt` (which part a press takes hold of, in pixels), `endSlideRange` (how far the take
+  may slide under the end).
+- `src/core/Edit.h`, `EditDef::trimEdgeToFade` at the start: the growth is limited by the take's sound before the piece (its files'
+  beginning), not by the piece's place; a fade still before its piece then begins with it; `anchorStart()` moves the edit when
+  its sound would begin too early.
+- `src/ui/TrimWindow.cpp`: `hit` at the two ends; the drag of the take under the end; a whole fade at an end kept inside its
+  limits; the part under the mouse (`hover`) lit and named; the cursor; the view going with the music when the first piece grew;
+  the two hints in the empty lane.
+
+### The tests
+In the core tests, a new section:
+- **The three parts**: a wide fade's thirds and the few pixels outside each edge; a fade two pixels wide (ten in the middle, fourteen
+  each side, nothing beyond); thirty pixels; the edges given the other way round; and for every width from 0 to 200 pixels, that
+  every pixel of the fade is one of the three and that they come in order from left to right.
+- **The start**, on two pieces with an overdub, a marker and the playhead over the first: the fade's beginning put 0.4 s before 0:00
+  (the piece 0.4 s longer at its front, the fade 0.7 s from 0:00, the second piece and everything over the first 0.4 s later, and
+  still so after settling again); the whole fade 0.3 s earlier, with Slip right on and off; with a second of space before the first
+  edit; a take with only 0.1 s before the music; a piece whose file begins 0.05 s before it; and a fade moved later, which is as it
+  was.
+- **The end**: how far the take may slide each way; slid 1.5 s to the right (the clip in its place, 1.5 s shorter at its end, the fade
+  as long as it was); slid 2.5 s to the left (the piece grows to its fade); a take with 0.1 s after the piece; a fade that ends
+  before its piece does.
+
+### Checked here
+- The core tests: **all pass**, the new section among them. (An older test - a piece with timeline before it that grows back to its
+  fade - failed against the first version of the fix, which moved every edit to its beginning: the edit is now moved only when
+  its sound would begin too early.)
+- `src/ui/TrimWindow.cpp` compiled by itself: no errors, no warnings.
+
+**Not checked here, and why:**
+- **With the mouse.** The drags themselves - which part is caught, the cursor, the lit edge and its name, the picture standing still
+  when the mouse lets go - are the window's own code, compiled here but not run: the rules they use are the tested ones. This is
+  the thing to try.
+- **By ear**: nothing was listened to.
+- The six pre-delivery checks were not run ("No need to do the checks"): of them, `sandbox-check` and `tool-checks live` were last
+  run on 4.11.0, one build ago; the compatibility check, fermata:Live's check and the Windows-code check on 4.11.0 as well. The
+  off-screen run of the windows was not made (the Trim window's layout did not change).
+
+**The test to make first:** open the Trim window on the first edit point, drag the fade's left part to the left of the start line
+and let go: the fade should keep its length from 0:00 and the music should be later by as much. Then the last edit point: left part,
+right part, middle, and the take beside the fade.
+
 ## 4.11.0
 Built 31 December 2026 (the conversation for both programs; built with Claude Fable). **A small CPU cores monitor that floats over
 everything - also over Noise mode - with keys to hold a role by hand; the CPU cores window no longer blocks the other windows; and the
@@ -111,7 +210,9 @@ In the core tests:
   held role is tested; the Windows calls behind it are the ones already in use.
 - **By ear**, and with your plug-ins: nothing was listened to.
 - Of the six pre-delivery checks, `sandbox-check` (last run on 4.10.0, three builds ago) and `tool-checks live` (last run on
-  4.10.1, two builds ago) were not run; asked each time. The fuzzer and the long session were not run.
+  4.10.1, two builds ago) were not run before this was delivered; asked each time. (Added with 4.12.0: both were then asked for and
+  run on 4.11.0 as delivered - `sandbox-check` passed in every part, the Live recorder tests passed under all three checkers
+  with 0 reports.) The fuzzer was not run.
 
 **The test to make first:** Project > CPU cores monitor. Open Noise mode with the monitor over it, play through a dozen pages, and
 press 1, 2, 3 and Auto while it plays: the lit key should follow, Space should still play and stop, and the monitor should stay in
