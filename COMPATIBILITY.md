@@ -593,3 +593,6 @@ copies it like everything else, which is fine.
     `.cpp` (`LateBlock`), `SpectralPicture.h`, `SpectralPyramid.h` (`addTracks`); `tests/core_test.cpp`.
   - Still contract 3 (fermata 4.10.1, fermata:Live 0.10.79): no program code changed in either. One section of
     `tests/live_recorder_test.cpp` (fermata:Live's recorder: a dropped drive taken on again) was made independent of timing.
+  - Still contract 3 (fermata 4.10.2, fermata:Live 0.10.80): nothing in a project file, and no code the two programs' cores share,
+    changed. fermata's icon for saved projects is new (`makeFermataFileIcon`, `makeFermataFileIco` in `src/ui/Uikit.h`; the file is
+    now `fermata-project-icon.ico`); `drawFermataLogo` gained an optional argument that fermata:Live does not use.

@@ -2620,6 +2620,26 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.10.2 - the icon of a saved project: the gilt mark on midnight blue, drawn at every size (31 December 2026, built with Fable)
+
+The .ico had one 256-pixel PNG of a sheet of paper; Windows scaled it to 16 pixels for a list, where it was a pale rectangle.
+- **The picture** (`makeFermataFileIcon`): a rounded tile of `0xff1b2260` - the Manuscript UI's midnight blue a step brighter, so
+  that it still reads as blue on a dark desktop - a border of `theme::gilt()` (2.2 % of the size, never under a pixel), the mark in
+  `theme::giltBright()`. The mark's own box has a twelfth of its width empty either side, so it is laid nearly over the whole tile.
+- **The small sizes are drawn, not shrunk.** At 16 pixels the logo's arc is about a pixel thick and its dot smaller than one.
+  `drawFermataLogo` got `bold`: the arc is stroked by that much and the dot grown by it, in the logo's units (240 wide) - 18 under
+  24 pixels, 12 under 40, 7 under 64, 4 under 128, none at 256. A stroke's width is in PIXELS in JUCE, not in the path's units: it
+  is multiplied by the transform's scale (the first try was not, and the 16-pixel picture came out solid gold).
+- **The file** (`makeFermataFileIco`): eight pictures. Under 256 pixels each is a `BITMAPINFOHEADER` (height doubled), 32-bit
+  pixels bottom row first with alpha NOT multiplied in (`Image::getPixelAt` gives that), then the 1-bit mask in rows padded to 32
+  bits - the form every Windows icon reader takes; the 256 one is a PNG, as since Vista. PNG for the small ones is read by Explorer
+  today but not by everything that shows an icon.
+- **Windows' icon cache** goes by the path of the file, so the picture got a new file name; `registerProjectFileType` also calls
+  `SHChangeNotify (SHCNE_ASSOCCHANGED)` when it has written the picture again for a new build, not only when the registry changed.
+- **Looked at** with a helper on the build machine that links `Uikit.h`'s drawing against the off-screen check's objects and writes
+  the .ico, which a Python script then reads back picture by picture; and `tools/fit-check` now writes `project-icon.ico` beside
+  its pictures on every run.
+
 ## 4.10.1 / fermata:Live 0.10.79 - a recorder test that passed by a fifth of a second (30 December 2026, built with Fable)
 
 **Seen:** `tool-checks live`, address checker, once: five failures in "0.7.1: a dropped drive is not taken on again while its old

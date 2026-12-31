@@ -47,6 +47,8 @@ public:
         juce::Uuid region;
         if (! P.edits.empty() && P.edits.front()->regions.size() > 1) region = P.edits.front()->regions[1].id;
         auto* M = &main;
+        // 4.10.2: the icon of a saved project, written beside the pictures to be looked at - the .ico as Windows gets it, and its biggest picture
+        { const auto ico = makeFermataFileIco(); out.getChildFile ("project-icon.ico").replaceWithData (ico.getData(), ico.getSize()); }
         add ("main", [] {}, {}, true);
         add ("audio-settings", [this] { if (app.showAudioSettings) app.showAudioSettings(); });
         add ("preamps", [this] { showPreampSetup (app); });

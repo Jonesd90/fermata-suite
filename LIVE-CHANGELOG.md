@@ -8,6 +8,13 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.80
+Built 31 December 2026 (the conversation for both programs), with fermata 4.10.2. Nothing of fermata:Live's own changed.
+
+- **Shared:** `drawFermataLogo` (`src/ui/Uikit.h`) has one more, optional argument, used only for fermata's new icon of a saved
+  project; fermata:Live draws its logo exactly as before.
+- The tests: the compatibility check and fermata:Live's own check pass.
+
 ## 0.10.79
 Built 30 December 2026 (the conversation for both programs), with fermata 4.10.1. **A test of the recorder that could fail by timing
 alone now cannot. Nothing in the program changed.**

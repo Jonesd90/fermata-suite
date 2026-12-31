@@ -285,8 +285,10 @@ inline juce::Colour clipFill (juce::Colour c, bool selected = false)
 }
 } // namespace chan
 
-/** The Fermata mark: a fermata arc with a dot underneath (the logo's own curve, scaled into 'area'). */
-inline void drawFermataLogo (juce::Graphics& g, juce::Rectangle<float> area, juce::Colour ink, juce::Colour dot)
+/** The Fermata mark: a fermata arc with a dot underneath (the logo's own curve, scaled into 'area'). 'bold' (4.10.2, for the small pictures
+    of an icon, where the arc is a pixel thick and the dot less): the arc is fattened by this much and the dot grown by it, in the logo's own
+    units (it is 240 wide); 0 is the logo as drawn. */
+inline void drawFermataLogo (juce::Graphics& g, juce::Rectangle<float> area, juce::Colour ink, juce::Colour dot, float bold = 0.0f)
 {
     juce::Path p;
     p.startNewSubPath (20.0f, 100.0f);
@@ -296,7 +298,8 @@ inline void drawFermataLogo (juce::Graphics& g, juce::Rectangle<float> area, juc
     const auto box = juce::Rectangle<float> (0.0f, 0.0f, 240.0f, 120.0f);
     const auto t = juce::RectanglePlacement (juce::RectanglePlacement::centred).getTransformToFit (box, area);
     g.setColour (ink);   g.fillPath (p, t);
-    g.setColour (dot);   g.fillEllipse (juce::Rectangle<float> (110.0f, 84.0f, 20.0f, 20.0f).transformedBy (t));
+    if (bold > 0.0f) g.strokePath (p, juce::PathStrokeType (bold * std::abs (t.mat00), juce::PathStrokeType::curved, juce::PathStrokeType::rounded), t);      // (a stroke's width is in pixels)
+    g.setColour (dot);   g.fillEllipse (juce::Rectangle<float> (110.0f, 84.0f, 20.0f, 20.0f).expanded (bold * 0.5f).translated (0.0f, bold * 0.5f).transformedBy (t));
 }
 
 /** The logo as a square image (window / task bar / program icon): the mark on the logo's dark ground. */
@@ -312,36 +315,84 @@ inline juce::Image makeFermataIcon (int size)
     return img;
 }
 
-/** The icon of a saved project file: a sheet of paper with a folded corner and the logo on it. */
+/** The icon of a saved project file. 4.10.2 (asked for on 31 December 2026: "something more obvious ... the fermata logo on a solid blue
+    colour with a thin gold border and the fermata logo in gold. Like in the Manuscript UI style"): the mark in gilt on a tile of the
+    Manuscript UI's midnight blue, a thin gilt border round it - those colours whatever style the program is in (Windows shows this picture,
+    not the program). It was a sheet of paper with the logo small on it: at the size of an icon in a list, a pale rectangle. Drawn at the
+    size asked for - a border never thinner than a pixel, and at the small sizes a little less margin so the mark stays readable. */
 inline juce::Image makeFermataFileIcon (int size)
 {
     juce::Image img (juce::Image::ARGB, size, size, true);
     juce::Graphics g (img);
-    const float s = (float) size, fold = s * 0.26f;
-    juce::Rectangle<float> page (s * 0.16f, s * 0.05f, s * 0.68f, s * 0.90f);
-    juce::Path p;
-    p.startNewSubPath (page.getX(), page.getY());
-    p.lineTo (page.getRight() - fold, page.getY());
-    p.lineTo (page.getRight(), page.getY() + fold);
-    p.lineTo (page.getRight(), page.getBottom());
-    p.lineTo (page.getX(), page.getBottom());
-    p.closeSubPath();
-    g.setColour (juce::Colours::black.withAlpha (0.25f)); g.fillPath (p, juce::AffineTransform::translation (s * 0.012f, s * 0.018f));
-    g.setColour (juce::Colour (0xfff4f6f9)); g.fillPath (p);
-    g.setColour (juce::Colour (0xff9aa3b0)); g.strokePath (p, juce::PathStrokeType (juce::jmax (1.0f, s * 0.012f)));
-    juce::Path corner;                                                       // the folded corner
-    corner.startNewSubPath (page.getRight() - fold, page.getY());
-    corner.lineTo (page.getRight() - fold, page.getY() + fold);
-    corner.lineTo (page.getRight(), page.getY() + fold);
-    corner.closeSubPath();
-    g.setColour (juce::Colour (0xffd5dbe3)); g.fillPath (corner);
-    g.setColour (juce::Colour (0xff9aa3b0)); g.strokePath (corner, juce::PathStrokeType (juce::jmax (1.0f, s * 0.012f)));
-    drawFermataLogo (g, juce::Rectangle<float> (page.getX() + page.getWidth() * 0.08f, page.getY() + page.getHeight() * 0.36f, page.getWidth() * 0.84f, page.getHeight() * 0.38f),
-                     juce::Colour (0xff1b1e23), theme::accent);
-    g.setColour (juce::Colour (0xffb9c1cc));                                 // a few lines of "writing" under the logo
-    for (int i = 0; i < 3; ++i)
-        g.fillRoundedRectangle (page.getX() + page.getWidth() * 0.14f, page.getY() + page.getHeight() * (0.80f + 0.055f * (float) i), page.getWidth() * (i == 2 ? 0.40f : 0.72f), s * 0.014f, s * 0.007f);
+    const float s = (float) size;
+    const float border = juce::jmax (1.0f, std::round (s * 0.022f));
+    const float corner = size >= 48 ? s * 0.13f : s * 0.16f;
+    const auto tile = juce::Rectangle<float> (0.0f, 0.0f, s, s);
+    g.setColour (juce::Colour (0xff1b2260));                                 // the Manuscript UI's midnight blue, a step brighter so that it reads as blue on a dark desktop
+    g.fillRoundedRectangle (tile, corner);
+    g.setColour (theme::gilt());
+    g.drawRoundedRectangle (tile.reduced (border * 0.5f), juce::jmax (0.5f, corner - border * 0.5f), border);
+    // (the mark's own box has a twelfth of its width empty either side: the box is let out over the border so that the arc itself nearly
+    // fills the tile - and in the small pictures the arc is fattened, or it would be a pixel of pale blur)
+    const float bold = size < 24 ? 18.0f : size < 40 ? 12.0f : size < 64 ? 7.0f : size < 128 ? 4.0f : 0.0f;
+    drawFermataLogo (g, tile.reduced (s * 0.05f).translated (0.0f, s * 0.01f), theme::giltBright(), theme::giltBright(), bold);
     return img;
+}
+
+/** The .ico of a saved project (Main.cpp writes it and tells Windows; tools/fit-check writes it to be looked at): the icon drawn at every
+    size Windows asks for in a list, on the desktop and in a big-icons folder. The small ones are stored the way every Windows since 95 reads
+    them (a 32-bit picture, bottom row first, with its mask); the 256-pixel one as a PNG, as Windows Vista and later expect. */
+inline juce::MemoryBlock makeFermataFileIco()
+{
+    static const int sizes[] = { 16, 20, 24, 32, 40, 48, 64, 256 };
+    const int count = (int) (sizeof (sizes) / sizeof (sizes[0]));
+    std::vector<juce::MemoryBlock> pictures;
+    for (int size : sizes)
+    {
+        const auto img = makeFermataFileIcon (size);
+        juce::MemoryOutputStream o;
+        if (size >= 256)
+        {
+            juce::PNGImageFormat png;
+            if (! png.writeImageToStream (img, o)) return {};
+        }
+        else
+        {
+            const int maskRow = ((size + 31) / 32) * 4;
+            o.writeInt (40); o.writeInt (size); o.writeInt (size * 2);                       // the header: its size, the width, the height (picture and mask)
+            o.writeShort (1); o.writeShort (32); o.writeInt (0);                             // planes, bits a pixel, not compressed
+            o.writeInt (size * size * 4 + size * maskRow);
+            o.writeInt (0); o.writeInt (0); o.writeInt (0); o.writeInt (0);
+            for (int y = size - 1; y >= 0; --y)                                              // the picture: blue, green, red, alpha (not multiplied by it)
+                for (int x = 0; x < size; ++x)
+                {
+                    const auto c = img.getPixelAt (x, y);
+                    o.writeByte ((char) c.getBlue()); o.writeByte ((char) c.getGreen()); o.writeByte ((char) c.getRed()); o.writeByte ((char) c.getAlpha());
+                }
+            for (int y = size - 1; y >= 0; --y)                                              // the mask: a bit set where nothing is drawn
+            {
+                std::vector<unsigned char> row ((size_t) maskRow, 0);
+                for (int x = 0; x < size; ++x) if (img.getPixelAt (x, y).getAlpha() == 0) row[(size_t) (x / 8)] = (unsigned char) (row[(size_t) (x / 8)] | (0x80 >> (x % 8)));
+                o.write (row.data(), row.size());
+            }
+        }
+        pictures.emplace_back (o.getData(), o.getDataSize());
+    }
+    juce::MemoryOutputStream ico;
+    ico.writeShort (0); ico.writeShort (1); ico.writeShort ((short) count);                  // reserved, an icon, how many pictures
+    int at = 6 + 16 * count;
+    for (int i = 0; i < count; ++i)
+    {
+        const int size = sizes[i];
+        ico.writeByte ((char) (size >= 256 ? 0 : size)); ico.writeByte ((char) (size >= 256 ? 0 : size));      // (0 stands for 256)
+        ico.writeByte (0); ico.writeByte (0);                                                // no palette
+        ico.writeShort (1); ico.writeShort (32);                                             // planes, bits a pixel
+        ico.writeInt ((int) pictures[(size_t) i].getSize());
+        ico.writeInt (at);
+        at += (int) pictures[(size_t) i].getSize();
+    }
+    for (auto& p : pictures) ico.write (p.getData(), p.getSize());
+    return juce::MemoryBlock (ico.getData(), ico.getDataSize());
 }
 
 /** How the mixer's level meters behave (shared by all mixers, remembered between runs): what they show and how fast they move. */

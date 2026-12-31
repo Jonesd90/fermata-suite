@@ -6,6 +6,53 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.10.2
+Built 31 December 2026 (the conversation for both programs; built with Claude Fable). **A new icon for saved projects: the fermata
+mark in gold on a midnight-blue tile with a thin gold border.**
+
+Asked for on 31 December 2026: "Can we change the project .ico file to something more [obvious]. Perhaps the fermata logo on a solid
+blue colour with a thin gold border and the fermata logo in gold. Like in the Manuscript UI style".
+
+**How it was.** A saved project (.fermata) had a sheet of paper with a folded corner, the logo small on it and three grey lines
+underneath. In a list in Explorer, at 16 pixels, that is a pale rectangle like any other document. And the .ico held one picture, 256
+pixels square, which Windows shrank for every other size.
+
+### What is new
+- **The picture:** the fermata mark in the Manuscript UI's bright gilt on a rounded tile of its midnight blue, a thin gilt border
+  round the tile. The same colours whichever UI style the program is in (Windows shows this picture, not the program).
+- **Drawn for every size:** the .ico now holds the icon at 16, 20, 24, 32, 40, 48, 64 and 256 pixels, each drawn at its own size -
+  the border never thinner than a pixel, and in the small ones the arc a little fatter and the dot a little bigger, so that a list
+  of projects shows a clear gold arc and dot on blue and not a blur.
+- **Windows is told:** the icon file has a new name (`fermata-project-icon.ico`, beside the log; the old `fermata-project.ico` is
+  removed), because Windows keeps the pictures of icons it has shown by the file's path and would have gone on showing the old one.
+  It is written again by each new build, and Windows is told then too.
+- The program's own icon (the window, the task bar, the .exe) is unchanged.
+
+### How it is built
+- `src/ui/Uikit.h`: `makeFermataFileIcon (size)` redrawn; `makeFermataFileIco()` builds the .ico (the small pictures as 32-bit
+  bitmaps with their masks, the 256-pixel one as a PNG - the form every Windows reads); `drawFermataLogo` has one more, optional
+  argument (`bold`) for the small pictures - every other place that draws the logo is as it was.
+- `src/Main.cpp`: `writeProjectIcon` writes what `makeFermataFileIco` gives; `registerProjectFileType` uses the new file name, removes
+  the old file, and tells Windows when the picture was written again.
+- `tools/fit-check/FitCheckDriver.h`: the off-screen check writes the .ico beside its pictures, to be looked at.
+
+### Checked here
+- **The .ico itself, written by the program's own code** (by the off-screen check, and by a small helper on the build machine):
+  read back with another program's icon reader - eight pictures, each of the size its entry says, the bitmaps of exactly the length
+  their headers give, the corners clear and the rest solid. Every size was looked at, at its own size and enlarged, on a white and on
+  a dark ground: the mark reads at 16 pixels. The first drawing did not (the arc was a pixel of blur at 16, and the first fattening
+  was in pixels where it should have been in the logo's own measure - at 16 pixels the tile was solid gold); both put right.
+- The whole of fermata compiled for the off-screen check: 0 errors. The complete off-screen run: 236 windows, 0 problems.
+- The check for Windows (the Windows part of `Main.cpp` against stand-in headers), the compatibility check and fermata:Live's
+  check: pass.
+
+**Not checked here, and why:**
+- **In Windows.** That Explorer shows the new picture at once, and at every size, can only be seen on your PC. If a folder still
+  shows the old paper icon after 4.10.2 has been started once, it is Windows' icon cache: signing out and in again clears it.
+- The core tests, the address checker and the other tool checks were not run again: nothing they cover changed. Of the six
+  pre-delivery checks, three were run on this build (the compatibility check, fermata:Live's, the check for Windows) and every
+  window's file was compiled; `sandbox-check` and `tool-checks live` were last run on 4.10.0 and 4.10.1, one and two builds ago.
+
 ## 4.10.1
 Built 30 December 2026 (the conversation for both programs; built with Claude Fable). **Nothing in fermata changed.** The two
 pre-delivery checks that 4.10.0 had not had were run on it: `sandbox-check` passed; in `tool-checks live` one section of

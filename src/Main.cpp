@@ -98,31 +98,28 @@ static void abortHandler (int)
 }
 #endif
 
-/** The .ico of a saved project: a sheet of paper with the logo. Windows reads PNG pictures inside an .ico. */
+/** The .ico of a saved project (makeFermataFileIco in Uikit.h: the gilt mark on midnight blue, at every size Windows shows). */
 static bool writeProjectIcon (const juce::File& f)
 {
-    juce::MemoryOutputStream png;
-    juce::PNGImageFormat fmt;
-    if (! fmt.writeImageToStream (makeFermataFileIcon (256), png)) return false;
-    juce::MemoryOutputStream ico;
-    ico.writeShort (0); ico.writeShort (1); ico.writeShort (1);                 // reserved, type = icon, one picture
-    ico.writeByte (0); ico.writeByte (0); ico.writeByte (0); ico.writeByte (0);   // 256 x 256, no palette
-    ico.writeShort (1); ico.writeShort (32);                                      // planes, bits per pixel
-    ico.writeInt ((int) png.getDataSize());
-    ico.writeInt (22);                                                            // where the picture starts
-    ico.write (png.getData(), png.getDataSize());
+    const auto ico = makeFermataFileIco();
+    if (ico.getSize() == 0) return false;
     f.deleteFile();
-    return f.replaceWithData (ico.getData(), ico.getDataSize());
+    return f.replaceWithData (ico.getData(), ico.getSize());
 }
 
-/** Makes Windows show saved projects (.fermata) with the paper-and-logo icon, and open them in this program when double-clicked. */
+/** Makes Windows show saved projects (.fermata) with the project icon, and open them in this program when double-clicked. */
 static void registerProjectFileType()
 {
    #if JUCE_WINDOWS
     const auto exe = juce::File::getSpecialLocation (juce::File::currentExecutableFile);
-    const auto ico = logFolder().getChildFile ("fermata-project.ico");
-    if (! ico.existsAsFile() || ico.getLastModificationTime() < exe.getLastModificationTime()) writeProjectIcon (ico);
+    // (4.10.2: the icon has a new picture and so a new file name - Windows keeps the pictures of icons it has shown by the file's path, and
+    // would go on showing the old one for a file of the old name. The old file is removed; when the picture is written again for a new build
+    // Windows is told too.)
+    const auto ico = logFolder().getChildFile ("fermata-project-icon.ico");
+    bool written = false;
+    if (! ico.existsAsFile() || ico.getLastModificationTime() < exe.getLastModificationTime()) written = writeProjectIcon (ico);
     if (! ico.existsAsFile()) return;
+    logFolder().getChildFile ("fermata-project.ico").deleteFile();
     const juce::String base = "HKEY_CURRENT_USER\\Software\\Classes\\";
     const juce::String command = "\"" + exe.getFullPathName() + "\" \"%1\"";
     bool changed = false;
@@ -135,7 +132,7 @@ static void registerProjectFileType()
     set ("Fermata.Project\\", "Fermata project");
     set ("Fermata.Project\\DefaultIcon\\", "\"" + ico.getFullPathName() + "\"");
     set ("Fermata.Project\\shell\\open\\command\\", command);
-    if (changed) SHChangeNotify (SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+    if (changed || written) SHChangeNotify (SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
    #endif
 }
 
