@@ -2620,6 +2620,42 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.13.0 - Find other versions: ten seconds either side, a ladder, limits by how much music (31 December 2026, built with Fable)
+
+**What the user saw:** a marked part of 3 - 4 s often found nothing; marked as 10 s and more, many takes. Two causes in the code, neither
+measured on their material: (1) the context was `kContextSeconds` (8 s) IN ALL - two seconds either side of four - at `kVersionCost`
+0.15, where 3.7.0 had 6 - 7 % of right versions over 0.15 even on its own material; (2) `VersionsComponent::search` leaves out every
+take that has none of the part's bars (`passageBars` -> `hasAny`) and searches the others only round those bars (`searchSpan`) - and
+the bars of a part come from `BarMap::barAt`, bars spread evenly over the take's music. One or two bars, a bar or two out: the
+right takes were not searched at all. (The status line has always said how many takes "do not have those bars".)
+
+**The ladder** (`takematch::ladderOf (fp, p0, p1)`, `TakeMatch.h`, inline): rungs for a part under `kLongPartSeconds` (20 s): the part
+with `kSideSeconds` (10 s) either side, with `kMidSideSeconds` (4 s), and the old rule (8 s in all, moved along where the take ends).
+Each clipped to the fingerprint it is cut from; a rung equal to one already there is dropped (a six-second take: one rung). Each
+rung's limit is `versionCostFor (its length)`: 0.20 from 20 s, 0.17 from 11 s, else 0.15 - by the music it really has, so a "ten
+seconds either side" that the take could only half supply is not given the widest limit. A part of 20 s and more: itself, one rung.
+`findWithLadder (L, span, full, offset, place, rungOf)`: rung by rung `findVersions (rung.passage, span, rung.maxCost, inner...)`,
+each version moved by `offset` (the stretch round the bars), placed with `placePart (L.part, full, v)` (cost stays the rung's), and
+dropped when it overlaps one already kept by more than a quarter of its own length. The rungs between the first and the last run
+only while nothing is kept: with the widest's place in hand, what is still wanted from that take is a false start, and the last
+rung (which a false start fits) finds those. The last rung always runs - it is what the search was before, so nothing is lost.
+- Cost of it: `findVersions` is passage frames x span frames x 60; the rungs of a 3.5 s part are 470 + 160 frames (+ 230 when the
+  first finds nothing) against 160 before. On the message thread, as before (the window keeps what it has searched per take).
+
+**In the window** (`VersionsWindow.h`): `setLadder` keeps `passage` / `innerFrom` / `innerTo` as the widest rung (the stretch of a
+take that is searched is sized by `passage`); `makeEditPassage` reads the edit `kSideSeconds` either side of a part under 20 s (was 8 s
+in all) and cuts the ladder from that print. `passageBars` takes the bars `ladder.before()` earlier and `ladder.after()` later;
+`hasAny (lo - kBarsLeeway, hi + kBarsLeeway)` (2). The "possible" pass (the part alone, `kPossibleCost` 0.12) is as it was.
+**In the take window** (`TakeVersions.h`): the same ladder, handed to `takeversions::searchTake` as a last argument; without one
+(`UsedParts.h`, the overlay, and `tests/usedparts_test.cpp`) `searchTake` is exactly as it was.
+
+**The tests' music** is made as fingerprints directly (chords of four notes of sixty held 5 - 10 frames; "something else in every
+frame" = a dense random vector of 0.85 added before scaling, which puts a frame at about 0.18 from its clean self): the costs can be
+set, which real audio through `analyseSamples` does not allow. The unlike take reads 0.177 with the eight-second rung.
+
+**To tune on real takes:** `kWideCost`, `kMidCost` (estimates - see the history), `kSideSeconds`, and whether the part's placement
+inside a 24 s match wanders more than `placePart`'s one second allows (3.7.0 measured it for 8 s: median 0.10 s, worst 0.95 s).
+
 ## 4.12.0 - the Trim window at the two ends of an edit: three parts of the fade, the slide at the end, a fade before 0:00 (31 December 2026, built with Fable)
 
 **The fault.** `TrimComponent::dragFinished` -> `EditDef::trimEdgeToFade (0, ...)`. Its branch for a fade-in that begins BEFORE its

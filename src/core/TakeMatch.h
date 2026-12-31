@@ -153,6 +153,106 @@ std::vector<Version> findVersions (const Fingerprint& passage, const Fingerprint
     there (the context's path wanders by up to half a second inside it). 'found' is returned unchanged when the part on its own finds nothing near. */
 Version placePart (const Fingerprint& part, const Fingerprint& take, const Version& found, double within = 1.0);
 
+// ---- 4.13.0: a marked part looked for with a lot of the music either side ----
+
+/** Asked for on 31 December 2026: "If I select a really short section, say 3-4 second and then right click 'find other versions' it often
+    doesn't match anything ... if I enlarge the find new version area to, say 10 seconds or even more, I often get many more possibilities
+    showing up. Can fermata be a bit more intelligent and look quite a lot either side of the selected area and use that to FIND the bit that
+    I DO want and then give me those options" - and: "if the user selects 3-4 seconds then fermata should always use 10 seconds either side
+    of it anyway to help match the takes. The tolerances could probably be a bit more forgiving then too".
+
+    Until now a part shorter than kContextSeconds (8 s) was made up to 8 s in all - two seconds either side of a part of four - and had to be
+    alike to kVersionCost (0.15) there.
+
+    THE LADDER. A part shorter than kLongPartSeconds is looked for with kSideSeconds of the music either side of it (as far as its own take
+    has any) - which says WHICH place is the same music, far better than a few seconds can; placePart then says where the part itself begins
+    and ends there. A take need not HAVE that much either side - a patch that begins two bars before the fix, a false start that breaks off -
+    and the whole of what is looked for must be found: so the same part is also looked for with kMidSideSeconds either side (only when the
+    widest found nothing in that take), and with what it always had (kContextSeconds in all). The widest first; a place a wider rung has
+    found is not listed again by a narrower one. So nothing that was found before is lost.
+
+    HOW ALIKE (versionCostFor): by how much music there is to go on. Music that only resembles the part - another verse's opening - is like it
+    for a few seconds and then is not, so the longer the stretch looked for, the further its cost lies from the real thing's, and the more a
+    real version may differ (another tempo, another balance, a choir that has sunk) and still be told from it: 0.20 from 20 s, 0.17 from
+    11 s, else kVersionCost. On the real takes of 3.7.0 the right versions lay at 0.08 - 0.12 with 6 - 7 % of them over 0.15, and look-alikes
+    at 0.16 - 0.20 and more WITH 8 s - the figures for 20 s and more are an estimate from those, not measured. */
+constexpr double kSideSeconds = 10.0, kMidSideSeconds = 4.0, kLongPartSeconds = 20.0, kWideCost = 0.20, kMidCost = 0.17;
+inline double versionCostFor (double passageSeconds) noexcept
+{
+    return passageSeconds >= 20.0 ? kWideCost : passageSeconds >= 11.0 ? kMidCost : kVersionCost;
+}
+/** One rung: the part with some of the music either side of it ('innerFrom' .. 'innerTo': the part's frames in it), and how unlike a place may be. */
+struct Rung { Fingerprint passage; int innerFrom = 0, innerTo = -1; double maxCost = kVersionCost; };
+struct Ladder
+{
+    Fingerprint part;                        // the marked part on its own
+    std::vector<Rung> rungs;                 // the widest first; never empty unless the part is
+    bool empty() const noexcept { return rungs.empty(); }
+    /** How much music the widest rung has before and after the part, seconds. */
+    double before() const noexcept { return rungs.empty() || part.fps <= 0.0 ? 0.0 : (double) rungs.front().innerFrom / part.fps; }
+    double after() const noexcept  { return rungs.empty() || part.fps <= 0.0 ? 0.0 : (double) (rungs.front().passage.frames() - rungs.front().innerTo) / part.fps; }
+};
+/** The ladder of the part that is frames p0 .. p1 of 'fp' (the fingerprint of the take it was marked in - or of the edit as it plays, when the
+    part runs over several takes). */
+inline Ladder ladderOf (const Fingerprint& fp, int p0, int p1)
+{
+    Ladder L;
+    const int F = fp.frames();
+    p0 = juce::jlimit (0, F, p0); p1 = juce::jlimit (p0, F, p1);
+    L.part = fp.slice (p0, p1);
+    if (L.part.empty() || fp.fps <= 0.0) return L;
+    std::vector<std::pair<int, int>> have;
+    auto add = [&] (int c0, int c1)
+    {
+        for (auto& h : have) if (h.first == c0 && h.second == c1) return;      // (the take had no more either side: the same stretch as a wider rung)
+        have.push_back ({ c0, c1 });
+        Rung r; r.passage = fp.slice (c0, c1); r.innerFrom = p0 - c0; r.innerTo = p1 - c0; r.maxCost = versionCostFor ((double) (c1 - c0) / fp.fps);
+        L.rungs.push_back (std::move (r));
+    };
+    if ((double) (p1 - p0) / fp.fps < kLongPartSeconds)
+        for (double side : { kSideSeconds, kMidSideSeconds })
+        {
+            const int k = (int) std::lround (side * fp.fps);
+            add (juce::jmax (0, p0 - k), juce::jmin (F, p1 + k));
+        }
+    // what a part always had: made up to kContextSeconds in all, moved along where the take ends too soon on one side
+    const int need = (int) std::lround (kContextSeconds * fp.fps);
+    int c0 = p0, c1 = p1;
+    if (c1 - c0 < need)
+    {
+        const int extra = (need - (c1 - c0)) / 2;
+        c0 = juce::jmax (0, c0 - extra); c1 = juce::jmin (F, c1 + extra);
+        if (c1 - c0 < need) { c0 = juce::jmax (0, c1 - need); c1 = juce::jmin (F, c0 + need); }
+    }
+    add (c0, c1);
+    return L;
+}
+/** Every place in 'span' that is the ladder's part, with the best-founded first: 'span' is 'full' or a stretch of it that begins 'offset'
+    seconds in (the stretch round the bars); the versions are in full's time. 'place': each is placed with the part on its own (placePart)
+    - not for a part that has no music either side at all. 'rungOf' (if given) gets the rung that found each (0 = the widest). */
+inline std::vector<Version> findWithLadder (const Ladder& L, const Fingerprint& span, const Fingerprint& full, double offset = 0.0,
+                                            bool place = true, std::vector<int>* rungOf = nullptr)
+{
+    std::vector<Version> out;
+    if (rungOf != nullptr) rungOf->clear();
+    for (size_t i = 0; i < L.rungs.size(); ++i)
+    {
+        if (i > 0 && i + 1 < L.rungs.size() && ! out.empty()) continue;         // (a rung in between: only for a take in which nothing is found yet)
+        const auto& r = L.rungs[i];
+        for (auto v : findVersions (r.passage, span, r.maxCost, r.innerFrom, r.innerTo))
+        {
+            v.start += offset; v.end += offset;
+            if (place) v = placePart (L.part, full, v);
+            bool known = false;
+            for (auto& o : out) if (juce::jmin (o.end, v.end) - juce::jmax (o.start, v.start) > 0.25 * (v.end - v.start)) { known = true; break; }
+            if (known) continue;                                                // (a wider rung has this place)
+            out.push_back (v);
+            if (rungOf != nullptr) rungOf->push_back ((int) i);
+        }
+    }
+    return out;
+}
+
 /** A join to the millisecond: the shape of the sound of 'a' around sample 'sampleA' (a window of 'windowSeconds') is looked for in 'b' within
     'searchSeconds' of 'sampleB'. Returns the sample of b that corresponds to sampleA (sampleB when nothing better is found); 'similarity' (if
     given) gets how well the shapes agree, 0..1. The first file of each (all its channels mixed) is used. */

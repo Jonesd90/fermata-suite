@@ -69,7 +69,7 @@ public:
         int barLo = 0, barHi = 0;
         if (src->barIn > 0 && src->lengthSeconds() > 0.0)
             if (const auto map = takematch::barMapOf (*own, src->barIn, src->barOut, src->lengthSeconds()); map.valid())
-            { barLo = map.barAt (srcIn); barHi = juce::jmax (barLo, map.barAt (juce::jmax (srcIn, srcOut - 0.01))); }
+            { barLo = map.barAt (srcIn - ladder.before()); barHi = juce::jmax (barLo, map.barAt (juce::jmax (srcIn, srcOut - 0.01) + ladder.after())); }      // (4.13.0: the bars of the part with the music it is looked for with)
         int pending = 0, leftOut = 0, noBarsLeftOut = 0, noBarsSearched = 0;
         for (auto& g : w->groups)
         {
@@ -77,7 +77,7 @@ public:
             if (barLo > 0 && g.id != srcTakeId)
             {
                 if (g.barIn <= 0) { if (! withNoBars) { ++noBarsLeftOut; continue; } endToEnd = true; flagNoBars = true; ++noBarsSearched; }
-                else if (! takematch::BarMap { g.barIn, juce::jmax (g.barIn, g.barOut), 0.0, 1.0 }.hasAny (barLo, barHi)) { ++leftOut; continue; }
+                else if (! takematch::BarMap { g.barIn, juce::jmax (g.barIn, g.barOut), 0.0, 1.0 }.hasAny (barLo - kBarsLeeway, barHi + kBarsLeeway)) { ++leftOut; continue; }
             }
             const auto name = w->displayName (g);
             auto full = app.takeMatch.fingerprintFor (g.id);
@@ -94,7 +94,7 @@ public:
                 for (auto& h : done->second.second) hits.push_back (h);
                 continue;
             }
-            const auto found = searchTake (cut, *full, endToEnd, barLo, barHi, g.barIn, g.barOut, g.id == srcTakeId, srcIn, srcOut);
+            const auto found = searchTake (cut, *full, endToEnd, barLo, barHi, g.barIn, g.barOut, g.id == srcTakeId, srcIn, srcOut, false, false, &ladder);
             const auto& sure = found.sure; const auto& maybe = found.maybe;
             std::vector<Hit> mine; int k = 0;
             auto hitOf = [&] (const takematch::Version& v)
@@ -137,12 +137,15 @@ private:
         }
         own = fp;
         cut = passageOf (*fp, srcIn, srcOut);
+        // 4.13.0: and the ladder - the part with ten seconds of the music either side, with four, and with what it always had
+        ladder = takematch::ladderOf (*fp, juce::jlimit (0, fp->frames(), (int) std::lround (srcIn * fp->fps)), juce::jlimit (0, fp->frames(), (int) std::lround (srcOut * fp->fps)));
         return true;
     }
 
     AppContext& app;
     std::shared_ptr<const takematch::Fingerprint> own;
     Passage cut;
+    takematch::Ladder ladder;
     std::map<juce::Uuid, std::pair<std::shared_ptr<const takematch::Fingerprint>, std::vector<Hit>>> searched;
 };
 

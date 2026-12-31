@@ -46,6 +46,9 @@ inline void searchSpan (const takematch::BarMap& m, int lo, int hi, double& from
     them over 0.15; music that only resembles it (another verse's opening) 0.16 - 0.20 and more - which the bars keep out here; another piece
     0.23 and more. Up to kBarsNearestCost the likeliest place is still shown, as "possible" (the paler green). */
 constexpr double kBarsCost = 0.20, kBarsNearestCost = 0.32, kBarsMinStretch = 0.7, kBarsMaxStretch = 1.45;
+/** 4.13.0: a take is searched for a marked part when it has one of the part's bars or one within this many of them (which bars a part is in is
+    worked out from bars spread evenly over its take). */
+constexpr int kBarsLeeway = 2;
 
 /** One take searched for the passage: 'sure' - found with the music either side, each placed exactly with the part on its own - and 'maybe' -
     what only the part on its own finds. Around bars barLo..barHi when the take has its bars (gBarIn > 0) and endToEnd is false; else all of
@@ -64,8 +67,12 @@ struct Found
     double from = 0.0, to = 0.0;                                           // the span of the take that was searched, seconds
 };
 inline Found searchTake (const Passage& p, const takematch::Fingerprint& full, bool endToEnd, int barLo, int barHi, int gBarIn, int gBarOut,
-                         bool isSource, double srcIn, double srcOut, bool barsAgree = false, bool wantNearest = false)
+                         bool isSource, double srcIn, double srcOut, bool barsAgree = false, bool wantNearest = false,
+                         const takematch::Ladder* ladder = nullptr)
 {
+    // 'ladder' (4.13.0, the take window's "other versions" - not the "already used" overlay, which has its own leeway by the bars): the part
+    // is looked for with ten seconds of the music either side, then less, the widest first (takematch::findWithLadder), in place of the one
+    // passage 'p.passage' with the usual limit.
     Found r;
     const takematch::Fingerprint* fp = &full;
     takematch::Fingerprint window; double offset = 0.0;
@@ -73,18 +80,25 @@ inline Found searchTake (const Passage& p, const takematch::Fingerprint& full, b
     {
         const auto map = takematch::barMapOf (full, gBarIn, gBarOut, full.lengthSeconds());
         double a = 0.0, b = 0.0; searchSpan (map, barLo, barHi, a, b);
-        if (const double need = p.passage.lengthSeconds() + 4.0; b - a < need) { a -= (need - (b - a)) * 0.5; b = a + need; }
+        const double widest = ladder != nullptr && ! ladder->empty() ? ladder->rungs.front().passage.lengthSeconds() : p.passage.lengthSeconds();
+        if (const double need = widest + 4.0; b - a < need) { a -= (need - (b - a)) * 0.5; b = a + need; }
         const int f0 = juce::jlimit (0, full.frames(), (int) std::floor (a * full.fps)), f1 = juce::jlimit (f0, full.frames(), (int) std::ceil (b * full.fps));
         if (f0 > 0 || f1 < full.frames()) { window = full.slice (f0, f1); fp = &window; offset = (double) f0 / full.fps; }
     }
     r.from = offset; r.to = offset + fp->lengthSeconds();
     auto shifted = [offset] (takematch::Version v) { v.start += offset; v.end += offset; return v; };
     auto notOwn = [&] (const takematch::Version& v) { return ! isSource || (v.start >= srcOut - 0.5 || v.end <= srcIn + 0.5); };      // (not the marked part itself)
-    for (auto v : takematch::findVersions (p.passage, *fp, takematch::kVersionCost, p.innerFrom, p.innerTo))
+    if (ladder != nullptr && ! ladder->empty())
     {
-        v = takematch::placePart (p.part, full, shifted (v));
-        if (notOwn (v)) r.sure.push_back (v);
+        for (auto& v : takematch::findWithLadder (*ladder, *fp, full, offset))
+            if (notOwn (v)) r.sure.push_back (v);
     }
+    else
+        for (auto v : takematch::findVersions (p.passage, *fp, takematch::kVersionCost, p.innerFrom, p.innerTo))
+        {
+            v = takematch::placePart (p.part, full, shifted (v));
+            if (notOwn (v)) r.sure.push_back (v);
+        }
     barsAgree = barsAgree && ! isSource && ! endToEnd && gBarIn > 0;
     if (r.sure.empty() && (barsAgree || wantNearest))
     {

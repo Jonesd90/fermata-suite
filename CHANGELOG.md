@@ -6,6 +6,96 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.13.0
+Built 31 December 2026 (the conversation for both programs; built with Claude Fable). **Find other versions: a short marked part is
+looked for with ten seconds of the music either side of it, and the more music there is to go on, the more a version may differ.**
+
+Asked for on 31 December 2026: "If I select a really short section, say 3-4 second and then right click 'find other versions' it often
+doesn't match anything ... if I enlarge the find new version area to, say 10 seconds or even more, I often get many more possibilities
+showing up. Can fermata be a bit more intelligent and look quite a lot either side of the selected area and use that to FIND the bit
+that I DO want and then give me those options" - and: "if the user selects 3-4 seconds then fermata [should] always use 10 seconds
+either side of it anyway to help match the takes. The tolerances could probably be a bit more forgiving then too".
+
+**How it was.** A part shorter than eight seconds was made up to eight seconds in all - about two seconds either side of a part of four
+- and a place in another take had to be alike to 0.15 (0 is the same sound) over those eight. And only the takes that have one of the
+marked part's BARS were searched, each only round where those bars should be: a part of three or four seconds is a bar or two, and
+which bars it is in is worked out from bars spread evenly over its take - a bar or two out, and the right takes were left out
+altogether. A longer marked part had more bars, so more takes and a wider stretch of each.
+
+### The ladder
+A marked part shorter than twenty seconds is now looked for three ways, the widest first:
+- **with ten seconds of the music either side** (a part of 3.5 s as 23.5 s of music) - which says WHICH place is the same music, far
+  better than a few seconds can. The part itself is then placed inside it by its own sound, as before;
+- **with four seconds either side** - only in a take where the widest found nothing;
+- **with what it always had** (eight seconds in all).
+A take need not HAVE ten seconds either side - a patch that begins two bars before the fix, a false start that breaks off, a part
+marked near the start of its take - and all of what is looked for must be found, which is what the narrower two are for. A place
+found by a wider one is not listed again by a narrower. So nothing that was found before is lost.
+- Where the part's own take has less than ten seconds on a side (it was marked near the take's start or end), as much as there is.
+- A part of twenty seconds and more is looked for as itself, as before.
+
+### More forgiving, the more music there is
+How unlike a place may be and still be listed as a version goes by how much music it was looked for with: **0.20 from twenty seconds,
+0.17 from eleven, 0.15 below** (it was 0.15 for everything). Music that only resembles the part - another verse's opening - is like
+it for a few seconds and then is not, so the longer the stretch, the further it lies from the real thing, and the more a real
+version may differ (another tempo, another balance, a choir that has sunk) and still be told apart. This goes for long marked parts
+too: one of twenty seconds and more is now listed up to 0.20.
+- **These two figures are an estimate.** On the real takes the search was tuned on (3.7.0), right versions lay at 0.08 - 0.12 with
+  6 - 7 % of them over 0.15, and look-alikes at 0.16 - 0.20 and more - with EIGHT seconds. What they are with twenty and more has
+  not been measured; if wrong places turn up among the versions, or right ones are still missing, say so.
+- What only the part on its own finds is listed as "possible (check by ear)", as before.
+
+### The takes that are searched
+- **By the bars of the part WITH its ten seconds either side**, and a take is searched when it has one of those bars **or one within
+  two of them**. Each take is searched round where those bars should be - a wider stretch than before.
+- The status line says "looked for with up to 10 s of the music either side"; the bars it names are those wider bars.
+
+### In the take window too
+"Other versions" of a part marked in the take window (4.2.7) goes by the same ladder and the same bars. The green "already used"
+overlay is unchanged: it has its own leeway by the bars (4.2.12).
+
+### How it is built
+- `src/core/TakeMatch.h`: `kSideSeconds` 10, `kMidSideSeconds` 4, `kLongPartSeconds` 20, `kWideCost` 0.20, `kMidCost` 0.17,
+  `versionCostFor`, `Rung`, `Ladder`, `ladderOf` (the rungs of a part of a fingerprint - a rung the same as a wider one is left
+  out), `findWithLadder` (every rung's `findVersions`, each place placed with `placePart` and kept once).
+- `src/ui/VersionsWindow.h`: `setLadder`; `makePassage` and `makeEditPassage` (a part over several takes is listened to as the
+  edit plays it, now with ten seconds of the edit either side); `search`; `passageBars`; the status line.
+- `src/ui/VersionSearch.h`: `searchTake` takes a ladder (the take window gives one, the overlay does not); `kBarsLeeway`.
+  `src/ui/TakeVersions.h`: the ladder and the wider bars.
+
+### The tests
+In the core tests, a new section on made-up music (a piece of chords as fingerprints, takes of it played clean, slower, with a good
+deal of something else in every frame, and other music):
+- **The ladder itself**: the three rungs of a part of 3.5 s and their limits; a part a second from its take's start; a take of six
+  seconds (one rung); parts of 12 and of 25 seconds; nothing for an empty part.
+- **A clean take**: found once, by the widest rung, in the right place. **A take too unlike for the old search** (0.177 with eight
+  seconds, the old limit 0.15: nothing, as it was): found with ten seconds either side - in the whole take and in a stretch of
+  it. **8 % slower**: found, the part 8 % longer there.
+- **A look-alike** - other music with the same eight seconds in it: listed when it is clean, as it always was; NOT listed when it is
+  as unlike as the take above. The limit that forgives a real version of 24 s does not let eight seconds of resemblance through.
+- **A patch take** that begins three seconds before the part: found by a narrower rung. **A false start, a pause, the whole
+  passage**: both listed, the whole one once.
+- **Other music, silence**: nothing. **A part of 25 s** in the unlike take: found now, not before; not in other music.
+The overlay's own tests (`tests/usedparts_test.cpp`, which use the shared search without a ladder) pass unchanged.
+
+### Checked here
+- The core tests: **all pass**, the new section among them.
+- The overlay's test program built and run by itself: 46 checks pass.
+- The changed window files (`VersionsWindow.h`, `TakeVersions.h`, `VersionSearch.h`, `UsedParts.h`) compiled by themselves: no
+  errors.
+
+**Not checked here, and why:**
+- **On real takes.** Everything above is made-up music. Whether your short parts now find their takes, and whether 0.20 lets a wrong
+  place in, only your sessions say: this is the thing to try, and to report.
+- **How long a search takes.** It does four to six times the work of before for each take. With bars entered each take is
+  searched only round its bars, and that is small; a take window with no bars entered and many long takes will take noticeably
+  longer than it did. Not timed here on anything like a real session.
+- The Find other versions window itself was not run (no off-screen run: its layout did not change).
+- Of the six pre-delivery checks none was run for this build before it was delivered; asked each time.
+
+**The test to make first:** mark three or four seconds that used to find nothing, right-click, Find other versions: the status line
+should say "looked for with up to 10 s of the music either side", and takes that have that music should be listed.
+
 ## 4.12.0
 Built 31 December 2026 (the conversation for both programs; built with Claude Fable). **The Trim window at the start and at the end of
 an edit: the fade's left part, right part and middle; the take slides under the end as well; and a fade put before 0:00 no longer

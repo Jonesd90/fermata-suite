@@ -608,3 +608,6 @@ copies it like everything else, which is fine.
     (it was: as far as there was timeline before it) and then, where the sound would begin too early, calls `anchorStart()`, so the edit
     begins where it must;
     `src/core/TrimCopy.h` has `FadePart`, `fadePartAt` and `endSlideRange`. Only fermata's Trim window calls any of it.
+  - Still contract 3 (fermata 4.13.0, fermata:Live 0.10.83): nothing in a project file changed, nor the fingerprint files. Shared code:
+    `src/core/TakeMatch.h` has `Ladder`, `Rung`, `ladderOf`, `findWithLadder`, `versionCostFor` and their figures - all inline, all
+    new, used by fermata's Find other versions only; `findVersions` and `placePart` themselves are as they were.

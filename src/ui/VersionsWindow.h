@@ -484,20 +484,22 @@ private:
             {
                 const double fps = fp->fps;
                 const int p0 = juce::jlimit (0, fp->frames(), (int) std::lround ((double) takeFrom / rate * fps)), p1 = juce::jlimit (p0, fp->frames(), (int) std::lround ((double) takeTo / rate * fps));
-                const int need = (int) std::lround (takematch::kContextSeconds * fps);
-                int c0 = p0, c1 = p1;
-                if (c1 - c0 < need)
-                {
-                    const int extra = (need - (c1 - c0)) / 2;
-                    c0 = juce::jmax (0, c0 - extra); c1 = juce::jmin (fp->frames(), c1 + extra);
-                    if (c1 - c0 < need) { c0 = juce::jmax (0, c1 - need); c1 = juce::jmin (fp->frames(), c0 + need); }
-                }
-                part = fp->slice (p0, p1); passage = fp->slice (c0, c1); innerFrom = p0 - c0; innerTo = p1 - c0; withContext = true;
+                // 4.13.0: the part with ten seconds of the music either side, with four, and with what it always had (takematch::ladderOf)
+                setLadder (takematch::ladderOf (*fp, p0, p1));
+                withContext = true;
                 if (! part.empty()) return true;
                 withContext = false;                                             // (3.46.0: nothing of it there - the take's file was matched wrongly: the part on its own, below)
             }
         }
         return makeEditPassage();
+    }
+    /** 4.13.0: the ladder the search goes by; 'passage' is its widest rung (the stretch of each take that is searched is sized by it). */
+    void setLadder (takematch::Ladder l)
+    {
+        ladder = std::move (l);
+        part = ladder.part;
+        if (ladder.empty()) { passage = {}; innerFrom = 0; innerTo = -1; return; }
+        passage = ladder.rungs.front().passage; innerFrom = ladder.rungs.front().innerFrom; innerTo = ladder.rungs.front().innerTo;
     }
     /** 4.2.30: the marked part (with the music either side, kContextSeconds in all) as the EDIT plays it - for a part over several pieces, or one whose
         take is not in the window (it used to be the part on its own, read from the piece's files, with nothing either side). Read and analysed on a
@@ -516,6 +518,12 @@ private:
                 const juce::int64 extra = (need - (c1 - c0)) / 2;
                 c0 = juce::jmax (lo, c0 - extra); c1 = juce::jmin (hi, c1 + extra);
                 if (c1 - c0 < need) { c0 = juce::jmax (lo, c1 - need); c1 = juce::jmin (hi, c0 + need); }
+            }
+            // 4.13.0: a part shorter than twenty seconds is listened to with ten seconds of the edit either side (the ladder's widest rung)
+            if ((double) (to - from) / rate < takematch::kLongPartSeconds)
+            {
+                const juce::int64 side = (juce::int64) std::llround (takematch::kSideSeconds * rate);
+                c0 = juce::jmin (c0, juce::jmax (lo, from - side)); c1 = juce::jmax (c1, juce::jmin (hi, to + side));
             }
             ctxFrom = juce::jmin (c0, from); ctxTo = juce::jmax (c1, to);
             std::vector<int> channels;
@@ -540,9 +548,8 @@ private:
         fromEdit = true;
         const int p0 = juce::jlimit (0, fp.frames(), (int) std::lround ((double) (from - ctxFrom) / rate * fp.fps)),
                   p1 = juce::jlimit (p0, fp.frames(), (int) std::lround ((double) (to - ctxFrom) / rate * fp.fps));
-        part = fp.slice (p0, p1); passage = fp;
+        setLadder (takematch::ladderOf (fp, p0, p1));
         withContext = p0 > 0 || p1 < fp.frames();
-        innerFrom = withContext ? p0 : 0; innerTo = withContext ? p1 : -1;
         return true;
     }
     /** The tracks the edit is mixed from for that: those a take's fingerprint is made from (TakeMatchService::mainIndexes - its main
@@ -593,7 +600,8 @@ private:
             auto fp = app.takeMatch.fingerprintFor (src->id);
             const auto map = takematch::barMapOf (fp != nullptr ? *fp : takematch::Fingerprint(), src->barIn, src->barOut, src->lengthSeconds());
             if (! map.valid()) continue;
-            const int a = map.barAt ((double) sh.takeFrom / rate), b = juce::jmax (a, map.barAt ((double) juce::jmax (sh.takeFrom, sh.takeTo - 1) / rate));
+            // (4.13.0: the bars of the part WITH the music either side that it is looked for with - the takes to search, and where in each)
+            const int a = map.barAt ((double) sh.takeFrom / rate - ladder.before()), b = juce::jmax (a, map.barAt ((double) juce::jmax (sh.takeFrom, sh.takeTo - 1) / rate + ladder.after()));
             lo = lo == 0 ? a : juce::jmin (lo, a); hi = juce::jmax (hi, b);
         }
     }
@@ -631,7 +639,9 @@ private:
             if (barLo > 0 && ! ownTake)
             {
                 if (g.barIn <= 0) { ++noBars; continue; }
-                if (! takematch::BarMap { g.barIn, juce::jmax (g.barIn, g.barOut), 0.0, 1.0 }.hasAny (barLo, barHi)) { ++leftOut; continue; }
+                // (4.13.0: with two bars' leeway - which bars the part is in is worked out from bars spread evenly over its take, and a take
+                //  that has the bars next to them is worth the look)
+                if (! takematch::BarMap { g.barIn, juce::jmax (g.barIn, g.barOut), 0.0, 1.0 }.hasAny (barLo - kBarsLeeway, barHi + kBarsLeeway)) { ++leftOut; continue; }
             }
             const auto name = w->displayName (g);
             auto full = app.takeMatch.fingerprintFor (g.id);
@@ -667,12 +677,10 @@ private:
             auto notOwn = [&] (const takematch::Version& v) { return ! ownTake || ! straight || std::abs (v.start - ownAt) >= 1.0; };
             auto inEdit = [&] (const takematch::Version& v) { return ownTake && ! straight && std::abs (v.start - ownAt) < 1.0; };
             std::vector<takematch::Version> sure, maybe;
-            for (auto v : takematch::findVersions (passage, *fp, takematch::kVersionCost, innerFrom, innerTo))
-            {
-                v = shifted (v);
-                if (withContext) v = takematch::placePart (part, *full, v);        // (the context says where; the part on its own says exactly where)
+            // 4.13.0: with ten seconds of the music either side, then less (a take need not have that much), the widest first - each place
+            // once, and placed by the part on its own (the context says where; the part says exactly where)
+            for (auto& v : takematch::findWithLadder (ladder, *fp, *full, offset, withContext))
                 if (notOwn (v)) sure.push_back (v);
-            }
             if (withContext)                                                      // what the context cannot find: a false start is shorter than it
                 for (auto v : takematch::findVersions (part, *fp, takematch::kPossibleCost))
                 {
@@ -703,6 +711,8 @@ private:
         if (waiting > 0) s += "; " + juce::String (waiting) + (waiting == 1 ? " take is" : " takes are") + " still to be analysed"
                               + (app.recMode() ? " (held while Rec is on)" : app.takeMatch.isPaused() ? " (take matching is paused)" : "");      // (3.18.0)
         if (barLo > 0) s += "; searched only around bar" + (barHi > barLo ? "s " + juce::String (barLo) + "-" + juce::String (barHi) : " " + juce::String (barLo));
+        if (const double side = juce::jmax (ladder.before(), ladder.after()); withContext && side >= 0.5)       // (4.13.0)
+            s += "; looked for with up to " + juce::String (juce::roundToInt (side)) + " s of the music either side";
         if (leftOut > 0) s += "; " + juce::String (leftOut) + (leftOut == 1 ? " take does" : " takes do") + " not have those bars";
         if (noBars > 0) s += "; " + juce::String (noBars) + (noBars == 1 ? " take has" : " takes have") + " no bars entered (left out)";
         if (barLo == 0) s += " (enter the bars of this piece's take - B in the take window - to search only the takes with those bars)";
@@ -1370,6 +1380,8 @@ private:
     std::shared_ptr<EditPrint> editPrint;                                    // (made on a thread of its own: see makeEditPassage)
     juce::int64 ctxFrom = 0, ctxTo = 0;
     takematch::Fingerprint passage, part;                                    // the marked part with the music either side, and on its own
+    takematch::Ladder ladder;                                                // 4.13.0: the part with ten seconds either side, with four, with what it always had
+    static constexpr int kBarsLeeway = takeversions::kBarsLeeway;
     int innerFrom = 0, innerTo = -1;                                         // where the marked part is in 'passage' (frames)
     bool withContext = false;
     std::vector<Row> rows;

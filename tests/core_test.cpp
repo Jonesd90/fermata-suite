@@ -24151,6 +24151,154 @@ int main()
         }
     } ();
 
+    SECTION ("4.13.0 Find other versions: a short marked part looked for with ten seconds of the music either side (the ladder: 10 s, 4 s, what it always had), more forgiving the more music there is; a patch, a false start and a look-alike");
+    TEST_PART {
+        using namespace takematch;
+        // ---- made-up music as fingerprints: a piece of chords (four notes of sixty, each held a quarter to half a second), 150 s at 20 frames a second
+        juce::Random rng (4130);
+        const int K = Fingerprint::kNotes; const double fps = 20.0;
+        auto chordsOf = [&] (int frames)
+        {
+            std::vector<std::vector<float>> out;
+            while ((int) out.size() < frames)
+            {
+                std::vector<float> c ((size_t) K, 0.0f);
+                for (int n = 0; n < 4; ) { const int b = rng.nextInt (K); if (c[(size_t) b] == 0.0f) { c[(size_t) b] = 0.5f; ++n; } }
+                for (int hold = 5 + rng.nextInt (6); hold > 0 && (int) out.size() < frames; --hold) out.push_back (c);
+            }
+            return out;
+        };
+        const auto piece = chordsOf (3000), other = chordsOf (3000);
+        auto put = [&] (Fingerprint& fp, const std::vector<float>& c, double noise)
+        {
+            std::vector<float> v = c; float len = 0.0f;
+            if (noise > 0.0)
+            {
+                std::vector<float> nz ((size_t) K); float nl = 0.0f;
+                for (auto& x : nz) { x = rng.nextFloat(); nl += x * x; }
+                nl = std::sqrt (nl);
+                for (int b = 0; b < K; ++b) v[(size_t) b] += (float) noise * nz[(size_t) b] / nl;
+            }
+            for (float x : v) len += x * x;
+            len = std::sqrt (len);
+            for (float x : v) fp.chroma.push_back (x / len);
+            fp.loudness.push_back (-20.0f);
+        };
+        // a performance of seconds a .. b of 'music': 'tempo' times as long, each frame with 'noise' of something else in it
+        auto played = [&] (Fingerprint& fp, const std::vector<std::vector<float>>& music, double a, double b, double tempo = 1.0, double noise = 0.0)
+        {
+            fp.bins = K; fp.fps = fps;
+            const int n = (int) std::lround ((b - a) * fps * tempo);
+            for (int i = 0; i < n; ++i) put (fp, music[(size_t) juce::jlimit (0, (int) music.size() - 1, (int) std::floor (a * fps + (double) i / tempo))], noise);
+        };
+        auto silence = [&] (Fingerprint& fp, double seconds)
+        {
+            fp.bins = K; fp.fps = fps;
+            for (int i = 0; i < (int) std::lround (seconds * fps); ++i) { for (int b = 0; b < K; ++b) fp.chroma.push_back (1.0f / std::sqrt ((float) K)); fp.loudness.push_back (-100.0f); }
+        };
+        Fingerprint own; played (own, piece, 0.0, 150.0);                       // the take the part is marked in
+        const double in = 70.0, out = 73.5;                                     // the marked part: three and a half seconds
+        const int p0 = (int) std::lround (in * fps), p1 = (int) std::lround (out * fps);
+
+        // ---- the ladder of it: ten seconds either side, four, and what it always had (eight in all) - the widest first
+        const auto L = ladderOf (own, p0, p1);
+        CHECK (L.rungs.size() == 3 && L.part.frames() == 70);
+        CHECK (L.rungs[0].passage.frames() == 470 && L.rungs[0].innerFrom == 200 && L.rungs[0].innerTo == 270 && L.rungs[0].maxCost == kWideCost);
+        CHECK (L.rungs[1].passage.frames() == 230 && L.rungs[1].innerFrom == 80 && L.rungs[1].innerTo == 150 && L.rungs[1].maxCost == kMidCost);
+        CHECK (L.rungs[2].passage.frames() == 160 && L.rungs[2].innerFrom == 45 && L.rungs[2].innerTo == 115 && L.rungs[2].maxCost == kVersionCost);
+        CHECK (std::abs (L.before() - 10.0) < 1e-9 && std::abs (L.after() - 10.0) < 1e-9);
+        CHECK (versionCostFor (8.0) == 0.15 && versionCostFor (10.9) == 0.15 && versionCostFor (11.0) == 0.17 && versionCostFor (19.9) == 0.17 && versionCostFor (20.0) == 0.20);
+        {   // a second from the take's start: as much before it as there is; the limit goes by how much music each rung really has
+            const auto e = ladderOf (own, 20, 90);
+            CHECK (e.rungs.size() == 3 && e.rungs[0].passage.frames() == 290 && e.rungs[0].innerFrom == 20 && e.rungs[0].maxCost == kMidCost);
+            CHECK (e.rungs[1].passage.frames() == 170 && e.rungs[1].maxCost == kVersionCost && e.rungs[2].passage.frames() == 160 && e.rungs[2].innerFrom == 20);
+            CHECK (std::abs (e.before() - 1.0) < 1e-9 && std::abs (e.after() - 10.0) < 1e-9);
+            // a take of six seconds: every rung would be the whole of it - one rung
+            Fingerprint tiny; played (tiny, piece, 68.0, 74.0);
+            const auto t = ladderOf (tiny, 40, 110);
+            CHECK (t.rungs.size() == 1 && t.rungs[0].passage.frames() == 120 && t.rungs[0].innerFrom == 40 && t.rungs[0].innerTo == 110);
+            // a part of twelve seconds: ten either side, four either side, and itself; one of twenty-five: itself, with the limit of that much music
+            const auto twelve = ladderOf (own, 1000, 1240);
+            CHECK (twelve.rungs.size() == 3 && twelve.rungs[0].passage.frames() == 640 && twelve.rungs[1].passage.frames() == 400 && twelve.rungs[1].maxCost == kWideCost);
+            CHECK (twelve.rungs[2].passage.frames() == 240 && twelve.rungs[2].innerFrom == 0 && twelve.rungs[2].innerTo == 240 && twelve.rungs[2].maxCost == kMidCost);
+            const auto longPart = ladderOf (own, 1000, 1500);
+            CHECK (longPart.rungs.size() == 1 && longPart.rungs[0].passage.frames() == 500 && longPart.rungs[0].maxCost == kWideCost && longPart.before() == 0.0 && longPart.after() == 0.0);
+            CHECK (ladderOf (own, 500, 500).empty() && ladderOf (Fingerprint(), 0, 10).empty());
+        }
+        auto near = [] (const Version& v, double start, double length) { return std::abs (v.start - start) <= 0.3 && std::abs ((v.end - v.start) - length) <= 0.4; };
+        std::vector<int> rung;
+
+        {   // another take of the same music, clean: found once, by the widest rung, where the part is - not again by the narrower ones
+            Fingerprint take; played (take, piece, 40.0, 110.0);
+            const auto v = findWithLadder (L, take, take, 0.0, true, &rung);
+            CHECK (v.size() == 1 && rung.size() == 1 && rung[0] == 0 && near (v[0], 30.0, 3.5) && v[0].cost < 0.02);
+        }
+        {   // ... and one where every frame has a good deal of something else in it (another balance, another room, a choir that has sunk): too
+            // unlike for the eight seconds it used to be looked for with - and found with ten seconds either side
+            Fingerprint take; played (take, piece, 40.0, 110.0, 1.0, 0.85);
+            const auto all = findVersions (L.rungs[2].passage, take, 1.0, L.rungs[2].innerFrom, L.rungs[2].innerTo);
+            CHECK (! all.empty() && all.front().cost > kVersionCost && all.front().cost < kWideCost);
+            if (! all.empty()) std::printf ("   (the unlike take: %.3f with eight seconds - over the old limit of %.2f)\n", all.front().cost, kVersionCost);
+            CHECK (findVersions (L.rungs[2].passage, take, kVersionCost, L.rungs[2].innerFrom, L.rungs[2].innerTo).empty());       // (as it was: nothing)
+            const auto v = findWithLadder (L, take, take, 0.0, true, &rung);
+            CHECK (v.size() == 1 && rung[0] == 0 && near (v[0], 30.0, 3.5) && v[0].cost > kVersionCost && v[0].cost <= kWideCost);
+            // the same in a stretch of the take (the stretch round the bars), given where that stretch begins
+            const auto span = take.slice (300, 1100);
+            const auto w = findWithLadder (L, span, take, 15.0, true, &rung);
+            CHECK (w.size() == 1 && rung[0] == 0 && near (w[0], 30.0, 3.5));
+        }
+        {   // slower by 8 %: found by the widest rung, the part 8 % longer there
+            Fingerprint take; played (take, piece, 40.0, 110.0, 1.08);
+            const auto v = findWithLadder (L, take, take, 0.0, true, &rung);
+            CHECK (v.size() == 1 && rung[0] == 0 && std::abs (v[0].start - 30.0 * 1.08) <= 0.4 && std::abs ((v[0].end - v[0].start) - 3.5 * 1.08) <= 0.5);
+        }
+        {   // a look-alike: other music with the same eight seconds in the middle of it. Clean, it is listed as it always was (by the narrowest
+            // rung - it IS alike for those eight seconds); with as much of something else in it as the unlike take above, it is not: the
+            // limit that forgives a real version of 24 s does not let eight seconds of resemblance through
+            for (int noisy = 0; noisy < 2; ++noisy)
+            {
+                Fingerprint take;
+                played (take, other, 0.0, 40.0, 1.0, noisy ? 0.85 : 0.0); played (take, piece, 67.75, 75.75, 1.0, noisy ? 0.85 : 0.0); played (take, other, 48.0, 90.0, 1.0, noisy ? 0.85 : 0.0);
+                const auto v = findWithLadder (L, take, take, 0.0, true, &rung);
+                if (noisy == 0) CHECK (v.size() == 1 && rung[0] == 2 && near (v[0], 42.25, 3.5));
+                else CHECK (v.empty());
+            }
+        }
+        {   // a patch take that begins three seconds before the part: it has not got ten seconds before it - found by a narrower rung, in the right place
+            Fingerprint take; played (take, piece, 67.0, 90.0);
+            CHECK (findVersions (L.rungs[0].passage, take, L.rungs[0].maxCost, L.rungs[0].innerFrom, L.rungs[0].innerTo).empty());
+            const auto v = findWithLadder (L, take, take, 0.0, true, &rung);
+            CHECK (v.size() == 1 && rung[0] >= 1 && near (v[0], 3.0, 3.5));
+        }
+        {   // a false start (the part with two and a half seconds either side, then it breaks off), a pause, and the whole passage: both listed -
+            // the whole one by the widest rung, the false start by the narrowest - and the whole one once only
+            Fingerprint take; played (take, piece, 67.5, 76.0); silence (take, 3.0); played (take, piece, 30.0, 110.0);
+            const auto v = findWithLadder (L, take, take, 0.0, true, &rung);
+            CHECK (v.size() == 2 && rung.size() == 2);
+            if (v.size() == 2)
+            {
+                const int whole = near (v[0], 51.5, 3.5) ? 0 : 1, broken = 1 - whole;
+                CHECK (near (v[(size_t) whole], 51.5, 3.5) && rung[(size_t) whole] == 0 && near (v[(size_t) broken], 2.5, 3.5) && rung[(size_t) broken] == 2);
+            }
+        }
+        {   // other music altogether; and silence: nothing
+            Fingerprint take; played (take, other, 0.0, 120.0);
+            CHECK (findWithLadder (L, take, take).empty());
+            Fingerprint quiet; silence (quiet, 60.0);
+            CHECK (findWithLadder (L, quiet, quiet).empty());
+            CHECK (findWithLadder (Ladder(), take, take).empty());
+        }
+        {   // a part of 25 s: one rung, more forgiving than it was (0.20, was 0.15) - the unlike take has it; other music has not
+            const auto longPart = ladderOf (own, 1300, 1800);
+            Fingerprint take; played (take, piece, 40.0, 110.0, 1.0, 0.85);
+            CHECK (findVersions (longPart.part, take, kVersionCost).empty());
+            const auto v = findWithLadder (longPart, take, take, 0.0, true, &rung);
+            CHECK (v.size() == 1 && rung[0] == 0 && near (v[0], 25.0, 25.0));
+            Fingerprint take2; played (take2, other, 0.0, 120.0, 1.0, 0.85);
+            CHECK (findWithLadder (longPart, take2, take2).empty());
+        }
+    } ();
+
     std::printf (failures == 0 ? "\nALL TESTS PASSED\n" : "\n%d FAILURE(S)\n", failures);
     return failures == 0 ? 0 : 1;
 }

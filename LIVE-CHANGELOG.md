@@ -8,6 +8,14 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.83
+Built 31 December 2026 (the conversation for both programs), with fermata 4.13.0. Nothing of fermata:Live's own changed.
+
+- **Shared:** `src/core/TakeMatch.h` has new inline functions for fermata's Find other versions (a marked part looked for with ten
+  seconds of the music either side). fermata:Live calls none of them.
+- The tests: the core tests pass. The compatibility check and fermata:Live's own check were not run for this build (last run on
+  0.10.81).
+
 ## 0.10.82
 Built 31 December 2026 (the conversation for both programs), with fermata 4.12.0. Nothing of fermata:Live's own changed.
 
