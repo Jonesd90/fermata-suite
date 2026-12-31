@@ -8,6 +8,17 @@ fermata:Live is the live-concert recorder that goes with fermata (see `docs/LIVE
 
 A line that starts with **Shared:** is a change to the code fermata shares (see `COMPATIBILITY.md`), so fermata's next build mentions it too.
 
+## 0.10.81
+Built 31 December 2026 (the conversation for both programs), with fermata 4.11.0. Nothing of fermata:Live's own changed.
+
+- **Shared:** the audio engine (`src/core/AudioEngine.h` / `.cpp`) now measures the time between the driver's calls and counts the
+  calls that come late and the blocks that take over 60 % of their time, for fermata's log and its new CPU cores monitor.
+  fermata:Live does not read them; what it adds to the device's callback is one clock comparison and a few atomic counters.
+- **Shared:** `src/core/CoreReservation.h` (a role held by hand: `coreRoleHeld`, `coresWhyHeld`, `CoresWhy::held`),
+  `src/core/Workers.h` and `src/core/SpectralPicture.h` (the spectrogram pictures counted and timed), `src/ui/FitLayout.h` (a
+  dialog lets the mouse through to a window marked for it; fermata:Live marks none). Nothing of these is used by fermata:Live.
+- The tests: the compatibility check and fermata:Live's own check pass.
+
 ## 0.10.80
 Built 31 December 2026 (the conversation for both programs), with fermata 4.10.2. Nothing of fermata:Live's own changed.
 

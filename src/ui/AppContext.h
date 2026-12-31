@@ -405,6 +405,29 @@ public:
     /** 4.10.0, for the CPU cores window: the late blocks since Fermata started and in each of the last 60 seconds, and the log's line about
         the latest one ("" when there has been none). Message thread (tickLoad). */
     int lateSession = 0, lateRecent[60] = {}, lateRecentAt = 0;
+    /** 4.11.0, for the CPU cores monitor: the driver's late calls and the blocks that came near (AudioEngine::LoadStats) in each of the last
+        60 seconds, and the highest load of a block in each of the last ten. */
+    int lateCallsSession = 0, lateCallsRecent[60] = {}, slowRecent[60] = {}, peakRecentAt = 0;
+    float peakRecent[10] = {};
+    int lateCallsLastMinute() const { int n = 0; for (int v : lateCallsRecent) n += v; return n; }
+    int slowLastMinute() const { int n = 0; for (int v : slowRecent) n += v; return n; }
+    float peakLastTenSeconds() const { float p = 0.0f; for (float v : peakRecent) p = juce::jmax (p, v); return p; }
+    /** 4.11.0: the role held by hand in the CPU cores monitor (a CoreRole's number), or kHoldNone: the program chooses. Never kept from one
+        run of the program to the next. setHeldRole says it to the reservation at once. */
+    int heldRole = kHoldNone;
+    void setHeldRole (int role)
+    {
+        const int was = heldRole;
+        heldRole = role >= 0 && role <= 2 ? role : kHoldNone;
+        if (heldRole != was)                                                       // (said in the log every time: a held role explains the lines after it)
+            juce::Logger::writeToLog (heldRole == kHoldNone ? juce::String ("CPU cores monitor: Auto - the program chooses the role again.")
+                                      : "CPU cores monitor: role held by hand: " + juce::String (heldRole == (int) CoreRole::recording ? "1 recording" : heldRole == (int) CoreRole::playing ? "2 playing" : "3 editing")
+                                        + " (a take that records or an armed track is still the recording role).");
+        updateCoreHold();
+    }
+    /** 4.11.0: the CPU cores window (a window of the program's like any other - it no longer blocks them) and the small monitor that floats
+        over everything. Set by the application. */
+    std::function<void()> showCpuCores, showCpuMonitor;
     juce::String lastLateLine;
     int lateLastMinute() const { int n = 0; for (int v : lateRecent) n += v; return n; }
     /** Heavy work about to start: false when Rec mode is off (go ahead now). While it is on, true - and the person is asked whether to switch Rec off
@@ -756,6 +779,7 @@ private:
     AudioEngine::LoadStats minuteLoad;                // gathered for the next log line
     int minuteSeconds = 0;
     int lateListed = 0, lateUnlisted = 0;             // 4.5.1: the late blocks said in the log this minute, and those only counted
+    int slowListed = 0, callsListed = 0;              // 4.11.0: the slow blocks and late calls said this minute
     bool loadWasRecording = false;
     void tickLoad();
     /** 3.53.0: every insert slot of the project - the strips' and the buses', of every mixer - with the name of its channel, its mixer and the

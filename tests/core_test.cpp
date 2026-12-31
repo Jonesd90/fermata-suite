@@ -23196,8 +23196,25 @@ int main()
             }
             CHECK (sp->calls.load() == 5);
             int dropped = -1;
-            const auto late = e.takeLateBlocks (&dropped);
+            const auto all = e.takeLateBlocks (&dropped);
+            // (4.11.0: the same queue carries the driver's late calls and the blocks that came near - here, the call after the 180 ms block)
+            std::vector<AudioEngine::LateBlock> late, calls;
+            for (auto& b : all) (b.kind == AudioEngine::LateBlock::kLate ? late : calls).push_back (b);
             CHECK (! late.empty() && late.size() <= 5 && dropped == 0);
+            {
+                int afterTheSlowOne = 0;
+                for (auto& b : calls)
+                {
+                    CHECK (b.kind == AudioEngine::LateBlock::kLateCall || b.kind == AudioEngine::LateBlock::kSlow);
+                    if (b.kind != AudioEngine::LateBlock::kLateCall || b.prevBusy < 170.0f) continue;
+                    ++afterTheSlowOne;
+                    CHECK (b.gap >= b.prevBusy - 1.0f && b.gap > 1.5f * b.span && std::abs (b.span - 85.33f) < 0.1f);
+                    const auto t = AudioEngine::describeLateBlock (b, "12:00:01", {}, {});
+                    CHECK (t.startsWith ("Late call at 12:00:01 (nothing playing): the driver called ") && t.contains (" after its call before, where 85.3 ms is due (")
+                           && t.contains ("-> That block was late itself: the driver could not call sooner."));
+                }
+                CHECK (afterTheSlowOne == 1);                                                    // (the block that took 180 ms kept the next call waiting)
+            }
             int found = 0;
             for (auto& b : late)
             {
@@ -23214,7 +23231,54 @@ int main()
             }
             CHECK (found == 1);
             CHECK (e.takeLateBlocks().empty());                                                  // read once
-            CHECK (e.takeLoadStats().late == (int) late.size());                                 // (the minute's count is the same blocks)
+            {
+                const auto st = e.takeLoadStats();
+                CHECK (st.late == (int) late.size());                                            // (the minute's count is the same blocks)
+                CHECK (st.lateCalls >= 1 && st.worstGap >= 150.0f);                              // (4.11.0: and the call after the long block came late - over 150% of a block)
+            }
+            // ---- 4.11.0: a block that comes NEAR (60 ms of its 85) is counted and said, as a slow block - not as a late one; and a call of the
+            // driver that comes late with nothing of Fermata's before it (the device's thread kept waiting) says that it was not Fermata's block
+            {
+                sp->calls = 0; sp->slowAt = 2; sp->ms = 60;
+                for (int b = 0; b < 3; ++b) e.audioDeviceIOCallbackWithContext (in, 1, out, 2, 4096, ctx);
+                const auto nearOnes = e.takeLateBlocks();
+                const auto st = e.takeLoadStats();
+                int slow = 0, lateByLoad = 0;
+                for (auto& b : nearOnes)
+                {
+                    if (b.kind == AudioEngine::LateBlock::kLate) { ++lateByLoad; continue; }      // (a machine so busy that 60 ms became 85: then it is a late block, rightly)
+                    if (b.kind != AudioEngine::LateBlock::kSlow) continue;
+                    ++slow;
+                    CHECK (b.busy > 0.6f * b.span && b.busy <= b.span && b.worst >= 55.0f && b.worstSlot == (const void*) &main->slots[0]);
+                    const auto t = AudioEngine::describeLateBlock (b, "12:00:02", mix->name, "\"Slow\" on Main");
+                    CHECK (t.startsWith ("Slow block at 12:00:02 (nothing playing): it took ") && t.contains (" of the 85.3 ms it lasts (") && t.contains ("%) - not late, but near.")
+                           && t.contains ("-> Most of it is ONE PLUG-IN: \"Slow\" on Main."));
+                }
+                if (slow + lateByLoad != 1) std::printf ("  4.11.0: the block of 60 ms gave %d slow and %d late record(s)\n", slow, lateByLoad);
+                CHECK (slow + lateByLoad == 1);
+                CHECK (st.slow == slow && st.late == lateByLoad);
+                // the device's thread kept waiting 200 ms between two calls, the blocks themselves quick
+                sp->slowAt = -1;
+                e.audioDeviceIOCallbackWithContext (in, 1, out, 2, 4096, ctx);
+                (void) e.takeLateBlocks(); (void) e.takeLoadStats();
+                juce::Thread::sleep (200);
+                e.audioDeviceIOCallbackWithContext (in, 1, out, 2, 4096, ctx);
+                const auto after = e.takeLateBlocks();
+                const auto st2 = e.takeLoadStats();
+                CHECK (st2.lateCalls == 1 && st2.worstGap >= 230.0f && st2.late == 0);
+                int said = 0;
+                for (auto& b : after)
+                {
+                    if (b.kind != AudioEngine::LateBlock::kLateCall) continue;
+                    ++said;
+                    CHECK (b.gap >= 200.0f && b.prevBusy < 40.0f);
+                    const auto t = AudioEngine::describeLateBlock (b, "12:00:03", {}, {});
+                    CHECK (t.contains ("The block before it took ") && t.contains ("-> Not for the length of Fermata's own block: the driver's thread was kept waiting before it called"));
+                    CHECK (t.contains ("Fermata's own background work then: none."));
+                }
+                CHECK (said == 1);
+                (void) e.takeLateBlocks(); (void) e.takeLoadStats();
+            }
             // outside the device's callback nothing is timed and nothing is kept: process() called as an offline render calls it
             sp->calls = 0; sp->slowAt = 2; sp->ms = 120;
             for (int b = 0; b < 3; ++b) e.process (in, 1, out, 2, 4096);
@@ -23229,7 +23293,7 @@ int main()
         }
     } ();
 
-    SECTION ("4.10.0 the roles of the CPU cores: recording, playing, editing - when the cores are the audio's, how much of the rest the background work has; what was at work beside a late block; the whole-edit picture built side by side");
+    SECTION ("4.10.0 the roles of the CPU cores: recording, playing, editing - when the cores are the audio's, how much of the rest the background work has; what was at work beside a late block; the whole-edit picture built side by side (4.11.0: a role held by hand, slow blocks and late calls, the pictures counted)");
     TEST_PART {
         using S = CoreReservationSettings;
         const int always = S::kAlways, armed = S::kArmed, recm = S::kRecMode;
@@ -23289,6 +23353,52 @@ int main()
             cr.setRole (CoreRole::recording); CHECK (cr.role() == CoreRole::recording && cr.workSharePercent() == 100);
             cr.setRole (CoreRole::working);   CHECK (cr.role() == CoreRole::working);
             if (! cr.supported()) { CHECK (cr.processorBusy().empty() && cr.plannedAudioCores().empty()); }
+        }
+        // ---- 4.11.0: a role held by hand (the CPU cores monitor). It is the role - except that recording is never taken away - and it says
+        // whether the cores are needed
+        {
+            const int none = kHoldNone, hRec = (int) CoreRole::recording, hPlay = (int) CoreRole::playing, hEdit = (int) CoreRole::working;
+            CHECK (coreRoleHeld (CoreRole::working, none) == CoreRole::working && coreRoleHeld (CoreRole::playing, none) == CoreRole::playing);
+            CHECK (coreRoleHeld (CoreRole::working, hRec) == CoreRole::recording && coreRoleHeld (CoreRole::playing, hRec) == CoreRole::recording);      // "force it into record CPU profile"
+            CHECK (coreRoleHeld (CoreRole::working, hPlay) == CoreRole::playing && coreRoleHeld (CoreRole::playing, hEdit) == CoreRole::working);
+            CHECK (coreRoleHeld (CoreRole::recording, hEdit) == CoreRole::recording && coreRoleHeld (CoreRole::recording, hPlay) == CoreRole::recording);  // a recording keeps its role
+            CHECK (coreRoleHeld (CoreRole::playing, 7) == CoreRole::playing && coreRoleHeld (CoreRole::playing, -5) == CoreRole::playing);                // (nonsense: the program chooses)
+            CHECK (coresWhyHeld (CoresWhy::none, CoreRole::working, hRec) == CoresWhy::held && coresWhyHeld (CoresWhy::none, CoreRole::working, hPlay) == CoresWhy::held);
+            CHECK (coresWhyHeld (CoresWhy::playing, CoreRole::playing, hEdit) == CoresWhy::none);                  // editing held while it plays: the cores are given back
+            CHECK (coresWhyHeld (CoresWhy::playing, CoreRole::playing, hRec) == CoresWhy::held && coresWhyHeld (CoresWhy::none, CoreRole::working, hEdit) == CoresWhy::none);
+            CHECK (coresWhyHeld (CoresWhy::armed, CoreRole::recording, hEdit) == CoresWhy::armed && coresWhyHeld (CoresWhy::recording, CoreRole::recording, hPlay) == CoresWhy::recording);
+            CHECK (coresWhyHeld (CoresWhy::always, CoreRole::working, hEdit) == CoresWhy::always && coresWhyHeld (CoresWhy::always, CoreRole::playing, hRec) == CoresWhy::always);      // kept all the time: still kept
+            CHECK (coresWhyHeld (CoresWhy::playing, CoreRole::playing, none) == CoresWhy::playing && coresWhyHeld (CoresWhy::none, CoreRole::working, none) == CoresWhy::none);
+            CoreReservationSettings s;                                                            // the work's share goes by the held role
+            CHECK (coreWorkShare (s, coreRoleHeld (CoreRole::working, hRec), true) == 50 && coreWorkShare (s, coreRoleHeld (CoreRole::playing, hEdit), true) == 100);
+        }
+        // ---- 4.11.0: the pictures made, counted for the minute's line
+        {
+            (void) workers::takePictureStats();
+            workers::notePicture (17, 310); workers::notePicture (9, 120); workers::notePicture (23, 90);
+            const auto ps = workers::takePictureStats();
+            CHECK (ps.made == 3 && ps.mostThreads == 23 && ps.longestMs == 310);
+            const auto none = workers::takePictureStats();
+            CHECK (none.made == 0 && none.mostThreads == 0 && none.longestMs == 0);
+        }
+        // ---- 4.11.0: the lines for a slow block and a late call, by hand
+        {
+            AudioEngine::LateBlock b;
+            b.kind = AudioEngine::LateBlock::kSlow;
+            b.busy = 8.6f; b.span = 10.7f; b.playSeconds = 64.2; b.jobs = 1; b.mix = 8.2f; b.slowMix = 8.2f; b.plug = 7.6f; b.worst = 3.9f; b.pull = 0.2f;
+            b.keptProcessors = 6; b.role = (int) CoreRole::playing; b.workThreads = 17; b.workWhat = "a spectrogram picture";
+            auto t = AudioEngine::describeLateBlock (b, "00:40:12", "Edit 1", "\"Verb\" on Send");
+            CHECK (t.startsWith ("Slow block at 00:40:12 (1:04.2 into the playback): it took 8.6 ms of the 10.7 ms it lasts (80%) - not late, but near. The mixers 8.2 ms (\"Edit 1\")."));
+            CHECK (t.endsWith ("Fermata's own background work then: a spectrogram picture, on 17 threads. CPU cores: 6 processors kept for the audio (playing)."));
+            b.kind = AudioEngine::LateBlock::kLateCall; b.gap = 17.3f; b.prevBusy = 2.1f; b.busy = 2.4f;
+            t = AudioEngine::describeLateBlock (b, "00:40:13", "Edit 1", "\"Verb\" on Send");
+            CHECK (t.startsWith ("Late call at 00:40:13 (1:04.2 into the playback): the driver called 17.3 ms after its call before, where 10.7 ms is due (6.6 ms late). The block before it took 2.1 ms. "
+                                 "-> Not for the length of Fermata's own block: the driver's thread was kept waiting before it called"));
+            CHECK (! t.contains ("The mixers") && t.endsWith ("CPU cores: 6 processors kept for the audio (playing)."));
+            b.prevBusy = 14.0f;
+            t = AudioEngine::describeLateBlock (b, "00:40:13", "Edit 1", "\"Verb\" on Send");
+            CHECK (t.contains ("The block before it took 14.0 ms. -> That block was late itself: the driver could not call sooner."));
+            AudioEngine::LoadStats st; CHECK (st.slow == 0 && st.lateCalls == 0 && st.worstGap == 0.0f);
         }
         // ---- the late block's line says what it had for company
         {

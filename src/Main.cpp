@@ -33,6 +33,7 @@
 #include "ui/TempoMapWindow.h"
 #include "ui/AlignWindow.h"
 #include "ui/CpuCoresPanel.h"
+#include "ui/CpuCoresMonitor.h"
 #include "ui/PluginManager.h"
 #include "ui/HotKeysWindow.h"
 #include "ui/HelpWindow.h"
@@ -417,6 +418,14 @@ public:
         surface = std::make_unique<SurfaceController> (*ctx);
         ctx->surface = surface.get();
         ctx->showAudioSettings = [this] { openAudioSettings(); };
+        // 4.11.0: the CPU cores window is a window like the others (it was a dialog, which held every other window still), and the small monitor
+        // that floats over everything
+        ctx->showCpuCores = [this] { showWindow ("cpucores", "CPU cores", [this] { return new CpuCoresPanel (*ctx); }); };
+        ctx->showCpuMonitor = [this]
+        {
+            if (cpuMonitor != nullptr) { cpuMonitor->bringBack(); return; }
+            cpuMonitor = std::make_unique<CpuCoresMonitor> (*ctx, [this] { juce::MessageManager::callAsync ([this] { cpuMonitor.reset(); }); });
+        };
         ctx->showMedia = [this] { openMedia(); };
         ctx->showMastering = [this] { showWindow ("mastering", "Exports", [this] { return new MasteringComponent (*ctx); }); };       // (3.76.0: the Exports window; its key and its code keep the old name)
         ctx->showMasteringNow = [this]                                      // 3.76.0: the top row's Mastering - the spectrogram window
@@ -613,6 +622,9 @@ public:
             mainWindow->setBounds (mainWindow->getBounds().constrainedWithin (area));
         }
         mainWindow->setVisible (true);
+        // (4.11.0: the CPU cores monitor comes back when it was open the last time the program closed)
+        if (ctx != nullptr && ctx->props.getUserSettings()->getBoolValue ("cpuMonitorOpen", false))
+            juce::Timer::callAfterDelay (1500, [this] { if (ctx != nullptr && ctx->showCpuMonitor && mainWindow != nullptr) ctx->showCpuMonitor(); });
         mainWindow->setFullScreen (true);                              // opens maximised every time (the title bar and the taskbar still show); the size above is what "Restore" goes back to
         place::Tracker::get().start (mainWindow.get());                // 3.64.0: every window and box from now on opens over the window you clicked in (WindowPlace.h)
         if (splash != nullptr)
@@ -666,6 +678,11 @@ public:
         // (Only DialogWindows: those are always "deleted when dismissed", so nothing else owns them.)
         for (int i = juce::ModalComponentManager::getInstance()->getNumModalComponents(); --i >= 0;)
             if (auto* dw = dynamic_cast<juce::DialogWindow*> (juce::ModalComponentManager::getInstance()->getModalComponent (i))) delete dw;
+        if (cpuMonitor != nullptr)                                                // (4.11.0: gone before the AppContext; open again at the next start)
+        {
+            cpuMonitor.reset();
+            if (ctx) ctx->props.getUserSettings()->setValue ("cpuMonitorOpen", true);
+        }
         closing::step ("tool windows closed");
         rxWatcher.reset();                                                        // (it looks at the project: gone before the project is)
         if (ctx) ctx->surface = nullptr;
@@ -1462,6 +1479,7 @@ private:
    #endif
     std::unique_ptr<ToolWindow::FocusKeeper> focusKeeper;
     std::map<juce::String, std::unique_ptr<ToolWindow>> windows;
+    std::unique_ptr<CpuCoresMonitor> cpuMonitor;                                  // 4.11.0
     std::unique_ptr<StayOnTop> bridgeTop;                    // keeps the meter bridge in front of everything (see StayOnTop)
     std::unique_ptr<StayOnTop> recMonTop;                    // the same for the Recording monitor (3.2.0)
     std::unique_ptr<juce::Timer> rxWatcher;                  // 3.22.0 / 3.24.0: the once-a-second look for files saved in a linked program (rxlink::makeWatcher)

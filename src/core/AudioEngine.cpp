@@ -118,6 +118,7 @@ AudioEngine::~AudioEngine()
 // ------------------------------------------------------------------ device
 void AudioEngine::audioDeviceAboutToStart (juce::AudioIODevice* d)
 {
+    callClockReset.store (true);                                 // (4.11.0: the first call of a device that starts has no call before it)
     deviceInputs  = d->getActiveInputChannels().countNumberOfSetBits();
     deviceOutputs = d->getActiveOutputChannels().countNumberOfSetBits();
     juce::Logger::writeToLog ("Engine: device starting - " + d->getTypeName() + " / " + d->getName() + ", "
@@ -248,12 +249,17 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
     blk = BlockTimes();                                        // 4.5.1: where this block's time goes (see LateBlock)
     timingBlock.store (true, std::memory_order_relaxed);
     const auto t0 = juce::Time::getHighResolutionTicks();
+    // 4.11.0: when the driver called last (for "late calls": LateBlock::kLateCall)
+    const auto prevCall = callClockReset.exchange (false, std::memory_order_relaxed) || lastCallSamples != numSamples ? (juce::int64) 0 : lastCallTicks;
+    const float prevBusyMs = lastBusyMs;
+    lastCallTicks = t0; lastCallSamples = numSamples;
     deviceBlock (in, numIn, out, numOut, numSamples);
     timingBlock.store (false, std::memory_order_relaxed);
     // the load meter: time spent here as a share of how long the block lasts (at the device's rate: with the converter the engine's blocks are longer)
     const double busy = juce::Time::highResolutionTicksToSeconds (juce::Time::getHighResolutionTicks() - t0);
     const double devRate = deviceRateNow.load (std::memory_order_relaxed);
     const double span = devRate > 0.0 ? (double) numSamples / devRate : 0.0;
+    lastBusyMs = (float) (busy * 1000.0);
     if (span > 0.0)
     {
         const float pct = (float) (100.0 * busy / span);
@@ -261,43 +267,92 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
         loadSpan.store (loadSpan.load (std::memory_order_relaxed) + span, std::memory_order_relaxed);
         if (pct > loadPeakPct.load (std::memory_order_relaxed)) loadPeakPct.store (pct, std::memory_order_relaxed);
         loadBlocks.fetch_add (1, std::memory_order_relaxed);
+        const auto second = juce::Time::getHighResolutionTicksPerSecond();
+        // 4.11.0: the driver's call itself - how long after the one before. Counted every time; said (a record for the log) once a second at
+        // most, or when it is worse than the last one said by a tenth of a block.
+        if (prevCall != 0)
+        {
+            const double gap = juce::Time::highResolutionTicksToSeconds (t0 - prevCall);
+            const float gapPct = (float) (100.0 * gap / span);
+            if (gapPct > loadGapPct.load (std::memory_order_relaxed)) loadGapPct.store (gapPct, std::memory_order_relaxed);
+            if (gap > span * kLateCall)
+            {
+                loadLateCalls.fetch_add (1, std::memory_order_relaxed);
+                if (t0 - lastLateCallTicks > second || gapPct > lastLateCallPct + 10.0f)
+                {
+                    lastLateCallTicks = t0; lastLateCallPct = gapPct;
+                    recordBlock (LateBlock::kLateCall, t0, busy, span, gap, prevBusyMs, reserved);
+                }
+            }
+        }
         if (busy > span)
         {
             loadLate.fetch_add (1, std::memory_order_relaxed); noteLateBlock();
-            // 4.5.1: and why - kept for the log (takeLateBlocks). Nothing here allocates or locks.
-            int s1, z1, s2, z2;
-            lateFifo.prepareToWrite (1, s1, z1, s2, z2);
-            if (z1 < 1) lateDropped.fetch_add (1, std::memory_order_relaxed);
-            else
+            recordBlock (LateBlock::kLate, t0, busy, span, 0.0, prevBusyMs, reserved);       // 4.5.1: and why - kept for the log (takeLateBlocks)
+        }
+        else if (busy > span * kSlowBlock)                                                   // 4.11.0: near enough - counted, and said like a late call
+        {
+            loadSlow.fetch_add (1, std::memory_order_relaxed);
+            if (t0 - lastSlowTicks > second || pct > lastSlowPct + 10.0f)
             {
-                const double perTick = 1000.0 / (double) juce::Time::getHighResolutionTicksPerSecond();
-                auto& r = lateRecs[s1];
-                r.ticks = t0;
-                auto* p = playback.load (std::memory_order_relaxed);
-                r.playSeconds = p != nullptr ? p->getPositionSeconds() : -1.0;
-                r.busy = (float) (busy * 1000.0); r.span = (float) (span * 1000.0);
-                r.pull = (float) ((double) blk.pull * perTick); r.mix = (float) ((double) blk.mix * perTick); r.wait = (float) ((double) blk.wait * perTick);
-                r.slowMix = (float) ((double) blk.slowMix * perTick); r.plug = (float) ((double) blk.plug * perTick); r.worst = (float) ((double) blk.worst * perTick);
-                r.jobs = blk.jobs; r.sideBySide = blk.sideBySide; r.slowMixer = blk.slowMixer; r.worstSlot = blk.worstSlot;
-                r.workThreads = workers::busyThreads(); r.workWhat = workers::busyWhat();              // (4.10.0: atomics, nothing else)
-                r.keptProcessors = reserved; r.role = (int) cores.role();
-                lateFifo.finishedWrite (1);
+                lastSlowTicks = t0; lastSlowPct = pct;
+                recordBlock (LateBlock::kSlow, t0, busy, span, 0.0, prevBusyMs, reserved);
             }
         }
     }
 }
 
+/** A record of this block for the log (takeLateBlocks): where its time went (blk) and what it had for company. The audio thread: nothing here
+    allocates or locks. */
+void AudioEngine::recordBlock (int kind, juce::int64 t0, double busy, double span, double gap, float prevBusyMs, int reserved) noexcept
+{
+    int s1, z1, s2, z2;
+    lateFifo.prepareToWrite (1, s1, z1, s2, z2);
+    if (z1 < 1) { if (kind == LateBlock::kLate) lateDropped.fetch_add (1, std::memory_order_relaxed); return; }
+    const double perTick = 1000.0 / (double) juce::Time::getHighResolutionTicksPerSecond();
+    auto& r = lateRecs[s1];
+    r.ticks = t0;
+    auto* p = playback.load (std::memory_order_relaxed);
+    r.playSeconds = p != nullptr ? p->getPositionSeconds() : -1.0;
+    r.busy = (float) (busy * 1000.0); r.span = (float) (span * 1000.0);
+    r.pull = (float) ((double) blk.pull * perTick); r.mix = (float) ((double) blk.mix * perTick); r.wait = (float) ((double) blk.wait * perTick);
+    r.slowMix = (float) ((double) blk.slowMix * perTick); r.plug = (float) ((double) blk.plug * perTick); r.worst = (float) ((double) blk.worst * perTick);
+    r.jobs = blk.jobs; r.sideBySide = blk.sideBySide; r.slowMixer = blk.slowMixer; r.worstSlot = blk.worstSlot;
+    r.workThreads = workers::busyThreads(); r.workWhat = workers::busyWhat();              // (4.10.0: atomics, nothing else)
+    r.keptProcessors = reserved; r.role = (int) CoreReservation::get().role();
+    r.kind = kind; r.gap = (float) (gap * 1000.0); r.prevBusy = prevBusyMs;
+    lateFifo.finishedWrite (1);
+}
+
 juce::String AudioEngine::describeLateBlock (const LateBlock& b, const juce::String& when, const juce::String& mixerName, const juce::String& plugName)
 {
     auto ms = [] (float v) { return juce::String (v, 1) + " ms"; };
-    juce::String t = "Late block at " + when;
+    const auto company = [&b] () -> juce::String                 // 4.10.0: what else of Fermata's was at work, and the cores
+    {
+        if (b.keptProcessors < 0) return {};
+        juce::String c = " Fermata's own background work then: ";
+        if (b.workThreads > 0) c << (b.workWhat != nullptr ? b.workWhat : "a fix tool's work") << ", on " << b.workThreads << (b.workThreads == 1 ? " thread" : " threads");
+        else c << "none";
+        c << ". CPU cores: " << (b.keptProcessors > 0 ? juce::String (b.keptProcessors) + " processors kept for the audio" : juce::String ("none kept for the audio"))
+          << " (" << (b.role == (int) CoreRole::recording ? "recording" : b.role == (int) CoreRole::playing ? "playing" : "editing") << ").";
+        return c;
+    };
+    juce::String t = (b.kind == LateBlock::kLateCall ? "Late call at " : b.kind == LateBlock::kSlow ? "Slow block at " : "Late block at ") + when;
     if (b.playSeconds >= 0.0)
     {
         const int whole = (int) b.playSeconds;
         t << " (" << whole / 60 << ":" << juce::String (whole % 60).paddedLeft ('0', 2) << "." << (int) ((b.playSeconds - (double) whole) * 10.0) << " into the playback)";
     }
     else t << " (nothing playing)";
-    t << ": it took " << ms (b.busy) << " and lasts " << ms (b.span) << ".";
+    if (b.kind == LateBlock::kLateCall)                          // 4.11.0: the driver called late - nothing about where this block's time went
+    {
+        t << ": the driver called " << ms (b.gap) << " after its call before, where " << ms (b.span) << " is due (" << ms (b.gap - b.span) << " late). The block before it took " << ms (b.prevBusy) << ".";
+        if (b.prevBusy > b.span) t << " -> That block was late itself: the driver could not call sooner.";
+        else t << " -> Not for the length of Fermata's own block: the driver's thread was kept waiting before it called (by Windows, by another program, or by Fermata's other work), or the driver itself was late.";
+        return t + company();
+    }
+    if (b.kind == LateBlock::kSlow) t << ": it took " << ms (b.busy) << " of the " << ms (b.span) << " it lasts (" << juce::roundToInt (100.0f * b.busy / juce::jmax (0.001f, b.span)) << "%) - not late, but near.";
+    else t << ": it took " << ms (b.busy) << " and lasts " << ms (b.span) << ".";
     if (b.jobs > 0)
     {
         t << " The mixers " << ms (b.mix);
@@ -320,15 +375,7 @@ juce::String AudioEngine::describeLateBlock (const LateBlock& b, const juce::Str
     else if (b.mix >= 0.7f * busy)                           t << " -> The mixers took the time but their plug-ins did not: fermata's own mixing, or the thread running a mixer was held up (its processor given to something else for a moment).";
     else if (b.pull >= 0.5f * busy)                          t << " -> Most of it went on fetching the playback's audio.";
     else                                                     t << " -> Most of it is OUTSIDE the mixers and the playback: the audio thread itself was held up, or the work before the mixers (the inputs, a recording).";
-    if (b.keptProcessors >= 0)                               // 4.10.0: the company it had
-    {
-        t << " Fermata's own background work then: ";
-        if (b.workThreads > 0) t << (b.workWhat != nullptr ? b.workWhat : "a fix tool's work") << ", on " << b.workThreads << (b.workThreads == 1 ? " thread" : " threads");
-        else t << "none";
-        t << ". CPU cores: " << (b.keptProcessors > 0 ? juce::String (b.keptProcessors) + " processors kept for the audio" : juce::String ("none kept for the audio"))
-          << " (" << (b.role == (int) CoreRole::recording ? "recording" : b.role == (int) CoreRole::playing ? "playing" : "editing") << ").";
-    }
-    return t;
+    return t + company();
 }
 
 std::vector<AudioEngine::LateBlock> AudioEngine::takeLateBlocks (int* dropped)
@@ -406,6 +453,7 @@ AudioEngine::LoadStats AudioEngine::takeLoadStats() noexcept
     st.average = span > 0.0 ? (float) (100.0 * busy / span) : 0.0f;
     st.peak = loadPeakPct.exchange (0.0f);
     st.blocks = loadBlocks.exchange (0); st.late = loadLate.exchange (0);
+    st.slow = loadSlow.exchange (0); st.lateCalls = loadLateCalls.exchange (0); st.worstGap = loadGapPct.exchange (0.0f);      // (4.11.0)
     st.recordBufferPeak = recBufPeakPct.exchange (0.0f);
     return st;
 }

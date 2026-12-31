@@ -1134,6 +1134,9 @@ void AppContext::tickLoad()
     lastLoad = engine.takeLoadStats();
     lateSession += lastLoad.late;                                                  // (4.10.0: for the CPU cores window)
     lateRecent[lateRecentAt = (lateRecentAt + 1) % 60] = lastLoad.late;
+    lateCallsSession += lastLoad.lateCalls;                                        // (4.11.0: late calls, slow blocks, the last ten seconds' peak - for the monitor)
+    lateCallsRecent[lateRecentAt] = lastLoad.lateCalls; slowRecent[lateRecentAt] = lastLoad.slow;
+    peakRecent[peakRecentAt = (peakRecentAt + 1) % 10] = lastLoad.peak;
     // 4.5.1 (asked for on 29 December 2026): every late block, and where its time went, as a line of its own - at most ten a minute, the rest counted
     {
         int dropped = 0;
@@ -1142,8 +1145,10 @@ void AppContext::tickLoad()
         const auto nowTicks = juce::Time::getHighResolutionTicks(); const auto now = juce::Time::getCurrentTime();
         for (auto& b : late)
         {
-            if (lateListed >= 10) { ++lateUnlisted; continue; }
-            ++lateListed;
+            // (4.11.0: slow blocks and late calls are lines too - four and six a minute at most; the minute's line has their numbers)
+            if (b.kind == AudioEngine::LateBlock::kSlow)     { if (slowListed >= 4) continue; ++slowListed; }
+            else if (b.kind == AudioEngine::LateBlock::kLateCall) { if (callsListed >= 6) continue; ++callsListed; }
+            else { if (lateListed >= 10) { ++lateUnlisted; continue; } ++lateListed; }
             const auto when = now - juce::RelativeTime (juce::Time::highResolutionTicksToSeconds (nowTicks - b.ticks));
             juce::String mixerName, plugName;
             for (auto& m : project.mixers) if (m != nullptr && (const void*) m.get() == b.slowMixer) mixerName = m->name;
@@ -1154,18 +1159,20 @@ void AppContext::tickLoad()
                     plugName = "\"" + s.getName() + "\" on " + channel + " (" + m.name + ")";
                     return true;
                 });
-            lastLateLine = AudioEngine::describeLateBlock (b, when.formatted ("%H:%M:%S"), mixerName, plugName);      // (4.10.0: kept for the CPU cores window)
-            juce::Logger::writeToLog (lastLateLine);
+            const auto line = AudioEngine::describeLateBlock (b, when.formatted ("%H:%M:%S"), mixerName, plugName);
+            if (b.kind == AudioEngine::LateBlock::kLate) lastLateLine = line;      // (4.10.0: kept for the CPU cores window)
+            juce::Logger::writeToLog (line);
         }
     }
     quietSeconds = engine.isRunning() && lastLoad.blocks == 0 ? quietSeconds + 1 : 0;      // (the main window's status line says so while recording: 3.1.5)
-    if (! engine.isRunning() || lastLoad.blocks == 0) { minuteSeconds = 0; minuteLoad = {}; lateListed = 0; lateUnlisted = 0; return; }
+    if (! engine.isRunning() || lastLoad.blocks == 0) { minuteSeconds = 0; minuteLoad = {}; lateListed = 0; lateUnlisted = 0; slowListed = 0; callsListed = 0; return; }
     // gather the minute: the average is weighted by blocks, the peaks are the highest
     const int nb = minuteLoad.blocks + lastLoad.blocks;
     minuteLoad.average = nb > 0 ? (minuteLoad.average * (float) minuteLoad.blocks + lastLoad.average * (float) lastLoad.blocks) / (float) nb : 0.0f;
     minuteLoad.blocks = nb;
     minuteLoad.peak = juce::jmax (minuteLoad.peak, lastLoad.peak);
     minuteLoad.late += lastLoad.late;
+    minuteLoad.slow += lastLoad.slow; minuteLoad.lateCalls += lastLoad.lateCalls; minuteLoad.worstGap = juce::jmax (minuteLoad.worstGap, lastLoad.worstGap);      // (4.11.0)
     minuteLoad.recordBufferPeak = juce::jmax (minuteLoad.recordBufferPeak, lastLoad.recordBufferPeak);
     const bool rec = engine.isRecording();
     const bool takeEnded = loadWasRecording && ! rec;
@@ -1184,7 +1191,14 @@ void AppContext::tickLoad()
         if (minuteLoad.recordBufferPeak > 0.0f || rec || takeEnded) line << ", recording buffer peak " << juce::String (minuteLoad.recordBufferPeak, 1) << "% full";
         if (engine.isPlaying()) line << ", playback underruns " << engine.playbackUnderruns();
         if (lateUnlisted > 0) line << " (" << lateUnlisted << " more late blocks not listed above)";
-        lateListed = 0; lateUnlisted = 0;
+        lateListed = 0; lateUnlisted = 0; slowListed = 0; callsListed = 0;
+        // 4.11.0: the blocks that came near, the driver's calls (how many came late, and the longest wait between two as a share of a block's
+        // length - 100% is exactly on time), and the spectrogram pictures made in the minute
+        line << ", " << minuteLoad.slow << " over " << juce::roundToInt (100.0 * AudioEngine::kSlowBlock) << "%, driver calls late " << minuteLoad.lateCalls
+             << " (the longest gap " << juce::roundToInt (minuteLoad.worstGap) << "% of a block)";
+        if (const auto ps = workers::takePictureStats(); ps.made > 0)
+            line << ", " << ps.made << (ps.made == 1 ? " picture made" : " pictures made") << " (on up to " << ps.mostThreads << " threads, the longest " << ps.longestMs << " ms)";
+        if (heldRole != kHoldNone) line << ", role held: " << (heldRole == (int) CoreRole::recording ? "recording" : heldRole == (int) CoreRole::playing ? "playing" : "editing");
         if (CoreReservation::get().active()) line << ", " << CoreReservation::get().reservedLogicalProcessors() << " reserved processors";
         const auto sysNow = SystemLoad::take (true);
         if (const auto sys = SystemLoad::describe (minuteSys, sysNow, false); sys.isNotEmpty()) line << "; " << sys;
@@ -2480,11 +2494,13 @@ void AppContext::updateCoreHold (bool aboutToRecord)
     if (! playing) coresPlayed = false;
     const bool recording = aboutToRecord || engine.isRecording();
     const auto before = cr.why();
-    const auto why = coresNeededWhy (cr.when(), armed, recModeOn, recording, sessionMode(), playing, coresWhilePlaying);      // (4.2.20: Pre holds them too, and why is kept)
-    cr.setRole (coreRoleNow (cr.when(), armed, recModeOn, recording, sessionMode(), playing));
+    // 4.11.0: a role held by hand in the CPU cores monitor is the role - but recording is never taken away (coreRoleHeld)
+    const auto naturalRole = coreRoleNow (cr.when(), armed, recModeOn, recording, sessionMode(), playing);
+    const auto why = coresWhyHeld (coresNeededWhy (cr.when(), armed, recModeOn, recording, sessionMode(), playing, coresWhilePlaying), naturalRole, heldRole);      // (4.2.20: Pre holds them too, and why is kept)
+    cr.setRole (coreRoleHeld (naturalRole, heldRole));
     const bool changed = cr.setNeeded (why != CoresWhy::none, why);
     // (the log gets a line when what is in force changes - but not at every Play and Stop: the late-block lines say what was in force)
-    const auto quiet = [] (CoresWhy w) { return w == CoresWhy::none || w == CoresWhy::playing; };
+    const auto quiet = [] (CoresWhy w) { return w == CoresWhy::none || w == CoresWhy::playing; };      // (a role held or let go IS said)
     if (changed && ! (quiet (before) && quiet (why)))
         juce::Logger::writeToLog ("CPU cores: " + cr.statusText().replace ("\n", " "));
 }

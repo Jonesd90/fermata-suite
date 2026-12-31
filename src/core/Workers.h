@@ -48,6 +48,17 @@ struct Busy
     Busy (const Busy&) = delete; Busy& operator= (const Busy&) = delete;
     int n;
 };
+/** 4.11.0: the spectrogram pictures made since the last look (Noise mode's pages as it plays, the picture windows), for the log's
+    once-a-minute line: how many, on how many threads at most, and how long the longest took. Any thread. */
+inline std::atomic<int> picturesMade { 0 }, pictureMostThreads { 0 }, pictureLongestMs { 0 };
+inline void notePicture (int threads, int ms) noexcept
+{
+    picturesMade.fetch_add (1, std::memory_order_relaxed);
+    for (int cur = pictureMostThreads.load(); threads > cur && ! pictureMostThreads.compare_exchange_weak (cur, threads);) {}
+    for (int cur = pictureLongestMs.load(); ms > cur && ! pictureLongestMs.compare_exchange_weak (cur, ms);) {}
+}
+struct PictureStats { int made = 0, mostThreads = 0, longestMs = 0; };
+inline PictureStats takePictureStats() noexcept { return { picturesMade.exchange (0), pictureMostThreads.exchange (0), pictureLongestMs.exchange (0) }; }
 inline int busyThreads() noexcept { return std::max (0, busyThreadCount.load (std::memory_order_relaxed)); }
 inline const char* busyWhat() noexcept { return busyLabel.load (std::memory_order_relaxed); }
 
@@ -130,6 +141,7 @@ inline juce::String coresLine()
             : why == CoresWhy::pre ? " while Pre is on - switch Pre off and they are this work's"
             : why == CoresWhy::recording ? " while a take records"
             : why == CoresWhy::playing ? " while it plays - stop, and they are this work's"                    // (4.10.0)
+            : why == CoresWhy::held ? " while a role is held in the CPU cores monitor - Auto there gives them back"   // (4.11.0)
             : " (Project > CPU cores: they can be kept only while a track is armed or something plays)");
         if (const int share = CoreReservation::get().workSharePercent(); share < 100)                          // (4.10.0: the role's share)
             t << "; and this work has " << share << "% of the others just now (Project > CPU cores)";

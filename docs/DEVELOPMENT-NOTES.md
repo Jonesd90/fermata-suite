@@ -2620,6 +2620,69 @@ fermata's `shutdown()` and its static destructors. Our unhandled-exception filte
   right after closing the log, so the PDF reader's unload code never runs. Everything is saved and closed by then.
 (The symbols of Windows' own libraries were not available here: the reading rests on the single thread and the order of the modules.)
 
+## 4.11.0 - the CPU cores monitor, a role held by hand, late calls and slow blocks (31 December 2026, built with Fable)
+
+**Why.** 4.10.0's CPU cores window was opened with `fit::launchAsync` - a modal dialog - and its own note said to watch it beside
+Noise mode, which is a modal dialog too: neither could be used while the other was open. And a log of 4.10.1 with three cores kept
+had 0 late blocks and 0 underruns while the user heard something at a page turn ("like the sound got faster for a tiny amount"):
+the engine measured only how long ITS block takes. Two minutes had a peak block of about 80 % where 20 - 27 % was usual, with
+nothing said about them.
+
+**The monitor** (`src/ui/CpuCoresMonitor.h`): a `juce::TopLevelWindow` of 392 x 104 without a frame, added to the desktop with
+`windowIsTemporary | windowIgnoresKeyPresses`, repainted four times a second.
+- **Beside a modal dialog.** JUCE asks the dialog that is modal, for every mouse event elsewhere,
+  `canModalEventBeSentToComponent (target)`; `FittedDialog` (every dialog of the program) now answers yes when the target or one of
+  its parents has the property `"worksBesideDialogs"`. The monitor has it, and the CPU cores panel.
+- **The keyboard stays where it was.** `setMouseClickGrabsKeyboardFocus (false)` on the monitor and `setWantsKeyboardFocus (false)`
+  on its keys: on Windows JUCE then answers `MA_NOACTIVATE` to the click, so the fix tool's dialog keeps Space and its other keys.
+- **In front.** NOT `Component::setAlwaysOnTop`: `FittedDialog` makes itself always-on-top whenever
+  `juce::WindowUtils::areThereAnyAlwaysOnTopWindows()` says there is one (so that a dialog is not hidden behind a topmost tool
+  window), and every dialog would then be topmost for as long as the monitor is open. The monitor asks its PEER
+  (`getPeer()->setAlwaysOnTop (true)`), which that query does not see, and asks again every two seconds, so that it comes back in
+  front of a window made topmost after it.
+- **See-through:** `setAlpha` (85 % at first; the right-click menu: solid, 15, 30, 45 %).
+- **Its life:** owned by `Main.cpp` (`cpuMonitor`), made by `AppContext::showCpuMonitor`, closed by its x (asynchronously - the key
+  that asks is its own child). Program settings `cpuMonitorOpen`, `cpuMonitorX`, `cpuMonitorY`, `cpuMonitorAlpha`; a place that is
+  on no screen any more is not used. Open at the last close -> opened again 1.5 s after the start.
+- **The CPU cores window** goes through `Main.cpp`'s `showWindow ("cpucores", ...)` like every tool window
+  (`AppContext::showCpuCores`); `showCpuCoresPanel` falls back to the dialog only where that is not set (the off-screen check's
+  older scenes). Its Close key closes a `DocumentWindow` parent as well as a dialog.
+
+**A role held by hand.** `AppContext::heldRole` (`kHoldNone`, or a `CoreRole` as a number), set by the monitor's keys, never saved.
+`coreRoleHeld (natural, held)`: the held role - unless the natural one is recording, which nothing takes away. `coresWhyHeld
+(natural, naturalRole, held)` decides whether the cores are in force: held recording or playing -> `CoresWhy::held` (new, at the
+end of the enum); held editing -> none, i.e. the cores given back even while something plays - except "all the time", which stays.
+`updateCoreHold` applies both ten times a second; `setHeldRole` writes a line in the log whenever a role is held or let go (also when
+the cores are off), and the minute's timing line names a held role. The share of the
+background work follows the role as before (`coreWorkShare`), so "1" also puts the pictures on the recording share.
+**Nothing here acts when the cores are off:** the role is still shown, the line under it says "CPU cores off".
+
+**Late calls.** In `audioDeviceIOCallbackWithContext`, the clock read at the top (`t0`, which was there) is compared with the one
+before: a gap of more than `kLateCall` (1.5) block lengths is a late call. The first call of a device (`callClockReset`, set in
+`audioDeviceAboutToStart`) and a call with another block size than the one before are not measured. Counted every time
+(`loadLateCalls`), the longest gap of the period kept as a percentage of a block (`loadGapPct`); a RECORD for the log
+(`recordBlock`, the late block's lock-free queue) once a second at most, or when the gap is a tenth of a block worse than the last
+one said. The record carries how long the block BEFORE took (`prevBusy`): over its own length -> "That block was late itself";
+otherwise the driver's thread was kept waiting, or the driver was late - which is what an ear would hear as a jump or a
+catching-up and no "late block" could show.
+- 1.5 and not less: ASIO calls are regular to a fraction of a millisecond, but device types that hand over blocks in bursts are
+  not, and a threshold near 1 would count their ordinary rhythm. The log is capped at six such lines a minute either way; the
+  minute's line has the number and the longest gap.
+**Slow blocks.** Over `kSlowBlock` (60 %) of its length and not late: counted (`loadSlow`), and a record like a late block's - where
+the time went, which plug-in, what background work - at most once a second, four lines a minute.
+**Pictures.** `picture::render` notes itself in `workers::notePicture (threads, ms)` (three atomics); the minute's line takes and
+empties them (`takePictureStats`). So a minute's peak can be laid beside what was being drawn in it.
+**For the monitor,** `AppContext` keeps a minute of late calls and slow blocks second by second and ten seconds of peaks.
+
+**The tests** are in the core tests' section on the roles (the held role, the pictures, the two new lines word for word) and in the
+engine's late-block test, where a made-up slot that takes a set time is the slow plug-in: 180 ms in an 85 ms block (late; the call
+after it is a late call that blames the block), 60 ms (slow, not late - or late, on a machine so busy that 60 became 85, which the
+test allows), and 200 ms slept between two quick calls (a late call that does not blame Fermata's block).
+
+**Not run here:** everything Windows does with the monitor - topmost, see-through, the click that does not activate, the mouse let
+through beside a modal dialog. The off-screen check shows the window, presses its keys and compiles all of it; how it behaves over
+Noise mode is for the user's PC.
+
 ## 4.10.2 - the icon of a saved project: the gilt mark on midnight blue, drawn at every size (31 December 2026, built with Fable)
 
 The .ico had one 256-pixel PNG of a sheet of paper; Windows scaled it to 16 pixels for a list, where it was a pale rectangle.

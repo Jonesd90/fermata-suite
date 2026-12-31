@@ -4,6 +4,7 @@
     frequency), which makes tones thin sharp lines and clicks thin vertical lines instead of blurs. Plain C++17 + JUCE core types only. */
 #include "Dsp.h"
 #include "Workers.h"
+#include <chrono>
 #include <atomic>
 #include <functional>
 #include <thread>
@@ -144,6 +145,11 @@ inline DetailPicture render (const std::vector<std::vector<float>>& tracks, doub
     std::atomic<int> nextTrack { 0 }, doneTracks { 0 }; std::atomic<bool> stop { false };
     const int nT = workers::threadsFor ((int) tracks.size());                  // (3.37.0: every core it may use - it stopped at 8)
     const workers::Busy busyNow ("a spectrogram picture", nT);                 // (4.10.0: named, for the late-block line and the CPU cores window)
+    struct Noted                                                               // (4.11.0: counted and timed, for the log's once-a-minute line)
+    {
+        int threads; std::chrono::steady_clock::time_point began = std::chrono::steady_clock::now();
+        ~Noted() { workers::notePicture (threads, (int) std::chrono::duration_cast<std::chrono::milliseconds> (std::chrono::steady_clock::now() - began).count()); }
+    } noted { nT };
     std::vector<std::vector<float>> best ((size_t) nT);
     auto worker = [&] (int who)
     {

@@ -596,3 +596,10 @@ copies it like everything else, which is fine.
   - Still contract 3 (fermata 4.10.2, fermata:Live 0.10.80): nothing in a project file, and no code the two programs' cores share,
     changed. fermata's icon for saved projects is new (`makeFermataFileIcon`, `makeFermataFileIco` in `src/ui/Uikit.h`; the file is
     now `fermata-project-icon.ico`); `drawFermataLogo` gained an optional argument that fermata:Live does not use.
+  - Still contract 3 (fermata 4.11.0, fermata:Live 0.10.81): nothing in a project file changed. Shared code: `src/core/AudioEngine.h` /
+    `.cpp` measure the time between the driver's calls and count late calls and blocks over 60 % of their time (`LateBlock::Kind`, `gap`,
+    `prevBusy`; `LoadStats::slow`, `lateCalls`, `worstGap`; `recordBlock`) - a few more atomics in the device's callback, which
+    fermata:Live does not read; `src/core/CoreReservation.h` has `CoresWhy::held` (added at the end), `kHoldNone`, `coreRoleHeld`,
+    `coresWhyHeld`; `src/core/Workers.h` has `notePicture` / `takePictureStats` and `src/core/SpectralPicture.h` calls it; in
+    `src/ui/FitLayout.h` a `FittedDialog` lets the mouse through to a window marked "worksBesideDialogs" (fermata:Live marks none).
+    New in fermata's program settings, not in any project: `cpuMonitorOpen`, `cpuMonitorX`, `cpuMonitorY`, `cpuMonitorAlpha`.

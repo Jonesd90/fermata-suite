@@ -34,7 +34,24 @@ inline void saveCoreReservationSettings (juce::PropertiesFile& f, const CoreRese
     f.saveIfNeeded();
 }
 
-/** "CPU cores" (Project menu; 4.10.0: a window of its own - it was a small box behind a key of Audio settings). Asked for on 30 December 2026:
+/** For tools/fit-check only (a PC where the cores cannot be kept shows no cores): this many made-up cores of two processors each, so that
+    the CPU cores window and the monitor can be looked at as they are on a real PC. 0: the real ones. */
+inline int cpuPreviewCores = 0;
+/** The PC's cores - or, for the off-screen check, made-up ones (cpuPreviewCores). */
+inline const std::vector<CpuCore>& cpuCoresForUi()
+{
+    if (cpuPreviewCores <= 0) return CoreReservation::get().cores();
+    static std::vector<CpuCore> made;
+    if ((int) made.size() != cpuPreviewCores)
+    {
+        made.clear();
+        for (int i = 0; i < cpuPreviewCores; ++i) { CpuCore c; c.number = i; c.logical = { 2 * i, 2 * i + 1 }; made.push_back (c); }
+    }
+    return made;
+}
+
+/** "CPU cores" (Project menu; 4.10.0: a window of its own - it was a small box behind a key of Audio settings; 4.11.0: a window like the
+    program's others, which does not hold them still - it was a dialog, and could not be watched while anything else was used). Asked for on 30 December 2026:
     "put the 'CPU cores' button into its own menu item in Project and have a few different options ... design the hierarchy for the role being
     used ... in its own CPU Cores window showing what's going on and some basic functionality to adjust settings".
 
@@ -44,10 +61,6 @@ inline void saveCoreReservationSettings (juce::PropertiesFile& f, const CoreRese
 class CpuCoresPanel : public juce::Component, private juce::Timer
 {
 public:
-    /** For tools/fit-check only (a PC where the cores cannot be kept shows no cores): this many made-up cores of two processors each, so the
-        window can be looked at as it is on a real PC. 0: the real ones. */
-    static inline int previewCores = 0;
-
     explicit CpuCoresPanel (AppContext& a) : app (a)
     {
         const auto cur = loadCoreReservationSettings (*app.props.getUserSettings());
@@ -142,8 +155,18 @@ public:
         workLabel[2].setText ("Pictures, mends, exports: every processor but one.", juce::dontSendNotification);
 
         closeButton.setButtonText ("Close");
-        closeButton.onClick = [this] { if (auto* dw = findParentComponentOfClass<juce::DialogWindow>()) dw->exitModalState (0); };
+        closeButton.onClick = [this]
+        {
+            if (auto* dw = findParentComponentOfClass<juce::DialogWindow>()) dw->exitModalState (0);           // (a dialog, where the program gave it no window of its own)
+            else if (auto* w = findParentComponentOfClass<juce::DocumentWindow>()) w->closeButtonPressed();
+        };
         addAndMakeVisible (closeButton);
+        monitorButton.setButtonText ("The monitor");
+        monitorButton.setTooltip ("A small window that floats over everything - also over Noise mode and the other fix tools: the role, every processor, the late blocks, "
+                                  "and keys to hold a role by hand (Project > CPU cores monitor)");
+        monitorButton.onClick = [this] { if (app.showCpuMonitor) app.showCpuMonitor(); };
+        addAndMakeVisible (monitorButton);
+        getProperties().set ("worksBesideDialogs", true);                       // (4.11.0: usable while a fix tool's dialog is open - FittedDialog)
         text (status, 12.5f, theme::dimText);
         refreshControls();
         refreshNow();
@@ -217,6 +240,8 @@ public:
         }
         auto bottom = r.removeFromBottom (grid::rowH);
         closeButton.setBounds (bottom.removeFromRight (grid::btnW).withSizeKeepingCentre (grid::btnW, grid::btnH));
+        bottom.removeFromRight (8);
+        monitorButton.setBounds (bottom.removeFromRight (grid::btnW + 20).withSizeKeepingCentre (grid::btnW + 20, grid::btnH));
         status.setBounds (r);
     }
 
@@ -254,20 +279,9 @@ private:
     static juce::String threadsText (const CpuCore& c) { juce::StringArray a; for (int l : c.logical) a.add (juce::String (l)); return a.joinIntoString (", "); }
     static int nearestShare (int v) { return v >= 88 ? 100 : v >= 63 ? 75 : v >= 38 ? 50 : 25; }
 
-    /** The PC's cores - or, for the off-screen check, made-up ones (previewCores). */
-    const std::vector<CpuCore>& coreList() const
-    {
-        if (previewCores <= 0) return CoreReservation::get().cores();
-        static std::vector<CpuCore> made;
-        if ((int) made.size() != previewCores)
-        {
-            made.clear();
-            for (int i = 0; i < previewCores; ++i) { CpuCore c; c.number = i; c.logical = { 2 * i, 2 * i + 1 }; made.push_back (c); }
-        }
-        return made;
-    }
+    const std::vector<CpuCore>& coreList() const { return cpuCoresForUi(); }
     int maxEfficiency() const { int m = 0; for (auto& c : coreList()) m = std::max (m, c.efficiency); return m; }
-    bool usable() const { return previewCores > 0 || CoreReservation::get().supported(); }
+    bool usable() const { return cpuPreviewCores > 0 || CoreReservation::get().supported(); }
 
     CoreReservationSettings fromControls() const
     {
@@ -304,7 +318,7 @@ private:
         for (auto* c : cells) c->tick.setEnabled (ok);
         whenBox.setEnabled (on && ! always); playBox.setEnabled (on && ! always); alwaysBox.setEnabled (on);
         workBox[0].setEnabled (on); workBox[1].setEnabled (on && (always || playBox.getToggleState()));
-        const auto audioCores = previewCores > 0 ? fromControls().reserved : CoreReservation::get().plannedAudioCores();
+        const auto audioCores = cpuPreviewCores > 0 ? fromControls().reserved : CoreReservation::get().plannedAudioCores();
         for (int i = 0; i < cells.size(); ++i)
         {
             const bool a = on && std::find (audioCores.begin(), audioCores.end(), coreList()[(size_t) i].number) != audioCores.end();
@@ -316,7 +330,8 @@ private:
     static juce::String whyText (CoresWhy w)
     {
         return w == CoresWhy::recording ? "a take records" : w == CoresWhy::armed ? "a track is armed" : w == CoresWhy::recMode ? "Rec mode is on"
-             : w == CoresWhy::pre ? "Pre is on" : w == CoresWhy::playing ? "something plays" : w == CoresWhy::always ? "they are kept all the time" : juce::String();
+             : w == CoresWhy::pre ? "Pre is on" : w == CoresWhy::playing ? "something plays" : w == CoresWhy::always ? "they are kept all the time"
+             : w == CoresWhy::held ? "a role is held in the monitor" : juce::String();
     }
 
     /** The top half, four times a second (the processors' bars every second time). */
@@ -327,7 +342,8 @@ private:
         if (role != shownRole) { shownRole = role; repaint(); }
         const bool engineOn = app.engine.isRunning();
         juce::String head = "Now: " + roleText (role);
-        if (role == CoreRole::recording)    head << (app.engine.isRecording() ? "  -  a take records" : cr.why() != CoresWhy::none && cr.why() != CoresWhy::always ? "  -  " + whyText (cr.why()) : juce::String ("  -  something is armed, or Pre is on"));
+        if (app.heldRole != kHoldNone && (int) role == app.heldRole) head << "  -  HELD in the monitor (Auto there lets the program choose again)";
+        else if (role == CoreRole::recording)    head << (app.engine.isRecording() ? "  -  a take records" : cr.why() != CoresWhy::none && cr.why() != CoresWhy::always ? "  -  " + whyText (cr.why()) : juce::String ("  -  something is armed, or Pre is on"));
         else if (role == CoreRole::playing) head << (app.engine.isPlaying() ? "  -  something plays" : "  -  it has just stopped");
         else                                head << "  -  nothing plays, nothing is armed";
         nowRole.setText (head, juce::dontSendNotification);
@@ -365,9 +381,9 @@ private:
     void refreshBars()
     {
         std::vector<double> busy = CoreReservation::get().processorBusy();
-        if (previewCores > 0)                                                   // (the off-screen check: a made-up picture of a PC at work)
+        if (cpuPreviewCores > 0)                                                   // (the off-screen check: a made-up picture of a PC at work)
         {
-            busy.assign ((size_t) previewCores * 2, 0.0);
+            busy.assign ((size_t) cpuPreviewCores * 2, 0.0);
             for (size_t i = 0; i < busy.size(); ++i) busy[i] = (double) ((i * 37 + 11) % 97);
         }
         for (int i = 0; i < cells.size(); ++i)
@@ -433,7 +449,7 @@ private:
     juce::ToggleButton enableBox, othersBox, playBox, alwaysBox;
     juce::ComboBox whenBox, workBox[2];
     juce::OwnedArray<Cell> cells;
-    juce::TextButton measureButton, closeButton;
+    juce::TextButton measureButton, closeButton, monitorButton;
     juce::Rectangle<int> nowRect, roleRect[3];
     CoreRole shownRole = CoreRole::working;
     juce::String measureNote;
@@ -443,6 +459,7 @@ private:
 
 inline void showCpuCoresPanel (AppContext& app)
 {
+    if (app.showCpuCores) { app.showCpuCores(); return; }                       // (4.11.0: a window of the program's own, where the program is there to give it one)
     juce::DialogWindow::LaunchOptions o;
     o.dialogTitle = "CPU cores";
     o.content.setOwned (new CpuCoresPanel (app));

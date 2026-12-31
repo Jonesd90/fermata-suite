@@ -68,7 +68,7 @@ struct CoreReservationSettings
 /** 4.2.18: whether the audio engine needs its cores now, for the 'when' that is chosen - and why (4.2.20), so that a fix tool with fewer cores can
     say what holds them. A take that records always needs them: whatever has been disarmed or switched off since it began, the cores are never
     given away under it. 4.2.20: Pre (the seconds kept ahead of a take) needs them too. */
-enum class CoresWhy { none = 0, always, recording, armed, recMode, pre, playing };
+enum class CoresWhy { none = 0, always, recording, armed, recMode, pre, playing, held };
 /** 4.10.0: 'playing' - something plays (and for a few seconds after it stops: the caller's business); 'whilePlaying' - the setting. A reason
     to do with recording always comes before it. */
 inline CoresWhy coresNeededWhy (int when, bool anyTrackArmed, bool recMode, bool recording, bool pre, bool playing = false, bool whilePlaying = false) noexcept
@@ -88,6 +88,20 @@ inline CoreRole coreRoleNow (int when, bool anyTrackArmed, bool recMode, bool re
     if (recording || pre) return CoreRole::recording;
     if (when == CoreReservationSettings::kRecMode ? recMode : anyTrackArmed) return CoreRole::recording;
     return playing ? CoreRole::playing : CoreRole::working;
+}
+/** 4.11.0 (asked for on 31 December 2026: "a way to switch them" - "to force it into record CPU profile"): A ROLE HELD by hand, in the CPU
+    cores monitor - 'held' is a CoreRole's number, or kHoldNone for the automatic choice. The held role is the program's role whatever it
+    is doing - except that recording is never taken away: a take that records, an armed track, Pre keep the recording role whatever is held.
+    Held recording or playing keeps the audio's cores (CoresWhy::held); held working gives them back (unless they are kept all the time). */
+constexpr int kHoldNone = -1;
+inline CoreRole coreRoleHeld (CoreRole natural, int held) noexcept
+{
+    return natural == CoreRole::recording || held < 0 || held > 2 ? natural : (CoreRole) held;
+}
+inline CoresWhy coresWhyHeld (CoresWhy natural, CoreRole naturalRole, int held) noexcept
+{
+    if (naturalRole == CoreRole::recording || held < 0 || held > 2 || natural == CoresWhy::always) return natural;
+    return held == (int) CoreRole::working ? CoresWhy::none : CoresWhy::held;
 }
 /** The share (percent) of the processors that are not the audio's which Fermata's own background work may use in a role - 100 unless the
     cores are in force. */

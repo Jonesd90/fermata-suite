@@ -6,6 +6,117 @@ Version numbers are MAJOR.MINOR.PATCH (for example 2.1.3). The number is set in 
 - **MINOR** (2.1.0, 2.2.0 ...): a new feature or a visible change.
 - **MAJOR** (3.0.0 ...): a large change in how the program works.
 
+## 4.11.0
+Built 31 December 2026 (the conversation for both programs; built with Claude Fable). **A small CPU cores monitor that floats over
+everything - also over Noise mode - with keys to hold a role by hand; the CPU cores window no longer blocks the other windows; and the
+log now sees a block that only came near, and a driver that called late.**
+
+Asked for on 31 December 2026: "with the way that individual windows work in fermata, I can't actually load up the CPU page AND a noise
+mode page at the same time ... I can't actually see what's going on with the CPU cores while the program's working - perhaps there [is]
+a way to pop out a transparent (as small as is still useful) window that shows the state of the [CPU] cores and which of the three
+roles is being used and a way to switch them" - "Would it not be good to be able to press 1? That's the REALLY key one, to force it
+into record CPU profile" - and, with a log: "I do think something is *still* happening when noise mode [turns] the page ... Not a drop,
+but almost like an OVERRUN, like the sound got faster for a tiny amount and then settled."
+
+**How it was.** The CPU cores window of 4.10.0 was a dialog: while it was open nothing else in the program could be used, so it could
+not be watched while anything played - and 4.10.0's own note said to watch it beside Noise mode. Noise mode and the other fix tools are
+dialogs too, and hold every other window still. The roles were chosen by the program alone. And that log (4.10.1, three cores kept
+for the audio) had no late block and no playback underrun in the whole session - yet twice a block took about 80 % of its time where
+20 to 27 % was usual, and what was heard at the page turn left no trace: the log measured how long a block takes, not whether the
+driver called for it on time, and said nothing about a block that only came near.
+
+### The CPU cores monitor (Project > CPU cores monitor)
+A window of about 390 by 100 pixels with no frame, in front of everything, a little see-through.
+- **Auto, 1 REC, 2 PLAY, 3 EDIT.** The role the program is in is lit. **Auto** lets the program choose, as it does from the start
+  (recording when a take records or a track is armed, playing when anything plays, else editing). **1, 2 or 3 holds that role** until
+  Auto is pressed again - the held key is ringed, and so is the window:
+  - **1** forces the recording profile: the audio's cores kept and the pictures and mends on their recording share, whether or not
+    anything is armed.
+  - **2** keeps the audio's cores even while nothing plays.
+  - **3** gives every core to the pictures, mends and exports even while something plays.
+  - **A recording is never taken away:** a take that records, an armed track or Pre is the recording role whatever is held.
+  - A held role is not kept when the program closes: it always starts on Auto.
+- **A bar for every processor**, showing how busy it is now; the audio's cores in the accent colour with a line under them.
+- **The figures:** the audio's load and the highest block of the last ten seconds; in the last minute, the late blocks, the driver's
+  late calls and the blocks that came near; how many processors are the audio's now; and what Fermata's own background work is
+  doing, on how many threads. The first line turns orange when the last minute had a late block or a late call.
+- **It works beside Noise mode and the other fix tools.** Their dialogs let its mouse through, and a click on it does not take the
+  keyboard from them: Space still plays.
+- Drag it anywhere by its ground. Right-click: how see-through (solid, 15, 30 or 45 %), the CPU cores window, close. Its place is
+  remembered, and it comes back by itself when it was open the last time the program closed.
+
+### The CPU cores window no longer blocks
+Project > CPU cores is now a window like the program's others: it stays open beside the edit window, the mixer, the Exports window,
+is remembered in its place, and has a key for the monitor. Beside a fix tool's dialog it can still be used (its mouse is let through
+like the monitor's), though the dialog comes to the front when clicked: for watching while a fix tool works, the monitor is the one.
+
+### The log sees more
+- **Late calls.** The time between the driver's calls is measured. A call that comes more than half a block late is counted, and
+  said: "Late call at ...: the driver called 17.3 ms after its call before, where 10.7 ms is due (6.6 ms late). The block before it
+  took 2.1 ms." - with whether it was Fermata's own block that kept the driver, and what background work was running. At most one a
+  second, six lines a minute.
+- **Slow blocks.** A block that takes more than 60 % of its time without being late is counted, and said like a late block ("Slow
+  block at ...: it took 8.6 ms of the 10.7 ms it lasts (80%) - not late, but near"), with the same account of the mixers, the
+  plug-ins and the background work. At most one a second, four lines a minute.
+- **The once-a-minute line** has three new figures: blocks over 60 %, the driver's late calls with the longest gap between two calls
+  (100 % of a block is exactly on time), and the spectrogram pictures made in the minute - how many, on how many threads at most,
+  how long the longest took. And the role, when one is held.
+- **A held role is said**: a line when 1, 2 or 3 is pressed and when Auto returns, so that a log can be read against it.
+
+### How it is built
+- `src/ui/CpuCoresMonitor.h` (new): the monitor. `src/ui/CpuCoresPanel.h`: the window's Close and Monitor keys; the made-up cores
+  for the off-screen check moved out of the class (`cpuPreviewCores`, `cpuCoresForUi`). `src/ui/FitLayout.h`: a dialog lets the
+  mouse through to a window marked "worksBesideDialogs". `src/Main.cpp`: `showCpuCores`, `showCpuMonitor`, the monitor's life.
+  `src/ui/MainWindow.cpp`: the menu.
+- `src/core/CoreReservation.h`: `CoresWhy::held`, `kHoldNone`, `coreRoleHeld`, `coresWhyHeld`. `src/ui/AppContext.h` / `.cpp`:
+  `heldRole`, `setHeldRole`; the counts the monitor shows; the new lines and their limits; the minute's line.
+- `src/core/AudioEngine.h` / `.cpp`: `LateBlock::Kind` (`kLate`, `kSlow`, `kLateCall`), `gap`, `prevBusy`; `LoadStats::slow`,
+  `lateCalls`, `worstGap`; `recordBlock`; the clock of the driver's calls, started afresh when a device starts.
+- `src/core/Workers.h`: `notePicture`, `takePictureStats`. `src/core/SpectralPicture.h`: a picture counts and times itself.
+
+### The tests
+In the core tests:
+- **A held role:** it is the role, for each of the three; recording is never taken away by a hold; nonsense is no hold; whether the
+  cores are needed follows (held recording or playing: yes; held editing: given back, unless they are kept all the time); the
+  work's share goes by the held role.
+- **Through the engine:** the call after a block of 180 ms is a late call that says the block before it was late itself; a block of
+  60 ms in 85 is a slow block, counted and said, and not a late one; a device kept waiting 200 ms between two quick blocks is a
+  late call that says it was not Fermata's block; the counts and the longest gap agree with the records.
+- **The lines** for a slow block and a late call, word for word. **The pictures made**: counted, the most threads and the longest
+  kept, emptied when read.
+
+### Checked here
+- The core tests: **all pass**, the new ones among them.
+- **The address and undefined-behaviour checker** over the core tests and the stress test: 0 reports.
+- **The realtime check** (nothing in the engine's processing may allocate, lock, sleep or touch a file): 0 reports. What the
+  device's callback gained - one clock comparison, a few atomic counters, a record into the queue the late blocks already use -
+  is after the part that check watches, and is written to the same rule.
+- The Windows-only code compiled against stand-in Windows headers; the compatibility check, fermata:Live's check and the key map's
+  check: pass.
+- The whole of fermata compiled for the off-screen check: 0 errors.
+- **The monitor and the CPU cores window looked at off-screen** at 1920 x 1080, with twelve made-up cores and the longest lines the
+  monitor can have: everything fits; its keys were pressed (2 PLAY held and ringed, then Auto). The first version's two lines of
+  figures were too long for the window: shortened, the window made 20 pixels wider.
+- **The complete off-screen run**: 244 windows, 0 problems.
+
+**Not checked here, and why:**
+- **Everything Windows does with the monitor.** That it stays in front of Noise mode, that it is see-through, that a click on it
+  does not take the keyboard from the fix tool, that the fix tool's dialog lets its mouse through: these are Windows' and JUCE's
+  windowing, which the machine this was built on does not have. The off-screen check shows the window and presses its keys; how
+  it sits over Noise mode is the first thing to try.
+- **Whether the new lines explain what was heard.** They measure the two things the log could not see. If the sound comes again
+  and the log has neither a late call nor a slow block at that second, the cause is after Fermata has handed the sound over
+  (the driver, the interface, the network to it) - and that, too, is then known.
+- **Keeping cores, moving threads, the processors' bars**: as with 4.10.0, none of it runs on the build machine. The rule for a
+  held role is tested; the Windows calls behind it are the ones already in use.
+- **By ear**, and with your plug-ins: nothing was listened to.
+- Of the six pre-delivery checks, `sandbox-check` (last run on 4.10.0, three builds ago) and `tool-checks live` (last run on
+  4.10.1, two builds ago) were not run; asked each time. The fuzzer and the long session were not run.
+
+**The test to make first:** Project > CPU cores monitor. Open Noise mode with the monitor over it, play through a dozen pages, and
+press 1, 2, 3 and Auto while it plays: the lit key should follow, Space should still play and stop, and the monitor should stay in
+front. Then send that session's log - it now has "Late call" and "Slow block" lines.
+
 ## 4.10.2
 Built 31 December 2026 (the conversation for both programs; built with Claude Fable). **A new icon for saved projects: the fermata
 mark in gold on a midnight-blue tile with a thin gold border.**

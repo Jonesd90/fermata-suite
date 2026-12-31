@@ -538,6 +538,14 @@ public:
         keepOnScreen (*this, o.componentToCentreAround);
     }
     void closeButtonPressed() override { setVisible (false); }
+    /** 4.11.0: a dialog holds every other window of the program still while it is open - except one that says it works beside dialogs (the
+        CPU cores monitor and the CPU cores window, which are there to be watched and used WHILE a fix tool works): its mouse is let through. */
+    bool canModalEventBeSentToComponent (const juce::Component* target) override
+    {
+        for (auto* c = target; c != nullptr; c = c->getParentComponent())
+            if (c->getProperties().contains ("worksBesideDialogs")) return true;
+        return juce::DialogWindow::canModalEventBeSentToComponent (target);
+    }
     void resized() override { juce::DialogWindow::resized(); fitter.windowResized(); }
     void childBoundsChanged (juce::Component* c) override { if (! fitter.adjusting()) juce::DialogWindow::childBoundsChanged (c); }
     void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override { if (! fitter.wheel (w)) juce::DialogWindow::mouseWheelMove (e, w); }

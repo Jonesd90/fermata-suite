@@ -204,6 +204,8 @@ public:
     std::vector<RecEvent> takeRecEvents();
     /** Audio thread (public for the tests): a block of the take was late. Said at most twice a second. */
     void noteLateBlock() noexcept;
+    /** 4.11.0: a block is "slow" past this share of its length; a call of the driver is "late" past this many block lengths since the last. */
+    static constexpr double kSlowBlock = 0.6, kLateCall = 1.5;
     /** How fast the current recording grows on the disk (bytes per second, all its files together); 0 when not recording. */
     double recordingBytesPerSecond() const noexcept   { return recBytesPerSecond.load (std::memory_order_relaxed); }
     /** The folder the current recording's files are in (message thread; a null File when not recording). */
@@ -464,6 +466,11 @@ public:
     {
         float average = 0.0f, peak = 0.0f;   // percent
         int blocks = 0, late = 0;             // callbacks, and how many of them took longer than their block lasts (a dropout is likely)
+        // 4.11.0: 'slow' - blocks that took more than kSlowBlock of their length without being late; 'lateCalls' - calls of the driver that
+        // came more than kLateCall block lengths after the call before; 'worstGap' - the longest such gap, in percent of a block's length
+        // (100: exactly on time)
+        int slow = 0, lateCalls = 0;
+        float worstGap = 0.0f;
         float recordBufferPeak = 0.0f;        // percent: the fullest any recording buffer got (100% = an overrun)
     };
     LoadStats takeLoadStats() noexcept;
@@ -490,6 +497,15 @@ public:
         // (0: none kept) and the role the program was in (CoreRole) - so that a log line says whether a late block had company
         int workThreads = 0; const char* workWhat = nullptr;
         int keptProcessors = -1, role = 0;                        // (-1: not recorded - a block from before 4.10.0's fields, or a test's)
+        // 4.11.0 (asked for on 31 December 2026, after an odd sound at a page turn that no late block accounted for): what this record is -
+        //   kLate      a block that took longer than it lasts (as since 4.5.1);
+        //   kSlow      one that took more than kSlowBlock of its length and still made it - near enough to be worth a line;
+        //   kLateCall  the driver CALLED late: 'gap' ms after its call before, where 'span' is due - a block can be on time by its own
+        //              clock and still be played late, if the driver's thread was kept waiting before it ever got here. 'prevBusy': how
+        //              long the block before took (was it Fermata that kept the driver?).
+        enum Kind { kLate = 0, kSlow = 1, kLateCall = 2 };
+        int kind = kLate;
+        float gap = 0.0f, prevBusy = 0.0f;
     };
     /** Message thread: the late blocks since the last call, oldest first; 'dropped': how many more there was no room to keep. */
     std::vector<LateBlock> takeLateBlocks (int* dropped = nullptr);
@@ -867,6 +883,14 @@ private:
     std::atomic<double> loadBusy { 0.0 }, loadSpan { 0.0 };   // audio thread adds, message thread takes: seconds spent in the callback / seconds of audio
     std::atomic<float> loadPeakPct { 0.0f };
     std::atomic<int> loadBlocks { 0 }, loadLate { 0 };
+    // 4.11.0: slow blocks and late calls (LoadStats, LateBlock::Kind). The 'last...' are the audio thread's own.
+    std::atomic<int> loadSlow { 0 }, loadLateCalls { 0 };
+    std::atomic<float> loadGapPct { 0.0f };
+    std::atomic<bool> callClockReset { true };
+    juce::int64 lastCallTicks = 0, lastSlowTicks = 0, lastLateCallTicks = 0;
+    int lastCallSamples = 0;
+    float lastBusyMs = 0.0f, lastSlowPct = 0.0f, lastLateCallPct = 0.0f;
+    void recordBlock (int kind, juce::int64 t0, double busy, double span, double gap, float prevBusyMs, int reserved) noexcept;
     std::atomic<float> recBufPeakPct { 0.0f };
 
     std::atomic<const void*> scopeSource { nullptr };
